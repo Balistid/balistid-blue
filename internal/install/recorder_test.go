@@ -98,7 +98,7 @@ var wantRecorderCmds = []string{
 		"/etc/sysusers.d/balistid-auditstat.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-collector.conf /etc/tmpfiles.d/balistid-ledger.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- auditd.service balistid-auditstat.service",
+	"/usr/bin/systemctl enable -- auditd.service",
 }
 
 // The success case: exactly the table, the created directories, a new ledger key pair and the distribution's
