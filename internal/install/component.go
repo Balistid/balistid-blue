@@ -20,8 +20,6 @@ type component struct {
 	table []target
 	// units are its own: stopped before the install, each loaded from unitDir and without drop-ins after the reload.
 	units []string
-	// enabled are the units an install enables, each also in units, so every one is checked.
-	enabled []string
 	// trusted exist on every host; they and every directory above them are only checked, never changed.
 	trusted []string
 	// created are absent or exactly root:root 0755; the install creates the absent ones.

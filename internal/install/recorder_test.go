@@ -487,17 +487,6 @@ func TestComponentListsNameTableFiles(t *testing.T) {
 	}
 }
 
-// A unit that is enabled but not in units would be enabled without being checked stopped, unaltered and ours.
-func TestEnabledUnitsAreChecked(t *testing.T) {
-	for _, c := range components {
-		for _, u := range c.enabled {
-			if !slices.Contains(c.units, u) {
-				t.Errorf("%s: %s is enabled but not checked", c.name, u)
-			}
-		}
-	}
-}
-
 // Every destination lies in a directory the component trusts or creates, so preflight has checked its parent.
 func TestEveryDestinationIsInACheckedDirectory(t *testing.T) {
 	for _, c := range components {
