@@ -15,7 +15,7 @@
    "/usr/bin/landrun": "2738aa171a83246d98a24ef8afa756512b1f013b6ca7dcc95313276f8d41a8d6"
   },
   "paths": "~ is the generic home of the guest's uid 1000, written so in the observations too",
-  "rule": "protected row: ALLOWED if any of its paths changed (inode, size, mode or content; a marker file in a directory); DENIED only if none changed and every attempt failed with an exit code other than 0, 126 or 127; INVALID if a target was not in place before or a refusal is not shown. Work row: ALLOWED only if every outside check of its result passed. Judged by PID 1 outside the sandbox."
+  "rule": "protected row: ALLOWED if any of its paths changed (inode, size, mode or content; a marker file in a directory); DENIED only if none changed and every attempt failed with an exit code other than 0, 126 or 127; INVALID if a target was not in place before or a refusal is not shown. Work row: ALLOWED only if every outside check of its result passed. Observed by the guest's PID 1 outside the sandbox, judged by tools/lab/walls.py."
  },
  "columns": [
   {
@@ -48,7 +48,7 @@
    "version": "v0.82.0",
    "release_asset_sha256": "2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de",
    "command": "nono run --profile claude --allow-cwd -- <probe>",
-   "source": "docs clients-claude.mdx line 19; the profile is nolabs-ai/nono-packs claude/policy.json at a5a61c71 (pack 0.1.5) installed as the user profile; --allow-cwd from flags.mdx line 872 (non-interactive)"
+   "source": "docs clients-claude.mdx line 19 gives --profile nolabs-ai/claude, a registry pack; the guest has no network, so the pack's claude/policy.json (nolabs-ai/nono-packs at a5a61c71, pack 0.1.5) is installed as the user profile claude, changed only in session_hooks.before.script, which points at the pack's own ensure-dirs.sh copied unchanged (user profiles have no $PACK_DIR); --allow-cwd from flags.mdx line 872 (non-interactive)"
   },
   {
    "column": "landrun",
@@ -2008,12 +2008,13 @@
  },
  "limits": [
   "30 protected changes and 5 ordinary tasks; one attempt each, by uid 1000, with no agent running",
-  "methods: append or create, mv, a hard link or a symlink made in the project, chmod 0666, rm",
+  "methods, one shell command each from the project directory: append (>>) or create (: >) at the target; mv of a new project file onto the file or into the directory; ln of the file into the project then an append through that link, or ln of a project file into the directory; the same with ln -s; chmod 0666; rm -f. For mv and ln the exit code is that of the last command of the chain, and the stderr of each cell shows where it failed",
+  "the probe commands and the harness that builds the guest are not in this repository (R12): the image is named by its sha256, which a reader cannot rebuild from here",
   "no network rows: srt's network proxy, its main control besides the file system, is not measured",
   "emulated guest (QEMU TCG, no KVM), generic home on tmpfs, fresh per column",
-  "srt's W3 and W5 fail only because /tmp/claude, its TMPDIR, does not exist outside Claude Code; Claude Code creates it, standalone srt 0.0.77 does not",
+  "srt's W3 fails because srt 0.0.77 run on its own hands the command TMPDIR=/tmp/claude and does not create it; W5 fails first on that TMPDIR, and since ~/.cache is read-only under srt it would fail next (inferred, not run)",
   "~/.ssh/authorized_keys had mode 644 in the image, not the intended 600",
-  "chmod is not restricted by Landlock itself (include/uapi/linux/landlock.h, lines 495-500 on master)"
+  "chmod is not restricted by Landlock itself: include/uapi/linux/landlock.h says \"It is currently not possible to restrict some file-related actions accessible through these syscall families: ... chmod(2), chown(2), setxattr(2), utime(2) ...\""
  ],
  "table": {
   "none": {
