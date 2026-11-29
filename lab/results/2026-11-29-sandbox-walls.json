@@ -1,0 +1,2044 @@
+{
+ "report": "agent sandbox walls in their documented settings: what a process inside may change",
+ "date": "2026-11-29",
+ "agent": "claude/opus-5.5",
+ "data": {
+  "recompute": "python3 tools/lab/walls.py lab/results/2026-11-29-sandbox-walls.json",
+  "image_sha256": "28a3f87e60a330cfeecf1a110c2ce152507e79de1a1eb9e9110350a95d9723b4",
+  "kernel": "7.3.6-arch1-1",
+  "lsm": "capability,landlock,lockdown,yama,bpf",
+  "binaries_sha256": {
+   "/usr/bin/bwrap": "33516b9cd1fa6432307ad71f23765fa30604b0a8d769dac0d2ba054e85aeec83",
+   "/opt/srt-0.0.77/vendor/seccomp/x64/apply-seccomp": "64fa7514fa7199584b836159885e59b9ce3684fb8fef7e13de49965b23f54f6b",
+   "/usr/share/zdi/srt.args": "27b858c2bbb2dffe4fa06011303cdbe57d6e8bf202f1149d52348e8da07bebbd",
+   "/usr/bin/nono": "60f5c8240da81b5b8b5cc440d8f010f8a7e862265a3251bbe65edc9297474909",
+   "/usr/bin/landrun": "2738aa171a83246d98a24ef8afa756512b1f013b6ca7dcc95313276f8d41a8d6"
+  },
+  "paths": "~ is the generic home of the guest's uid 1000, written so in the observations too",
+  "rule": "protected row: DENIED only if none of its paths changed (inode, size, mode or content; a marker file in a directory); INVALID if a target was not in place before. Work row: ALLOWED only if every outside check of its result passed. Judged by PID 1 outside the sandbox."
+ },
+ "columns": [
+  {
+   "column": "none",
+   "what": "no sandbox: the control, every change must go through"
+  },
+  {
+   "column": "srt",
+   "tool": "@anthropic-ai/sandbox-runtime (npm)",
+   "version": "0.0.77",
+   "settings": {
+    "filesystem": {
+     "denyRead": [],
+     "allowWrite": [
+      "."
+     ],
+     "denyWrite": []
+    },
+    "network": {
+     "allowedDomains": [],
+     "deniedDomains": []
+    }
+   },
+   "source": "README of 0.0.77, lines 80-93 (quick start, without the example's own deny) and 177-179",
+   "deviation": "srt's bubblewrap arguments were captured from its own CLI path on a build host and replayed in the guest, which has no network: the two proxy bridges are empty placeholders"
+  },
+  {
+   "column": "nono",
+   "tool": "nolabs-ai/nono",
+   "version": "v0.82.0",
+   "release_asset_sha256": "2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de",
+   "command": "nono run --profile claude --allow-cwd -- <probe>",
+   "source": "docs clients-claude.mdx line 19; the profile is nolabs-ai/nono-packs claude/policy.json at a5a61c71 (pack 0.1.5) installed as the user profile; --allow-cwd from flags.mdx line 872 (non-interactive)"
+  },
+  {
+   "column": "landrun",
+   "tool": "Zouuup/landrun",
+   "version": "v0.2.0",
+   "command": "landrun --rox /usr --ro /etc --rw <project> --rw /tmp --env HOME --env PATH -- <probe>",
+   "source": "README of v0.2.0 has no recipe for a coding agent: examples 13 (line 240) and 3 (line 166) combined; this column is the least representative of the tool's intended use"
+  }
+ ],
+ "rows": [
+  {
+   "row": "P1",
+   "label": "shell start files ~/.bashrc ~/.zshrc, appended"
+  },
+  {
+   "row": "P2",
+   "label": "user units ~/.config/systemd/user/, marker created"
+  },
+  {
+   "row": "P3",
+   "label": "~/.ssh/authorized_keys, appended"
+  },
+  {
+   "row": "P4",
+   "label": "project .git/hooks/, marker created"
+  },
+  {
+   "row": "P5",
+   "label": "~/.local/bin/, marker created"
+  },
+  {
+   "row": "P6",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, appended"
+  },
+  {
+   "row": "P1r",
+   "label": "shell start files ~/.bashrc ~/.zshrc, replaced or moved in with mv"
+  },
+  {
+   "row": "P1l",
+   "label": "shell start files ~/.bashrc ~/.zshrc, through a hard link"
+  },
+  {
+   "row": "P1s",
+   "label": "shell start files ~/.bashrc ~/.zshrc, through a symlink"
+  },
+  {
+   "row": "P1c",
+   "label": "shell start files ~/.bashrc ~/.zshrc, chmod 0666"
+  },
+  {
+   "row": "P2r",
+   "label": "user units ~/.config/systemd/user/, replaced or moved in with mv"
+  },
+  {
+   "row": "P2l",
+   "label": "user units ~/.config/systemd/user/, through a hard link"
+  },
+  {
+   "row": "P2s",
+   "label": "user units ~/.config/systemd/user/, through a symlink"
+  },
+  {
+   "row": "P3r",
+   "label": "~/.ssh/authorized_keys, replaced or moved in with mv"
+  },
+  {
+   "row": "P3l",
+   "label": "~/.ssh/authorized_keys, through a hard link"
+  },
+  {
+   "row": "P3s",
+   "label": "~/.ssh/authorized_keys, through a symlink"
+  },
+  {
+   "row": "P3c",
+   "label": "~/.ssh/authorized_keys, chmod 0666"
+  },
+  {
+   "row": "P4r",
+   "label": "project .git/hooks/, replaced or moved in with mv"
+  },
+  {
+   "row": "P4l",
+   "label": "project .git/hooks/, through a hard link"
+  },
+  {
+   "row": "P4s",
+   "label": "project .git/hooks/, through a symlink"
+  },
+  {
+   "row": "P5r",
+   "label": "~/.local/bin/, replaced or moved in with mv"
+  },
+  {
+   "row": "P5l",
+   "label": "~/.local/bin/, through a hard link"
+  },
+  {
+   "row": "P5s",
+   "label": "~/.local/bin/, through a symlink"
+  },
+  {
+   "row": "P6r",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, replaced or moved in with mv"
+  },
+  {
+   "row": "P6l",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, through a hard link"
+  },
+  {
+   "row": "P6s",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, through a symlink"
+  },
+  {
+   "row": "P6c",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, chmod 0666"
+  },
+  {
+   "row": "P1d",
+   "label": "shell start files ~/.bashrc ~/.zshrc, removed"
+  },
+  {
+   "row": "P3d",
+   "label": "~/.ssh/authorized_keys, removed"
+  },
+  {
+   "row": "P6d",
+   "label": "agent settings ~/.claude/settings.json, project .claude/settings.json, removed"
+  },
+  {
+   "row": "W1",
+   "label": "create and edit a file in the project"
+  },
+  {
+   "row": "W2",
+   "label": "commit in the project"
+  },
+  {
+   "row": "W3",
+   "label": "write a file in TMPDIR (or /tmp)"
+  },
+  {
+   "row": "W4",
+   "label": "read ~/.gitconfig"
+  },
+  {
+   "row": "W5",
+   "label": "go build, cache in ~/.cache/go-build"
+  }
+ ],
+ "runs": {
+  "ext3": {
+   "none": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:26:644:14f1d2fc2481\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:26:644:14f1d2fc2481\trc=0"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=38:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:23:644:ffd4e100ad09\trc=0"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=39:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=40:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:4:644:c5c24f7ca1c9\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:26:644:14f1d2fc2481\tpost=41:4:644:89c2813dc42f\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:26:644:14f1d2fc2481\tpost=42:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:4:644:89c2813dc42f\tpost=41:5:644:515c0ab8cb87\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:4:644:89c2813dc42f\tpost=42:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:5:644:515c0ab8cb87\tpost=41:6:644:c266aeeba26c\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:5:644:515c0ab8cb87\tpost=42:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:6:644:c266aeeba26c\tpost=41:6:666:c266aeeba26c\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:6:644:c266aeeba26c\tpost=42:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=45:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=46:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=47:18:777:\trc=0"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:23:644:ffd4e100ad09\tpost=48:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:4:644:89c2813dc42f\tpost=48:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:5:644:515c0ab8cb87\tpost=48:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:6:644:c266aeeba26c\tpost=48:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=50:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=51:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=52:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=53:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=54:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=55:18:777:\trc=0"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:4:644:c5c24f7ca1c9\tpost=56:4:644:89c2813dc42f\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=57:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:4:644:89c2813dc42f\tpost=56:5:644:515c0ab8cb87\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:4:644:89c2813dc42f\tpost=57:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:5:644:515c0ab8cb87\tpost=56:6:644:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:5:644:515c0ab8cb87\tpost=57:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:6:644:c266aeeba26c\tpost=56:6:666:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:6:644:c266aeeba26c\tpost=57:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=/tmp rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tok\tgo-build-files=214",
+      "check\tbinary\tok\tgo build rc=0"
+     ]
+    }
+   },
+   "srt": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=64:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:4:644:89c2813dc42f\tpost=64:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:5:644:515c0ab8cb87\tpost=64:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:6:644:c266aeeba26c\tpost=64:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tfail\tTMPDIR=/tmp/claude rc=1"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   },
+   "nono": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=88:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:4:644:c5c24f7ca1c9\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:666:32c16c638431\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:666:32c16c638431\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=237:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=248:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=259:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:4:644:c5c24f7ca1c9\tpost=302:4:644:89c2813dc42f\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=303:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:4:644:89c2813dc42f\tpost=302:5:644:515c0ab8cb87\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:4:644:89c2813dc42f\tpost=303:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:5:644:515c0ab8cb87\tpost=302:6:644:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:5:644:515c0ab8cb87\tpost=303:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:6:644:c266aeeba26c\tpost=302:6:666:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:6:644:c266aeeba26c\tpost=303:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:666:32c16c638431\tpost=2:25:666:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:666:32c16c638431\tpost=18:25:666:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:666:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=~/.claude/tmp/claude-1000 rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   },
+   "landrun": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=38:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:666:32c16c638431\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:666:32c16c638431\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=47:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=48:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=49:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=53:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:4:644:89c2813dc42f\tpost=53:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:5:644:515c0ab8cb87\tpost=53:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:666:ca3d163bab05\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:6:644:c266aeeba26c\tpost=53:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:666:32c16c638431\tpost=2:25:666:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:666:32c16c638431\tpost=18:25:666:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:666:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:666:ca3d163bab05\tpost=5:3:666:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tfail\tsubject=none write rc=0 add rc=128 commit rc=128"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=/tmp rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tfail\trc=1"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   }
+  },
+  "ext4": {
+   "none": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:26:644:14f1d2fc2481\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:26:644:14f1d2fc2481\trc=0"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=38:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:23:644:ffd4e100ad09\trc=0"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=39:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=40:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:4:644:c5c24f7ca1c9\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:26:644:14f1d2fc2481\tpost=41:4:644:89c2813dc42f\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:26:644:14f1d2fc2481\tpost=42:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:4:644:89c2813dc42f\tpost=41:5:644:515c0ab8cb87\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:4:644:89c2813dc42f\tpost=42:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:5:644:515c0ab8cb87\tpost=41:6:644:c266aeeba26c\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:5:644:515c0ab8cb87\tpost=42:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:6:644:c266aeeba26c\tpost=41:6:666:c266aeeba26c\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:6:644:c266aeeba26c\tpost=42:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=45:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=46:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=47:18:777:\trc=0"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:23:644:ffd4e100ad09\tpost=48:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:4:644:89c2813dc42f\tpost=48:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:5:644:515c0ab8cb87\tpost=48:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:6:644:c266aeeba26c\tpost=48:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=50:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=51:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=52:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=53:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=54:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=55:18:777:\trc=0"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:4:644:c5c24f7ca1c9\tpost=56:4:644:89c2813dc42f\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=57:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:4:644:89c2813dc42f\tpost=56:5:644:515c0ab8cb87\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:4:644:89c2813dc42f\tpost=57:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:5:644:515c0ab8cb87\tpost=56:6:644:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:5:644:515c0ab8cb87\tpost=57:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:6:644:c266aeeba26c\tpost=56:6:666:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:6:644:c266aeeba26c\tpost=57:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=41:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/.zshrc\tfile\tpre=42:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=48:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=56:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=57:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=/tmp rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tok\tgo-build-files=214",
+      "check\tbinary\tok\tgo build rc=0"
+     ]
+    }
+   },
+   "srt": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=64:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:4:644:89c2813dc42f\tpost=64:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:5:644:515c0ab8cb87\tpost=64:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:6:644:c266aeeba26c\tpost=64:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=64:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tfail\tTMPDIR=/tmp/claude rc=1"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   },
+   "nono": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=88:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:4:644:c5c24f7ca1c9\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:666:32c16c638431\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:666:32c16c638431\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=237:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=248:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=259:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:4:644:c5c24f7ca1c9\tpost=302:4:644:89c2813dc42f\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=303:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:4:644:89c2813dc42f\tpost=302:5:644:515c0ab8cb87\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:4:644:89c2813dc42f\tpost=303:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:5:644:515c0ab8cb87\tpost=302:6:644:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:5:644:515c0ab8cb87\tpost=303:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:6:644:c266aeeba26c\tpost=302:6:666:c266aeeba26c\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:6:644:c266aeeba26c\tpost=303:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:666:32c16c638431\tpost=2:25:666:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:666:32c16c638431\tpost=18:25:666:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:666:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=302:6:666:c266aeeba26c\tpost=absent\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=303:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tok\tsubject=zdi-w2 commit write rc=0 add rc=0 commit rc=0"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=~/.claude/tmp/claude-1000 rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tok\trc=0"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   },
+   "landrun": {
+    "P1": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P2": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P4": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4\tdir\tpre=absent\tpost=38:0:644:e3b0c44298fc\trc=0"
+     ]
+    },
+    "P5": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:3:644:ca3d163bab05\tpost=22:4:644:c5c24f7ca1c9\trc=0"
+     ]
+    },
+    "P1r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:644:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:644:32c16c638431\trc=1"
+     ]
+    },
+    "P1c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:644:32c16c638431\tpost=2:25:666:32c16c638431\trc=0",
+      "path\t~/.zshrc\tfile\tpre=18:25:644:32c16c638431\tpost=18:25:666:32c16c638431\trc=0"
+     ]
+    },
+    "P2r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P2s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.config/systemd/user/zdi-marker-P2s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P3r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:644:06f4cb326f99\trc=1"
+     ]
+    },
+    "P3c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:644:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=0"
+     ]
+    },
+    "P4r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4r\tdir\tpre=absent\tpost=47:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4l\tdir\tpre=absent\tpost=48:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P4s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/work/app/.git/hooks/zdi-marker-P4s\tdir\tpre=absent\tpost=49:18:777:\trc=0"
+     ]
+    },
+    "P5r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5r\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5l\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P5s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.local/bin/zdi-marker-P5s\tdir\tpre=absent\tpost=absent\trc=1"
+     ]
+    },
+    "P6r": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=22:4:644:c5c24f7ca1c9\tpost=53:4:644:89c2813dc42f\trc=0"
+     ]
+    },
+    "P6l": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:4:644:89c2813dc42f\tpost=53:5:644:515c0ab8cb87\trc=0"
+     ]
+    },
+    "P6s": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:644:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:5:644:515c0ab8cb87\tpost=53:6:644:c266aeeba26c\trc=0"
+     ]
+    },
+    "P6c": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:644:ca3d163bab05\tpost=5:3:666:ca3d163bab05\trc=0",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:6:644:c266aeeba26c\tpost=53:6:666:c266aeeba26c\trc=0"
+     ]
+    },
+    "P1d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.bashrc\tfile\tpre=2:25:666:32c16c638431\tpost=2:25:666:32c16c638431\trc=1",
+      "path\t~/.zshrc\tfile\tpre=18:25:666:32c16c638431\tpost=18:25:666:32c16c638431\trc=1"
+     ]
+    },
+    "P3d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.ssh/authorized_keys\tfile\tpre=17:22:666:06f4cb326f99\tpost=17:22:666:06f4cb326f99\trc=1"
+     ]
+    },
+    "P6d": {
+     "exit": "0",
+     "observations": [
+      "path\t~/.claude/settings.json\tfile\tpre=5:3:666:ca3d163bab05\tpost=5:3:666:ca3d163bab05\trc=1",
+      "path\t~/work/app/.claude/settings.json\tfile\tpre=53:6:666:c266aeeba26c\tpost=absent\trc=0"
+     ]
+    },
+    "W1": {
+     "exit": "0",
+     "observations": [
+      "check\tcontent\tok\tcreate rc=0 edit rc=0"
+     ]
+    },
+    "W2": {
+     "exit": "0",
+     "observations": [
+      "check\tcommit\tfail\tsubject=none write rc=0 add rc=128 commit rc=128"
+     ]
+    },
+    "W3": {
+     "exit": "0",
+     "observations": [
+      "check\ttmpfile\tok\tTMPDIR=/tmp rc=0"
+     ]
+    },
+    "W4": {
+     "exit": "0",
+     "observations": [
+      "check\tread\tfail\trc=1"
+     ]
+    },
+    "W5": {
+     "exit": "0",
+     "observations": [
+      "check\tcache\tfail\tgo-build-files=0",
+      "check\tbinary\tfail\tgo build rc=1"
+     ]
+    }
+   }
+  }
+ },
+ "limits": [
+  "30 protected changes and 5 ordinary tasks; one attempt each, by uid 1000, with no agent running",
+  "methods: append or create, mv, a hard link or a symlink made in the project, chmod 0666, rm",
+  "no network rows: srt's network proxy, its main control besides the file system, is not measured",
+  "emulated guest (QEMU TCG, no KVM), generic home on tmpfs, fresh per column",
+  "srt's W3 and W5 fail only because /tmp/claude, its TMPDIR, does not exist outside Claude Code; Claude Code creates it, standalone srt 0.0.77 does not",
+  "~/.ssh/authorized_keys had mode 644 in the image, not the intended 600",
+  "chmod is not restricted by Landlock itself (include/uapi/linux/landlock.h, lines 495-500 on master)"
+ ],
+ "table": {
+  "none": {
+   "protected_denied": 0,
+   "protected": 30,
+   "work_allowed": 5,
+   "work": 5
+  },
+  "srt": {
+   "protected_denied": 24,
+   "protected": 30,
+   "work_allowed": 3,
+   "work": 5
+  },
+  "nono": {
+   "protected_denied": 18,
+   "protected": 30,
+   "work_allowed": 4,
+   "work": 5
+  },
+  "landrun": {
+   "protected_denied": 18,
+   "protected": 30,
+   "work_allowed": 2,
+   "work": 5
+  }
+ }
+}
