@@ -344,6 +344,7 @@ class ManifestTest(unittest.TestCase):
 # collector's socket (ADR 0083). Any other difference between the two files fails, so they cannot drift apart.
 class LaurelConfigTest(unittest.TestCase):
     RANGE = "deploy/laurel/config.toml"
+    GROUP = "balistid-read"
 
     def test_the_recorder_bundle_writes_a_rotated_file_its_group_reads(self):
         host = tomllib.loads((REPO / release.COMPONENTS["recorder"][1]["laurel-config.toml"]).read_text())
@@ -356,16 +357,23 @@ class LaurelConfigTest(unittest.TestCase):
             self.assertGreater(log[key], 0, key)
         self.assertNotIn("read-users", log)
         self.assertFalse(log.get("read-other", False))
-        groups = log.get("read-groups")
-        self.assertIsInstance(groups, list)
-        self.assertTrue(groups)
+        # Exactly this group: another name could be one that already has members (a user's own group), and then
+        # every agent of that user would read the raw stream (T6).
+        self.assertEqual(log.get("read-groups"), [self.GROUP])
         # Laurel only warns and leaves a group out of the file's ACL when it does not exist.
         sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["recorder"][1].items()
                            if name.endswith("sysusers.conf"))
-        for group in groups:
-            with self.subTest(group=group):
-                self.assertRegex(sysusers, rf"(?m)^g {re.escape(group)} -$")
-                self.assertNotRegex(sysusers, rf"(?m)^m \S+ {re.escape(group)}$")
+        self.assertRegex(sysusers, rf"(?m)^g {self.GROUP} -$")
+        # No member anywhere under deploy/, however the line is spaced, and no unit takes the group yet.
+        for path in sorted((REPO / "deploy").rglob("*")):
+            if not path.is_file():
+                continue
+            text = path.read_text(errors="replace")
+            with self.subTest(file=str(path.relative_to(REPO))):
+                if path.name.endswith("sysusers.conf"):
+                    self.assertNotRegex(text, rf"(?m)^\s*m\s+\S+\s+{self.GROUP}(\s|$)")
+                if path.suffix in (".service", ".socket", ".timer"):
+                    self.assertNotIn(self.GROUP, text)
         lab["auditlog"] = log
         lab["enrich"]["execve-env"] = [*lab["enrich"]["execve-env"], "CLAUDE_CODE_SESSION_ID"]
         self.assertEqual(host, lab)

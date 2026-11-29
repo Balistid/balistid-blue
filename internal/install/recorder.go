@@ -54,9 +54,9 @@ var recorderTable = []target{
 var recorderComponent = component{name: "recorder", table: recorderTable,
 	units: []string{"balistid-collector.socket", "balistid-collector.service", "balistid-ledger.service",
 		"balistid-auditstat.service"},
-	// The collector's and the ledger's files are still installed and checked, but no longer enabled on the host:
-	// Laurel writes its own file there (ADR 0083).
-	enabled: []string{"balistid-auditstat.service"},
+	// Nothing of its own is enabled on the host (ADR 0083): Laurel writes its own file there, so the collector, the
+	// ledger and auditstat, whose only reader was the collector, are still installed and checked but not enabled.
+	enabled: nil,
 	trusted: []string{"etc/systemd/system", "usr/local/lib", "usr/local/bin", "var/lib", "etc/audit", rulesDir,
 		"etc/audit/plugins.d", "etc/sysctl.d"},
 	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir, "etc/laurel"},
