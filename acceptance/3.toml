@@ -30,7 +30,7 @@ max = 0
 unit = "days, from the day the freshness check is installed, on which the host's status light showed green while the newest change of Laurel's file was older than the check's limit; a day on which the check did not run counts"
 rows = ["T25"]
 adr = "0083"
-method = "The check and its test live with the maintainer's status light, outside this repository (ADR 0083 point 5); the test's output is quoted in the pull request that adds this file: a missing file and a file older than the limit that an exec of the check's own does not refresh give red, a fresh file does not, and an old file that this exec refreshes, the state after a resume from suspend, does not. On the host the light's log is compared with the file's times weekly."
+method = "The check and its test live with the maintainer's status light, outside this repository (ADR 0083 point 5); the test's output is quoted in the pull request that adds this file: a missing file and a file older than the limit that an exec of the check's own does not refresh give red, a fresh file does not, and an old file that this exec refreshes, the state after a resume from suspend, does not. On the host an agent compares the light's history, which keeps about two days, with the times of Laurel's file and its generations at least every second day; a stretch not compared counts as stale."
 
 [[metric]]
 id = "bundle_config_to_socket"

@@ -26,10 +26,11 @@ light stayed green; the probes of `acceptance/2.toml` missed. Floor 1's pilot is
 - e141cb8, gate B2: the pilot's report, `lab/results/2026-11-27-pilot.json`.
 
 ## Next step
-1. The maintainer approves and merges this, stops the recorder's units and disables the collector's and ledger's
-   by hand (ADR 0083 point 4), installs `recorder` from a signed bundle, reboots, and installs the freshness check.
+1. The maintainer approves and merges this, disables the recorder's four units by hand (ADR 0083 point 4),
+   installs `recorder` from a signed bundle, reboots, and installs the freshness check into the status light.
 2. An agent runs the 30 probes of `acceptance/3.toml` from a real session; the maintainer's command counts them.
-3. Then the wall: which blocking tool, measured on the escape list in a local VM (roadmap, track S).
+3. Then the wall: the light's state closed to the sandbox (ADR 0083, Consequences), then which blocking tool,
+   measured on the escape list in a local VM (roadmap, track S).
 
 ## Open decisions (maintainer)
 - Approve this pull request (owned paths: `deploy/`, `acceptance/`, `tools/ci/`, `internal/install/`).
