@@ -98,8 +98,7 @@ var wantRecorderCmds = []string{
 		"/etc/sysusers.d/balistid-auditstat.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-collector.conf /etc/tmpfiles.d/balistid-ledger.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- auditd.service balistid-collector.socket balistid-collector.service " +
-		"balistid-ledger.service balistid-auditstat.service",
+	"/usr/bin/systemctl enable -- auditd.service balistid-auditstat.service",
 }
 
 // The success case: exactly the table, the created directories, a new ledger key pair and the distribution's
@@ -483,6 +482,17 @@ func TestComponentListsNameTableFiles(t *testing.T) {
 		for _, name := range slices.Concat(c.tmpfiles, c.late) {
 			if !slices.ContainsFunc(c.table, func(f target) bool { return f.name == name }) {
 				t.Errorf("%s: %q is not in its table", c.name, name)
+			}
+		}
+	}
+}
+
+// A unit that is enabled but not in units would be enabled without being checked stopped, unaltered and ours.
+func TestEnabledUnitsAreChecked(t *testing.T) {
+	for _, c := range components {
+		for _, u := range c.enabled {
+			if !slices.Contains(c.units, u) {
+				t.Errorf("%s: %s is enabled but not checked", c.name, u)
 			}
 		}
 	}
