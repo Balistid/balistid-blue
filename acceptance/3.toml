@@ -14,7 +14,7 @@ min = 29
 unit = "of 30 uniquely named copies of /usr/bin/true run from a real Claude Code session on the host, those with exactly one exec record of their name in Laurel's file whose ENV holds that session's CLAUDE_CODE_SESSION_ID, or whose nearest recorded ancestor (SYSCALL.PPID.EVENT_ID) has a record that holds it: a check against error, not against an agent that lies"
 rows = ["T4", "T25"]
 adr = "0083"
-method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); an unprivileged command reads /var/log/laurel/audit.log and its generations and prints the count. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
+method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); the maintainer runs as root a command that reads /var/log/laurel/audit.log and its generations and prints only the counts. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
 
 [[metric]]
 id = "plugin_queue_full"
