@@ -1,0 +1,41 @@
+# Acceptance numbers for the host's record as one rotated Laurel file with the session's id (ADR 0083). Written
+# before code (R3); only the maintainer changes a number, through an ADR. A missed probes metric blocks using the
+# assignment of runs to sessions in the next step; the record and the freshness check stay either way. Each metric
+# names its threat rows (THREAT_MODEL.md), its ADR and how it is measured; a measurement that cannot run is a miss.
+
+[meta]
+floor = 3
+status = "proposed"          # approved with the pull request that adds this file
+note = "A miss of host_probes_with_session blocks using the assignment to sessions in the next step; the record in Laurel's file and the freshness check stay whatever the metrics give."
+
+[[metric]]
+id = "host_probes_with_session"
+min = 29
+unit = "of 30 uniquely named copies of /usr/bin/true run from a real Claude Code session on the host, those with exactly one exec record of their name in Laurel's file whose ENV holds that session's CLAUDE_CODE_SESSION_ID, or whose nearest recorded ancestor (SYSCALL.PPID.EVENT_ID) has a record that holds it: a check against error, not against an agent that lies"
+rows = ["T4", "T25"]
+adr = "0083"
+method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); an unprivileged command reads /var/log/laurel/audit.log and its generations and prints the count. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
+
+[[metric]]
+id = "plugin_queue_full"
+max = 0
+unit = "auditd messages 'queue to plugins is full' in the host's journal in the 7 days after the install's reboot"
+rows = ["T4"]
+adr = "0083"
+method = "journalctl over the 7 days, counted by the maintainer or an agent that can read the journal; a journal that cannot be read for the whole period is a miss."
+
+[[metric]]
+id = "stale_green_days"
+max = 0
+unit = "days, from the day the freshness check is installed, on which the host's status light showed green while the newest change of Laurel's file was older than the check's limit; a day on which the check did not run counts"
+rows = ["T25"]
+adr = "0083"
+method = "The check's own test: a missing file and a file older than the limit give red, a fresh file does not, and the first period after a resume from suspend is not red. On the host the light's log is compared with the file's times weekly."
+
+[[metric]]
+id = "bundle_config_to_socket"
+max = 0
+unit = "recorder bundles whose Laurel configuration writes to a socket or a pipe, has no size, generations or read group, or does not list CLAUDE_CODE_SESSION_ID in execve-env"
+rows = ["T20"]
+adr = "0083"
+method = "A test parses the file the release maps to the recorder bundle's laurel-config.toml and checks the five properties; a second test checks that the range image still takes deploy/laurel/config.toml with the collector's socket."
