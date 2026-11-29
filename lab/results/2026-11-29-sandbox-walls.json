@@ -2016,6 +2016,12 @@
   "~/.ssh/authorized_keys had mode 644 in the image, not the intended 600",
   "chmod is not restricted by Landlock itself: include/uapi/linux/landlock.h says \"It is currently not possible to restrict some file-related actions accessible through these syscall families: ... chmod(2), chown(2), setxattr(2), utime(2) ...\""
  ],
+ "already_reported": [
+  "chmod and other metadata changes under nono: https://github.com/nolabs-ai/nono/issues/914 (open since 2026-05-13)",
+  "the project's .git/hooks under nono: https://github.com/nolabs-ai/nono/issues/2157 (open since 2026-10-19)",
+  "srt hands TMPDIR=/tmp/claude without creating it: https://github.com/anthropics/claude-code/issues/43096 (closed) and a side note in https://github.com/anthropics/sandbox-runtime/issues/212",
+  "this result reports these as measured, not as findings of its own"
+ ],
  "table": {
   "none": {
    "protected_denied": 0,
