@@ -111,7 +111,7 @@ TMPFILES = [
     ("d", f"{STATE}/canary", "0700", "balistid-collector", "balistid-collector", "-"),
 ]
 SYSUSERS = [("u", "balistid-collector", "-", "Balistid Blue collector"), ("g", "balistid-auditlog", "-"),
-            ("g", "balistid-ledgerlink", "-")]
+            ("g", "balistid-ledgerlink", "-"), ("g", "balistid-read", "-")]
 
 
 def unit_problems(name: str, text: str) -> list[str]:

@@ -80,6 +80,7 @@ LAYOUT: tuple[str, ...] = (
     "deploy/audit/*.rules",
     "deploy/auditd/auditd.conf",
     "deploy/laurel/config.toml",
+    "deploy/laurel/host.toml",
     "deploy/auditd/laurel-plugin.conf",
     "deploy/sysctl/balistid.conf",
     "deploy/systemd/*.service",
