@@ -84,7 +84,7 @@ func TestRecorderInstallsWhatReleasePyWrites(t *testing.T) {
 		"balistid.rules":             "deploy/audit/balistid.rules",
 		"auditd.conf":                "deploy/auditd/auditd.conf",
 		"laurel-plugin.conf":         "deploy/auditd/laurel-plugin.conf",
-		"laurel-config.toml":         "deploy/laurel/config.toml",
+		"laurel-config.toml":         "deploy/laurel/host.toml",
 		"sysctl.conf":                "deploy/sysctl/balistid.conf",
 	}
 	tmpfiles := map[string][]byte{"collector-tmpfiles.conf": real["collector-tmpfiles.conf"],

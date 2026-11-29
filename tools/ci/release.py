@@ -52,7 +52,7 @@ COMPONENTS = {
         "balistid.rules": "deploy/audit/balistid.rules",
         "auditd.conf": "deploy/auditd/auditd.conf",
         "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
-        "laurel-config.toml": "deploy/laurel/config.toml",
+        "laurel-config.toml": "deploy/laurel/host.toml",
         "sysctl.conf": "deploy/sysctl/balistid.conf",
     }),
     "judge": (("balistid-judge",), {"balistid-judge.service": "deploy/judge/balistid-judge.service"}),

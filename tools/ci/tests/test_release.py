@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -246,6 +247,8 @@ class ManifestTest(unittest.TestCase):
             checked = 0
             for name, dest, mode in rows:
                 source = release.COMPONENTS[component][1].get(name, "")
+                # The host's Laurel file goes where the range's goes (ADR 0083).
+                source = {"deploy/laurel/host.toml": LaurelConfigTest.RANGE}.get(source, source)
                 if image.get(source, ("", ""))[0].startswith("etc/"):
                     with self.subTest(component=component, name=name):
                         self.assertEqual((dest, mode), image[source])
@@ -335,6 +338,47 @@ class ManifestTest(unittest.TestCase):
         for commit in ("main", "4d1be61", "A" * 40, "a" * 41):
             with self.subTest(commit=commit), self.assertRaises(ValueError):
                 release.build(REPO, commit, release.FIRST, self.out)
+
+
+# The host's Laurel writes one rotated file a group reads and logs the session's id; the range keeps the
+# collector's socket (ADR 0083). Any other difference between the two files fails, so they cannot drift apart.
+class LaurelConfigTest(unittest.TestCase):
+    RANGE = "deploy/laurel/config.toml"
+
+    def test_the_recorder_bundle_writes_a_rotated_file_its_group_reads(self):
+        host = tomllib.loads((REPO / release.COMPONENTS["recorder"][1]["laurel-config.toml"]).read_text())
+        lab = tomllib.loads((REPO / self.RANGE).read_text())
+        log = host["auditlog"]
+        self.assertRegex(log["file"], r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
+        self.assertNotIn(log["file"], (".", ".."))
+        for key in ("size", "generations"):
+            self.assertIsInstance(log.get(key), int, key)
+            self.assertGreater(log[key], 0, key)
+        self.assertNotIn("read-users", log)
+        self.assertFalse(log.get("read-other", False))
+        groups = log.get("read-groups")
+        self.assertIsInstance(groups, list)
+        self.assertTrue(groups)
+        # Laurel only warns and leaves a group out of the file's ACL when it does not exist.
+        sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["recorder"][1].items()
+                           if name.endswith("sysusers.conf"))
+        for group in groups:
+            with self.subTest(group=group):
+                self.assertRegex(sysusers, rf"(?m)^g {re.escape(group)} -$")
+                self.assertNotRegex(sysusers, rf"(?m)^m \S+ {re.escape(group)}$")
+        lab["auditlog"] = log
+        lab["enrich"]["execve-env"] = [*lab["enrich"]["execve-env"], "CLAUDE_CODE_SESSION_ID"]
+        self.assertEqual(host, lab)
+
+    def test_the_range_image_keeps_the_collectors_socket(self):
+        self.assertNotEqual(release.COMPONENTS["recorder"][1]["laurel-config.toml"], self.RANGE)
+        session = go_code((REPO / "internal/rangevm/session.go").read_text())
+        self.assertIn(f'\t{{"{self.RANGE}", "etc/laurel/config.toml", 0o644}},\n', session)
+        socket = re.findall(r"(?m)^ListenStream=(/\S+)$",
+                            (REPO / "deploy/collector/balistid-collector.socket").read_text())
+        self.assertEqual(len(socket), 1)
+        lab = tomllib.loads((REPO / self.RANGE).read_text())
+        self.assertEqual(lab["auditlog"], {"file": f"unix:{socket[0]}"})
 
 
 class BundleTest(unittest.TestCase):

@@ -58,7 +58,7 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 		"etc/audit/plugins.d", "etc/sysctl.d"},
 	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir, "etc/laurel"},
 	tmpfiles: []string{"collector-tmpfiles.conf", "ledger-tmpfiles.conf"},
-	// The sensor's files change the next boot: locked rules, io_uring off, Laurel aimed at the collector's socket.
+	// The sensor's files change the next boot: locked rules, io_uring off, Laurel writing its own file (ADR 0083).
 	late: []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"}}
 
 const (
