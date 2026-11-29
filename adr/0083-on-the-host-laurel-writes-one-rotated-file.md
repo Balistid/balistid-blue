@@ -30,11 +30,11 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
    `/var/lib/balistid` is removed.
 4. The maintainer runs two things by hand, named here against R8 as ADR 0082 point 7 names the judge's start:
    before the install, which refuses while a unit of the recorder runs, `systemctl disable --now` on its four
-   units; and the install of the freshness check below. The probes of `acceptance/3.toml` are counted, within 12
-   hours of their run, by a command the maintainer runs as root that prints counts only.
-5. Freshness is checked by the status light the maintainer already runs, outside this repository: the file is
-   missing or its last change is older than the check's limit means red, with how long the record has been silent.
-   No new unit, timer or daemon (R9): auditd, Laurel and that light carry all of it.
+   units; and, before the reboot, the install of the freshness check below. The probes of `acceptance/3.toml` are
+   counted, within 12 hours of their run, by a command the maintainer runs as root that prints counts only.
+5. Freshness is checked by the status light the maintainer already runs, outside this repository: a file that is
+   missing or older than the check's limit, and stays so after an exec of the check's own, means red, with how
+   long the record has been silent. No new unit, timer or daemon (R9): auditd, Laurel and that light carry it.
 6. `acceptance/3.toml` holds the numbers; below 29 on the host the assignment goes back to a decision.
 
 ## Alternatives considered
@@ -50,9 +50,9 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
 
 - The raw stream stays closed to A1 (T6): the file's group has no member, and the light reads only the file's time,
   which the directory's mode shows to everyone. A reader of the records needs its own unit and decision.
-- A record without the id and without a recorded parent that has it is not assigned: a parent started before
-  Laurel has no record, and a probe that exits before Laurel reads its environment has no `ENV`. The trial's VM
-  was slower than the host; only the host's number counts.
+- A record without the id and without a recorded parent that has it is not assigned, and one under another
+  session's id is a miss: a parent started before Laurel has no record, and a probe that exits before Laurel
+  reads its environment has no `ENV`. The trial's VM was slower than the host; only the host's number counts.
 - `balistid status` on the host reports the stopped collector; the light is the host's truth about the record,
   against a silent failure only: its state lies where the maintainer's agents can write, so one that holds its
   lock or rewrites its file freezes or fakes it. Closing that directory to the sandbox is the next wall step.
