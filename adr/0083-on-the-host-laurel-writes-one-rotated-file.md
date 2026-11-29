@@ -19,18 +19,19 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
 
 ## Decision
 
-1. On the host Laurel writes `/var/log/laurel/audit.log`, rotated at 512 MiB with 40 generations (about 20 GiB),
-   readable by the group `balistid-read`, which has no member (as auditd's log group, ADR 0038: a later reader's
-   unit takes it), and logs `CLAUDE_CODE_SESSION_ID` beside the two variables it logged. The file is
-   `deploy/laurel/host.toml`; the recorder's bundle carries it as its Laurel configuration.
+1. On the host Laurel writes `/var/log/laurel/audit.log`, rotated at 512 MiB with 40 generations (about 20 GiB,
+   a day and a half at the 14 GiB a day the store took on 2026-11-21), readable by the group `balistid-read`,
+   which has no member (as auditd's log group, ADR 0038: a later reader's unit takes it), and logs
+   `CLAUDE_CODE_SESSION_ID` beside the two variables it logged. The file is `deploy/laurel/host.toml`; the
+   recorder's bundle carries it as its Laurel configuration.
 2. The range keeps `deploy/laurel/config.toml` and the collector's socket: the lab does not change.
-3. The collector and the ledger leave the events' path on the host. Their code and units stay as they are (ADR
-   0076 point 2); nothing under `/var/lib/balistid` is removed.
+3. The collector and the ledger leave the events' path on the host: the recorder's install still writes their
+   files (ADR 0076 point 2) and no longer enables their units; nothing under `/var/lib/balistid` is removed.
 4. The maintainer runs two things by hand, named here against R8 as ADR 0082 point 7 names the judge's start:
-   after the install and before the reboot `systemctl disable --now balistid-collector.socket
-   balistid-collector.service balistid-ledger.service`, and the install of the freshness check below. These change
-   no file `balistid-install` wrote. The probes of `acceptance/3.toml` are counted by a command the maintainer runs
-   as root that prints counts only.
+   before the install, which refuses while a unit of the recorder runs, `systemctl disable --now` on the
+   collector's socket and service and the ledger's service and `systemctl stop balistid-auditstat.service`; and
+   the install of the freshness check below. The probes of `acceptance/3.toml` are counted, within 12 hours of
+   their run, by a command the maintainer runs as root that prints counts only.
 5. Freshness is checked by the status light the maintainer already runs, outside this repository: the file is
    missing or its last change is older than the check's limit means red, with how long the record has been silent.
    No new unit, timer or daemon (R9): auditd, Laurel and that light carry all of it.
@@ -53,7 +54,7 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
 - A record without the id and without a recorded parent that has it is not assigned: a parent started before
   Laurel has no record, and a probe that exits before Laurel reads its environment has no `ENV`. The trial's VM
   was slower than the host; only the host's number counts.
-- `balistid status` on the host reports the stopped collector; the host's truth about the record is the light.
-- Why one rule key makes most of the volume is not decided here; the cap bounds the disk, not the history.
+- `balistid status` on the host reports the stopped collector; the light is the host's truth about the record.
+  Why one rule key makes most of the volume is not decided here. `THREAT_MODEL.md` may hold 127 lines (R10).
 - Revert: a pull request restoring the bundle's mapping and removing this file, `deploy/laurel/host.toml` and
   `acceptance/3.toml`; on the host the previous bundle and a reboot.
