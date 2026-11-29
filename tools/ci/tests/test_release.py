@@ -345,21 +345,18 @@ class ManifestTest(unittest.TestCase):
 class LaurelConfigTest(unittest.TestCase):
     RANGE = "deploy/laurel/config.toml"
     GROUP = "balistid-read"
+    AUDITLOG = {"file": "audit.log", "size": 512 * 1024 * 1024, "generations": 40, "read-groups": [GROUP]}
 
     def test_the_recorder_bundle_writes_a_rotated_file_its_group_reads(self):
         host = tomllib.loads((REPO / release.COMPONENTS["recorder"][1]["laurel-config.toml"]).read_text())
         lab = tomllib.loads((REPO / self.RANGE).read_text())
         log = host["auditlog"]
-        self.assertRegex(log["file"], r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
-        self.assertNotIn(log["file"], (".", ".."))
-        for key in ("size", "generations"):
-            self.assertIsInstance(log.get(key), int, key)
-            self.assertGreater(log[key], 0, key)
-        self.assertNotIn("read-users", log)
-        self.assertFalse(log.get("read-other", False))
-        # Exactly this group: another name could be one that already has members (a user's own group), and then
-        # every agent of that user would read the raw stream (T6).
-        self.assertEqual(log.get("read-groups"), [self.GROUP])
+        # The whole section, as ADR 0083 point 1 decides it: any other file name, size, number of generations, key
+        # or reader fails. Another group could be one that already has members (a user's own group), and then every
+        # agent of that user would read the raw stream (T6).
+        self.assertEqual(log, self.AUDITLOG)
+        for key, value in self.AUDITLOG.items():
+            self.assertIs(type(log[key]), type(value), key)      # true == 1 in Python, and Laurel refuses a Boolean
         # Laurel only warns and leaves a group out of the file's ACL when it does not exist.
         sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["recorder"][1].items()
                            if name.endswith("sysusers.conf"))
@@ -374,7 +371,7 @@ class LaurelConfigTest(unittest.TestCase):
                     self.assertNotRegex(text, rf"(?m)^\s*m\s+\S+\s+{self.GROUP}(\s|$)")
                 if path.suffix in (".service", ".socket", ".timer"):
                     self.assertNotIn(self.GROUP, text)
-        lab["auditlog"] = log
+        lab["auditlog"] = dict(self.AUDITLOG)
         lab["enrich"]["execve-env"] = [*lab["enrich"]["execve-env"], "CLAUDE_CODE_SESSION_ID"]
         self.assertEqual(host, lab)
 
@@ -382,6 +379,8 @@ class LaurelConfigTest(unittest.TestCase):
         self.assertNotEqual(release.COMPONENTS["recorder"][1]["laurel-config.toml"], self.RANGE)
         session = go_code((REPO / "internal/rangevm/session.go").read_text())
         self.assertIn(f'\t{{"{self.RANGE}", "etc/laurel/config.toml", 0o644}},\n', session)
+        # One source for that destination: a second entry would be copied over the first.
+        self.assertEqual(session.count('"etc/laurel/config.toml"'), 1)
         socket = re.findall(r"(?m)^ListenStream=(/\S+)$",
                             (REPO / "deploy/collector/balistid-collector.socket").read_text())
         self.assertEqual(len(socket), 1)
