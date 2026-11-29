@@ -14,7 +14,7 @@ min = 29
 unit = "of 30 uniquely named copies of /usr/bin/true run from a real Claude Code session on the host, those with exactly one exec record of their name in Laurel's file whose ENV holds that session's CLAUDE_CODE_SESSION_ID, or whose nearest recorded ancestor (SYSCALL.PPID.EVENT_ID) has a record that holds it: a check against error, not against an agent that lies"
 rows = ["T4", "T25"]
 adr = "0083"
-method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); the maintainer runs as root a command that reads /var/log/laurel/audit.log and its generations and prints only the counts. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
+method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); within 12 hours, before the records can rotate out, the maintainer runs as root a command that reads /var/log/laurel/audit.log and its generations and prints only the counts. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
 
 [[metric]]
 id = "plugin_queue_full"
@@ -30,7 +30,7 @@ max = 0
 unit = "days, from the day the freshness check is installed, on which the host's status light showed green while the newest change of Laurel's file was older than the check's limit; a day on which the check did not run counts"
 rows = ["T25"]
 adr = "0083"
-method = "The check's own test: a missing file and a file older than the limit give red, a fresh file does not, and the first period after a resume from suspend is not red. On the host the light's log is compared with the file's times weekly."
+method = "The check and its test live with the maintainer's status light, outside this repository (ADR 0083 point 5); the test's output is quoted in the pull request that adds this file: a missing file and a file older than the limit that an exec of the check's own does not refresh give red, a fresh file does not, and an old file that this exec refreshes, the state after a resume from suspend, does not. On the host the light's log is compared with the file's times weekly."
 
 [[metric]]
 id = "bundle_config_to_socket"
