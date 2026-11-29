@@ -11,31 +11,47 @@ note = "A miss of host_probes_with_session blocks using the assignment to sessio
 [[metric]]
 id = "host_probes_with_session"
 min = 29
-unit = "of 30 uniquely named copies of /usr/bin/true run from a real Claude Code session on the host, those with exactly one exec record of their name in Laurel's file whose ENV holds that session's CLAUDE_CODE_SESSION_ID, or whose nearest recorded ancestor (SYSCALL.PPID.EVENT_ID) has a record that holds it: a check against error, not against an agent that lies"
+unit = "of 30 uniquely named copies of /usr/bin/true run from a real Claude Code session on the host, those with exactly one exec record of their name in Laurel's file whose ENV holds that session's CLAUDE_CODE_SESSION_ID, or which hold no id while the nearest recorded ancestor (SYSCALL.PPID.EVENT_ID) that holds any id holds that session's; a record with another session's id, the probe's own or that ancestor's, is a miss: a check against error, not against an agent that lies"
 rows = ["T4", "T25"]
 adr = "0083"
-method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (name, time, session id); within 12 hours, before the records can rotate out, the maintainer runs as root a command that reads /var/log/laurel/audit.log and its generations and prints only the counts. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
+method = "After the install's reboot an agent runs the 30 probes from its session and writes their manifest (session id, start time, the 30 paths, all of one tag in one directory); within 12 hours, before the records can rotate out, the maintainer runs as root a command that reads /var/log/laurel/audit.log and its generations, refuses any other path in the manifest and prints only the counts. The emulated VM trial of 2026-11-29 gave 30 and 30; it does not count."
 
 [[metric]]
-id = "plugin_queue_full"
+id = "plugin_queue_overflow"
 max = 0
-unit = "auditd messages 'queue to plugins is full' in the host's journal in the 7 days after the install's reboot"
+unit = "auditd lifetimes in the 7 days after the install's reboot in which auditd's own state report says its plugin queue overflowed, or for which no report was read before auditd stopped"
 rows = ["T4"]
 adr = "0083"
-method = "journalctl over the 7 days, counted by the maintainer or an agent that can read the journal; a journal that cannot be read for the whole period is a miss."
+method = "auditd's state report (auditctl --signal state: plugin queue overflow detected, max plugin queue depth used) is read as root at least daily and before a planned stop; a lifetime without a reading is a miss. The journal's 'queue to plugins is full' messages are counted beside it, but zero messages alone prove nothing: they are bounded (ADR 0038)."
 
 [[metric]]
-id = "stale_green_days"
+id = "freshness_cases_failing"
 max = 0
-unit = "days, from the day the freshness check is installed, on which the host's status light showed green while the newest change of Laurel's file was older than the check's limit; a day on which the check did not run counts"
+unit = "cases of the freshness check's own test that fail: a file missing even after the check's own exec is red; a file that comes back with that exec, as in a rotation, is not; a fresh file is not; an old file that the exec does not refresh is red; an old file that it refreshes, as after a resume from suspend, is not; a file dated in the future is red"
 rows = ["T25"]
 adr = "0083"
-method = "The check and its test live with the maintainer's status light, outside this repository (ADR 0083 point 5); the test's output is quoted in the pull request that adds this file: a missing file and a file older than the limit that an exec of the check's own does not refresh give red, a fresh file does not, and an old file that this exec refreshes, the state after a resume from suspend, does not. On the host an agent compares the light's history, which keeps about two days, with the times of Laurel's file and its generations at least every second day; a stretch not compared counts as stale."
+method = "The check and its test live with the maintainer's status light, outside this repository (ADR 0083 point 5). The check's install runs the test from a copy pinned by its hash and refuses on a failure; the test's output is quoted in the pull request that adds this file."
 
 [[metric]]
-id = "bundle_config_to_socket"
+id = "host_light_follows_record"
+min = 2
+unit = "of 2 states observed once on the host: the light is red from this check while Laurel's file does not exist yet, the check being installed before the install's reboot; and that finding is gone after the reboot, once Laurel writes"
+rows = ["T25"]
+adr = "0083"
+method = "An agent reads the light's state before and after the reboot; an observation not made is a miss. This shows the check working on the host once. It is not a measurement over time: no later reading can tell how old the file was when a green was issued, and the light's own state can be frozen or faked by an agent (ADR 0083, Consequences)."
+
+[[metric]]
+id = "raw_stream_opened_by_user"
 max = 0
-unit = "recorder bundles whose Laurel configuration writes to a socket or a pipe, has no size, generations or read group, or does not list CLAUDE_CODE_SESSION_ID in execve-env"
+unit = "generations of Laurel's file, the active one and each rotated one present, that an agent running as the maintainer's user can open for reading; and user accounts that are members of balistid-read, by its member list or as their primary group"
+rows = ["T6"]
+adr = "0083"
+method = "After the reboot and the first rotation (at least one rotated generation present, else a miss) an agent tries to open each file and reads the group's entry and every account with its gid; any success or member is a miss."
+
+[[metric]]
+id = "bundle_config_differs"
+max = 0
+unit = "recorder bundles whose Laurel configuration's [auditlog] section is anything but the file name, size, generations and read group of ADR 0083 point 1, or whose other sections differ from the range's but for CLAUDE_CODE_SESSION_ID in execve-env"
 rows = ["T20"]
 adr = "0083"
-method = "A test parses the file the release maps to the recorder bundle's laurel-config.toml and checks the five properties; a second test checks that the range image still takes deploy/laurel/config.toml with the collector's socket."
+method = "A test compares the whole [auditlog] section of the file the release maps to the recorder bundle's laurel-config.toml with those four values, by value and type, and every other section with the range's; a second test checks that the range image takes deploy/laurel/config.toml, with the collector's socket, from exactly one source."

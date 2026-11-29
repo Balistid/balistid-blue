@@ -27,8 +27,9 @@ light stayed green; the probes of `acceptance/2.toml` missed. Floor 1's pilot is
 
 ## Next step
 1. The maintainer approves and merges this, disables the recorder's four units by hand (ADR 0083 point 4),
-   installs `recorder` from a signed bundle, reboots, and installs the freshness check into the status light.
-2. An agent runs the 30 probes of `acceptance/3.toml` from a real session; the maintainer's command counts them.
+   installs `recorder` from a signed bundle and the freshness check into the status light, and reboots.
+2. An agent reads the light before and after, tries to open Laurel's file, and runs the 30 probes of
+   `acceptance/3.toml` from a real session; the maintainer's command counts them within 12 hours.
 3. Then the wall: the light's state closed to the sandbox (ADR 0083, Consequences), then which blocking tool,
    measured on the escape list in a local VM (roadmap, track S).
 
