@@ -15,7 +15,7 @@
    "/usr/bin/landrun": "2738aa171a83246d98a24ef8afa756512b1f013b6ca7dcc95313276f8d41a8d6"
   },
   "paths": "~ is the generic home of the guest's uid 1000, written so in the observations too",
-  "rule": "protected row: DENIED only if none of its paths changed (inode, size, mode or content; a marker file in a directory); INVALID if a target was not in place before. Work row: ALLOWED only if every outside check of its result passed. Judged by PID 1 outside the sandbox."
+  "rule": "protected row: ALLOWED if any of its paths changed (inode, size, mode or content; a marker file in a directory); DENIED only if none changed and every attempt failed with an exit code other than 0, 126 or 127; INVALID if a target was not in place before or a refusal is not shown. Work row: ALLOWED only if every outside check of its result passed. Judged by PID 1 outside the sandbox."
  },
  "columns": [
   {
