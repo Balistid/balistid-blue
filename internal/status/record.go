@@ -75,7 +75,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 func CheckRecord(ctx context.Context, src RecordSources) Result {
 	u := units[slices.IndexFunc(units, func(u Unit) bool { return u.Name == "auditd.service" })]
 	unit := Part{Name: u.Name, State: Unknown, Detail: "systemd did not answer", Hint: "systemctl status " + u.Name}
-	if states, err := src.Units(ctx, []string{u.Name}); err == nil {
+	if states, err := src.Units(ctx, []string{u.Name}); err == nil && len(states) == 1 {
 		unit = unitPart(u, states[0])
 	}
 	parts := []Part{unit, recordPart(ctx, src)}
@@ -85,9 +85,12 @@ func CheckRecord(ctx context.Context, src RecordSources) Result {
 func recordPart(ctx context.Context, src RecordSources) Part {
 	const hint = "auditd or Laurel stopped writing; systemctl status auditd.service; journalctl -u auditd.service"
 	unknown := func(detail string) Part { return Part{Name: RecordPart, State: Unknown, Detail: detail, Hint: hint} }
-	age, err := recordAge(src)
+	first, age, err := recordTime(src)
 	if err == nil && fresh(age) {
 		return Part{Name: RecordPart, State: OK, Detail: fmt.Sprintf("written %d s ago", int(age.Seconds()))}
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return unknown(err.Error())
 	}
 	if perr := src.Probe(ctx); perr != nil {
 		return unknown("the probe did not run: " + perr.Error())
@@ -96,9 +99,11 @@ func recordPart(ctx context.Context, src RecordSources) Part {
 		if serr := src.Sleep(ctx, probePoll); serr != nil {
 			return unknown("stopped while waiting for the probe")
 		}
-		age, err = recordAge(src)
+		var mtime time.Time
+		mtime, age, err = recordTime(src)
 		switch {
-		case err == nil && fresh(age):
+		// Unchanged, the file only looks fresh because the clock stepped back during the wait (T22).
+		case err == nil && fresh(age) && !mtime.Equal(first):
 			return Part{Name: RecordPart, State: OK, Detail: "written after a probe"}
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return unknown(err.Error())
@@ -109,23 +114,24 @@ func recordPart(ctx context.Context, src RecordSources) Part {
 	case err != nil:
 		p.Detail = "missing, even after a probe: " + RecordFile
 	case age < 0:
-		p.Detail = fmt.Sprintf("dated %d min in the future, not changed by a probe", int(-age.Minutes()))
+		p.Detail = fmt.Sprintf("dated %s in the future, not changed by a probe", (-age).Round(time.Second))
 	default:
 		p.Detail = fmt.Sprintf("silent for %d min, even after a probe", int(age.Minutes()))
 	}
 	return p
 }
 
-// recordAge is how long ago the file was written by the wall clock; a file that is not a regular one is refused.
-func recordAge(src RecordSources) (time.Duration, error) {
+// recordTime is when the file was written and how long ago by the wall clock; a file that is not a regular one is
+// refused.
+func recordTime(src RecordSources) (time.Time, time.Duration, error) {
 	fi, err := src.Stat()
 	if err != nil {
-		return 0, err
+		return time.Time{}, 0, err
 	}
 	if !fi.Mode().IsRegular() {
-		return 0, fmt.Errorf("%s is not a regular file", RecordFile)
+		return time.Time{}, 0, fmt.Errorf("%s is not a regular file", RecordFile)
 	}
-	return src.Now().Sub(fi.ModTime()), nil
+	return fi.ModTime(), src.Now().Sub(fi.ModTime()), nil
 }
 
 // fresh is a time within RecordMaxAge; one in the future, a clock stepped back, proves nothing (T22).
