@@ -19,20 +19,26 @@ func run(args []string) int {
 		fmt.Println(buildinfo.String())
 		return 0
 	case len(args) == 1 && args[0] == "status", len(args) == 2 && args[0] == "status" && args[1] == "--json":
-		res := status.Check(context.Background(), status.Host())
-		write := status.WriteText
-		if len(args) == 2 {
-			write = status.WriteJSON
-		}
-		if err := write(os.Stdout, res); err != nil {
-			fmt.Fprintln(os.Stderr, "balistid: "+err.Error())
-			return 2
-		}
-		if !res.OK {
-			return 1
-		}
-		return 0
+		return show(status.Check(context.Background(), status.Host()), len(args) == 2)
+	case len(args) == 2 && args[0] == "status" && args[1] == "record",
+		len(args) == 3 && args[0] == "status" && args[1] == "record" && args[2] == "--json":
+		return show(status.CheckRecord(context.Background(), status.RecordHost()), len(args) == 3)
 	}
-	fmt.Fprintln(os.Stderr, "usage: balistid version | balistid status [--json]")
+	fmt.Fprintln(os.Stderr, "usage: balistid version | balistid status [record] [--json]")
 	return 2
+}
+
+func show(res status.Result, asJSON bool) int {
+	write := status.WriteText
+	if asJSON {
+		write = status.WriteJSON
+	}
+	if err := write(os.Stdout, res); err != nil {
+		fmt.Fprintln(os.Stderr, "balistid: "+err.Error())
+		return 2
+	}
+	if !res.OK {
+		return 1
+	}
+	return 0
 }
