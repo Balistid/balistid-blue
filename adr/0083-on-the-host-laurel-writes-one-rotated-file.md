@@ -20,10 +20,9 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
 ## Decision
 
 1. On the host Laurel writes `/var/log/laurel/audit.log`, rotated at 512 MiB with 40 generations (about 20 GiB,
-   a day and a half at the 14 GiB a day the store took on 2026-11-21), readable by the group `balistid-read`,
-   which has no member (as auditd's log group, ADR 0038: a later reader's unit takes it), and logs
-   `CLAUDE_CODE_SESSION_ID` beside the two variables it logged. The file is `deploy/laurel/host.toml`; the
-   recorder's bundle carries it as its Laurel configuration.
+   29 hours at the 16.7 GiB a day of the hour after the reboot, an upper bound), readable by the group
+   `balistid-read`, which has no member (as auditd's log group, ADR 0038: a later reader's unit takes it), and logs
+   `CLAUDE_CODE_SESSION_ID` beside the two it logged, set by `deploy/laurel/host.toml` in the recorder's bundle.
 2. The range keeps `deploy/laurel/config.toml` and the collector's socket: the lab does not change.
 3. The collector, the ledger and auditstat, whose only reader was the collector, leave the events' path on the
    host: the recorder's install still writes their files (ADR 0076 point 2) and enables only auditd; nothing under
@@ -50,9 +49,10 @@ runs, 18 and 21 with the id in their own record, the rest through their parent's
 
 - The raw stream stays closed to A1 (T6): the file's group has no member, and the light reads only the file's time,
   which the directory's mode shows to everyone. A reader of the records needs its own unit and decision.
-- A record without the id and without a recorded parent that has it is not assigned, and one under another
-  session's id is a miss: a parent started before Laurel has no record, and a probe that exits before Laurel
-  reads its environment has no `ENV`. The trial's VM was slower than the host; only the host's number counts.
+- A record without the id and without a recorded parent that has it is not assigned; one under another session's
+  id is a miss. A parent started before Laurel has no record, and Laurel reads the id from `/proc/<pid>/environ`
+  only as it handles the exec: on the host 28 of 30 probes had exited by then and matched through their parent.
+  A process can also rewrite or drop that variable: the id is a label, not proof.
 - `balistid status` on the host reports the stopped collector; the light is the host's truth about the record,
   against a silent failure only: its state lies where the maintainer's agents can write, so one that holds its
   lock or rewrites its file freezes or fakes it. Closing that directory to the sandbox is the next wall step.
