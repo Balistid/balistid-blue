@@ -30,6 +30,7 @@ type world struct {
 	probeErr   error
 	sleepErr   error
 	unitErr    error
+	noUnits    bool
 	unit       UnitState
 	asked      []string
 	probes     int
@@ -46,6 +47,9 @@ func (w *world) sources() RecordSources {
 	return RecordSources{
 		Units: func(_ context.Context, names []string) ([]UnitState, error) {
 			w.asked = names
+			if w.noUnits {
+				return nil, nil
+			}
 			return []UnitState{w.unit}, w.unitErr
 		},
 		Stat: func() (fs.FileInfo, error) {
@@ -105,7 +109,7 @@ func TestRecordTheProbeDoesNotChangeFails(t *testing.T) {
 	}{
 		"old":     {newWorld(10 * time.Minute), "silent for 10 min"},
 		"missing": {func() *world { w := newWorld(0); w.statErr = fs.ErrNotExist; return w }(), "missing"},
-		"future":  {newWorld(-time.Hour), "in the future"},
+		"future":  {newWorld(-30 * time.Second), "dated 25s in the future"},
 	}
 	for name, c := range cases {
 		res, p := check(t, c.w)
@@ -128,10 +132,20 @@ func TestUnreadableRecordIsUnknown(t *testing.T) {
 	cases["probe failed"].probeErr = errors.New("exec")
 	cases["wait cut"].sleepErr = context.Canceled
 	cases["refused later"].afterProbe = func(w *world) { w.statErr = fs.ErrPermission }
+	probes := map[string]int{"stat refused": 0, "not regular": 0, "probe failed": 1, "wait cut": 1, "refused later": 1}
 	for name, w := range cases {
-		if res, p := check(t, w); res.OK || p.State != Unknown || p.Hint == "" {
-			t.Errorf("%s: ok %v, %+v", name, res.OK, p)
+		if res, p := check(t, w); res.OK || p.State != Unknown || p.Hint == "" || w.probes != probes[name] {
+			t.Errorf("%s: ok %v, %+v, probes %d", name, res.OK, p, w.probes)
 		}
+	}
+}
+
+// A file the probe did not change is not fresh because the clock stepped back during the wait (T22).
+func TestClockSteppedBackDuringTheWaitFails(t *testing.T) {
+	w := newWorld(RecordMaxAge + 5*time.Second)
+	w.afterProbe = func(w *world) { w.now = w.now.Add(-time.Minute) }
+	if res, p := check(t, w); res.OK || p.State != Fail {
+		t.Fatalf("ok %v, %+v", res.OK, p)
 	}
 }
 
@@ -141,10 +155,12 @@ func TestAuditdNotRunningIsNotOK(t *testing.T) {
 	stopped.unit = UnitState{"auditd.service", "loaded", "inactive", "dead"}
 	silent := newWorld(0)
 	silent.unitErr = errors.New("bus")
+	empty := newWorld(0)
+	empty.noUnits = true
 	for name, c := range map[string]struct {
 		w    *world
 		want string
-	}{"stopped": {stopped, Fail}, "no answer": {silent, Unknown}} {
+	}{"stopped": {stopped, Fail}, "no answer": {silent, Unknown}, "empty answer": {empty, Unknown}} {
 		if res, _ := check(t, c.w); res.OK || part(res, "auditd.service").State != c.want {
 			t.Errorf("%s: %+v", name, res)
 		}
