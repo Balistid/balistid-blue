@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -912,9 +913,17 @@ class ChangeRangeTest(unittest.TestCase):
                 change_range.change_range(*args)
 
 
+BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+
 def random_github_token() -> str:
-    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    return "ghp_" + "".join(secrets.choice(alphabet) for _ in range(36))
+    return "ghp_" + "".join(secrets.choice(BASE62) for _ in range(36))
+
+
+def fixed_draw(alphabet: str) -> str:
+    """64 characters from a seeded generator: the same string on every run, never a literal in the repository."""
+    rng = random.Random(1)
+    return "".join(rng.choice(alphabet) for _ in range(64))
 
 
 class RescanDetectionTest(unittest.TestCase):
@@ -979,10 +988,13 @@ class GitleaksWindowTest(unittest.TestCase):
         self.assertEqual(paths, [rf"^lab/windows/{docs_budget.WINDOW_ID}/result\.json$"])
 
     def test_content_key_of_a_window_passes(self):
-        key = secrets.token_hex(32)
+        # generic-api-key drops a secret that holds one of its stopwords in any case ("flow", "feed") or is under
+        # its entropy floor, so a fresh random key is sometimes not caught. The pinned gitleaks catches these two
+        # draws; a pin that does not fails here on every run.
+        key = fixed_draw("0123456789abcdef")
         result = f'{{\n  "content_key": "{key}",\n  "program_sha256": "{secrets.token_hex(32)}"\n}}\n'
         self.assertEqual(self.leaks({"lab/windows/20261116t163124z-ba1549c1-x/result.json": result}), 0)
-        base62 = random_github_token()[4:] + random_github_token()[4:32]
+        base62 = fixed_draw(BASE62)
         for name, text in (("tools/ci/x.json", result), ("vendor/x/lab/windows/a-1/result.json", result),
                            ("lab/windows/a-1/result.json", result),
                            ("lab/windows/20261116t163124z-ba1549c1-x/job-out.txt", result),
