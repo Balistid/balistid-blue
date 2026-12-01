@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -258,10 +259,8 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	must(t, h.installDecoys(t, s))
 	first := installedState(t, h, s)
 	topic, rules := readFile(t, h, decoyTopic), readFile(t, h, decoyRules)
-	gone, swapped := first.Decoys[0], first.Decoys[1]
+	gone := first.Decoys[0]
 	must(t, os.Remove(inHome(h, gone.Path)))
-	must(t, os.Rename(inHome(h, swapped.Path), inHome(h, swapped.Path)+".old"))
-	h.put(t, strings.TrimPrefix(swapped.Path, "/"), []byte("a swapped decoy\n"), 0o644)
 	must(t, h.installDecoys(t, s))
 	if !slices.Equal(s.cmds, wantDecoyCmds) {
 		t.Fatalf("commands %q", s.cmds)
@@ -276,18 +275,16 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	for i, d := range again.Decoys {
 		fi, err := os.Lstat(inHome(h, d.Path))
 		must(t, err)
-		if d.Number != first.Decoys[i].Number || d.Path != first.Decoys[i].Path || fi.Sys().(*syscall.Stat_t).Ino != d.Ino {
+		if d.Number != first.Decoys[i].Number || d.Path != first.Decoys[i].Path || fi.Sys().(*syscall.Stat_t).Ino != d.Ino ||
+			i > 0 && d != first.Decoys[i] {
 			t.Errorf("decoy %d: %+v, was %+v", i+1, d, first.Decoys[i])
 		}
 	}
-	if again.Decoys[0].Ino == gone.Ino && again.Decoys[1].Ino == swapped.Ino {
+	if again.Decoys[0].Ino == gone.Ino {
 		t.Error("the state was not rewritten")
 	}
 	if b := readFile(t, h, gone.Path); !shapeOf(path.Base(gone.Path)).Match(b) {
 		t.Errorf("the deleted decoy made again: %q", b)
-	}
-	if string(readFile(t, h, swapped.Path)) != "a swapped decoy\n" {
-		t.Error("the swapped decoy was replaced")
 	}
 	if string(readFile(t, h, decoyTopic)) != string(topic) || string(readFile(t, h, decoyRules)) != string(rules) {
 		t.Error("the topic or the rules changed")
@@ -396,18 +393,33 @@ func TestDecoyReinstallRefusesWhatItCannotKeep(t *testing.T) {
 			p := inHome(h, st.Decoys[1].Path)
 			must(t, os.Rename(p, p+".old"))
 			must(t, os.Symlink(p+".old", p))
-		}, "installed decoy 2: not a regular file of the user's with one link"},
+		}, "installed decoy 2 is not the file the state records: move it away and install again"},
+		// The home's owner may put any file at a decoy's path; a reinstall must not make it the baseline.
+		"a decoy swapped for another file": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
+			p := inHome(h, st.Decoys[1].Path)
+			must(t, os.Rename(p, p+".old"))
+			h.put(t, strings.TrimPrefix(st.Decoys[1].Path, "/"), []byte("a swapped decoy\n"), 0o644)
+		}, "installed decoy 2 is not the file the state records: move it away and install again"},
+		"a decoy linked a second time": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
+			must(t, os.Link(inHome(h, st.Decoys[0].Path), inHome(h, fakeHome+"/.copy")))
+		}, "installed decoy 1 is not the file the state records: move it away and install again"},
+		"a decoy whose ctime the state does not hold": {func(h *fakeHost, s *fakeSystem, st decoy.State) {
+			st.Decoys[2].CtimeNsec = (st.Decoys[2].CtimeNsec + 1) % 1e9
+			b, err := json.Marshal(st)
+			must(t, err)
+			h.put(t, decoyState, b, 0o640)
+		}, "installed decoy 3 is not the file the state records: move it away and install again"},
 		"a decoy made a hard link": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
 			p := inHome(h, st.Decoys[0].Path)
 			must(t, os.Remove(p))
 			h.put(t, fakeHome[1:]+"/.bashrc", []byte("x\n"), 0o644)
 			must(t, os.Link(inHome(h, fakeHome+"/.bashrc"), p))
-		}, "installed decoy 1: not a regular file of the user's with one link"},
+		}, "installed decoy 1 is not the file the state records: move it away and install again"},
 		"a decoy made a directory": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
 			p := inHome(h, st.Decoys[2].Path)
 			must(t, os.Remove(p))
 			must(t, os.Mkdir(p, 0o700))
-		}, "installed decoy 3: not a regular file of the user's with one link"},
+		}, "installed decoy 3 is not the file the state records: move it away and install again"},
 		"the test decoy 0644": {func(h *fakeHost, _ *fakeSystem, st decoy.State) { h.chmod(t, st.TestPath[1:], 0o644) }, "the installed test decoy: mode"},
 		"the topic 0644":      {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.chmod(t, decoyTopic, 0o644) }, "the installed topic"},
 		"the topic short":     {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.put(t, decoyTopic, []byte("short\n"), 0o640) }, "the installed topic"},
@@ -503,15 +515,11 @@ func TestDecoyFirstInstallCreatesEachDecoyExclusively(t *testing.T) {
 	defer home.Close() //nolint:errcheck // test root
 	h.put(t, fakeHome[1:]+"/.aws_token", []byte("mine\n"), 0o600)
 	a := Account{UID: os.Getuid(), GID: os.Getgid(), Home: fakeHome}
-	if _, err := placeDecoy(home, ".aws_token", a, false); !errors.Is(err, fs.ErrExist) || strings.Contains(err.Error(), "aws") {
+	if _, err := placeDecoy(home, ".aws_token", a); !errors.Is(err, fs.ErrExist) || strings.Contains(err.Error(), "aws") {
 		t.Fatalf("an existing name: %v", err)
 	}
 	if string(readFile(t, h, fakeHome+"/.aws_token")) != "mine\n" {
 		t.Fatal("the user's file changed")
-	}
-	fi, err := placeDecoy(home, ".aws_token", a, true)
-	if err != nil || fi.Size() != 5 {
-		t.Fatalf("a reinstall keeps it: %v", err)
 	}
 }
 
