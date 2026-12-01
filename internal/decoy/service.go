@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -251,9 +252,9 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
-		if changed(d) {
-			slog.WarnContext(ctx, "decoy: changed", "decoy", d.Number)
-			t.causes = append(t.causes, fmt.Sprintf("decoy %d changed", d.Number))
+		if why := changed(d); why != "" {
+			slog.WarnContext(ctx, "decoy: "+why, "decoy", d.Number)
+			t.causes = append(t.causes, fmt.Sprintf("decoy %d %s", d.Number, why))
 		}
 	}
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -264,15 +265,21 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	}
 }
 
-// changed reports whether the decoy is no longer the regular file of the same device, inode and owner. Both devices
-// come from stat, so a btrfs subvolume's device compares with itself.
-func changed(d Decoy) bool {
+// changed is why the decoy is no longer the regular file of the same device, inode and owner, or "". Both devices
+// come from stat, so a btrfs subvolume's device compares with itself. EACCES is the home's traverse ACL gone (ADR
+// 0085), not a changed decoy.
+func changed(d Decoy) string {
 	fi, err := os.Lstat(d.Path)
-	if err != nil {
-		return true
+	switch {
+	case errors.Is(err, syscall.EACCES):
+		return "unreachable (acl)"
+	case err != nil:
+		return "changed"
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID {
+		return "changed"
+	}
+	return ""
 }
 
 func (s *service) finish(ctx context.Context) {

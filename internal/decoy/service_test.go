@@ -353,6 +353,17 @@ func TestDailyTestFails(t *testing.T) {
 			u.onExec = func(n string) error { _ = next(n); return errors.New("exit status 1") }
 		}},
 		{"a deleted decoy", "decoy 2 changed", func(t *testing.T, u *unit) { remove(t, u.f.st.Decoys[1].Path) }},
+		{"the home closed to the service", "decoy 1 unreachable (acl), decoy 2 unreachable (acl), decoy 3 unreachable (acl)",
+			func(t *testing.T, u *unit) {
+				if os.Geteuid() == 0 {
+					t.Skip("root passes any mode")
+				}
+				home := filepath.Join(u.f.dir, "home")
+				if err := os.Chmod(home, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(home, 0o700) }) //nolint:gosec // the test's own directory, opened again for its removal
+			}},
 		{"a swapped decoy", "decoy 3 changed", func(t *testing.T, u *unit) {
 			p := u.f.st.Decoys[2].Path
 			writeFile(t, p+".new", "not a key\n", 0o600)
