@@ -530,6 +530,9 @@ func TestDailyTestFails(t *testing.T) {
 			u.s.c.State.Decoys[0].Ino = statDecoy(t, 1, filepath.Dir(u.f.st.TestPath)).Ino
 		}},
 		{"a decoy of another owner", "decoy 2 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[1].UID++ }},
+		// A write, a chmod, a link or an xattr changes the ctime, which no user can set back: so is a change made while
+		// no rule was loaded, between the install and the reboot.
+		{"a decoy whose ctime moved", "decoy 3 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[2].CtimeNsec++ }},
 		{"a gap before the test", "gap: overlong line", func(t *testing.T, u *unit) { u.gap(t, gapOverlong, true) }},
 		{"a gap during the test", "gap: skipped generation", func(_ *testing.T, u *unit) {
 			next := u.onExec

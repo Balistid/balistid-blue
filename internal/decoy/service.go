@@ -356,9 +356,10 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	}
 }
 
-// changed is why the decoy is no longer the regular file of the same device, inode and owner, or "". Both devices
-// come from stat, so a btrfs subvolume's device compares with itself. EACCES is the home's traverse ACL gone (ADR
-// 0085), not a changed decoy.
+// changed is why the decoy is no longer the regular file of the same device, inode, owner and ctime, or "". Both
+// devices come from stat, so a btrfs subvolume's device compares with itself. The ctime catches a change made while no
+// rule was loaded, between the install and the reboot. EACCES is the home's traverse ACL gone (ADR 0085), not a
+// changed decoy.
 func changed(d Decoy) string {
 	fi, err := os.Lstat(d.Path)
 	switch {
@@ -367,7 +368,8 @@ func changed(d Decoy) string {
 	case err != nil:
 		return "changed"
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID {
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID ||
+		st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
 		return "changed"
 	}
 	return ""

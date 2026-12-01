@@ -53,7 +53,7 @@ func statDecoy(t *testing.T, n int, p string) Decoy {
 		t.Fatal(err)
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	return Decoy{Number: n, Path: p, Dev: st.Dev, Ino: st.Ino, UID: st.Uid}
+	return Decoy{Number: n, Path: p, Dev: st.Dev, Ino: st.Ino, UID: st.Uid, CtimeSec: st.Ctim.Sec, CtimeNsec: st.Ctim.Nsec}
 }
 
 func writeFile(t *testing.T, p, data string, mode os.FileMode) {
@@ -85,7 +85,7 @@ func TestLoadState(t *testing.T) {
 	if len(st.Decoys) != 3 || st.Decoys[1] != f.st.Decoys[1] || st.TestPath != f.st.TestPath {
 		t.Fatalf("loaded %+v", st)
 	}
-	five := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0}, Decoy{5, "/d/5", 1, 5, 0})
+	five := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0, 1, 0}, Decoy{5, "/d/5", 1, 5, 0, 1, 999999999})
 	if _, err := decodeState(mustJSON(t, State{1, five, "/t", 9})); err != nil {
 		t.Errorf("five decoys: %v", err)
 	}
@@ -132,6 +132,10 @@ func TestLoadStateRefuses(t *testing.T) {
 		"no test inode":            edit(func(s *State) { s.TestIno = 0 }),
 		"a test inode past int64":  edit(func(s *State) { s.TestIno = math.MaxInt64 + 1 }),
 		"a negative uid":           strings.Replace(good, `"uid":`, `"uid":-`, 1),
+		"no ctime":                 strings.Replace(good, `"ctime_sec":`, `"ctime_secs":`, 1),
+		"ctime 0":                  d(1, func(d *Decoy) { d.CtimeSec, d.CtimeNsec = 0, 0 }),
+		"ctime nsec past a second": d(1, func(d *Decoy) { d.CtimeNsec = 1e9 }),
+		"ctime nsec negative":      d(1, func(d *Decoy) { d.CtimeNsec = -1 }),
 		"a relative test path":     edit(func(s *State) { s.TestPath = "lib/test-key" }),
 		"no test path":             strings.Replace(good, `"test_path"`, `"test_paths"`, 1),
 		"over the cap":             good + strings.Repeat(" ", maxStateBytes),
@@ -251,8 +255,9 @@ func TestLoadTopic(t *testing.T) {
 }
 
 func FuzzDecodeState(f *testing.F) {
-	f.Add([]byte(`{"schema_version":1,"decoys":[{"number":1,"path":"/a","dev":1,"ino":2,"uid":3},` +
-		`{"number":2,"path":"/b","dev":1,"ino":3,"uid":3},{"number":3,"path":"/c","dev":1,"ino":4,"uid":3}],"test_path":"/t","test_ino":5}`))
+	f.Add([]byte(`{"schema_version":1,"decoys":[{"number":1,"path":"/a","dev":1,"ino":2,"uid":3,"ctime_sec":1,"ctime_nsec":0},` +
+		`{"number":2,"path":"/b","dev":1,"ino":3,"uid":3,"ctime_sec":1,"ctime_nsec":1},` +
+		`{"number":3,"path":"/c","dev":1,"ino":4,"uid":3,"ctime_sec":2,"ctime_nsec":0}],"test_path":"/t","test_ino":5}`))
 	f.Add([]byte(`{"schema_version":1,"decoys":[],"test_path":"/t"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := decodeState(data)
@@ -265,7 +270,8 @@ func FuzzDecodeState(f *testing.F) {
 		}
 		seen := map[string]bool{s.TestPath: true}
 		for _, d := range s.Decoys {
-			if !plainPath(d.Path) || seen[d.Path] || d.Ino == s.TestIno || d.Ino == 0 || d.Ino > math.MaxInt64 || d.Number < 1 || d.Number > maxDecoys {
+			if !plainPath(d.Path) || seen[d.Path] || d.Ino == s.TestIno || d.Ino == 0 || d.Ino > math.MaxInt64 || d.Number < 1 || d.Number > maxDecoys ||
+				d.CtimeSec < 1 || d.CtimeNsec < 0 || d.CtimeNsec >= 1e9 {
 				t.Fatalf("decoded decoy %+v", d)
 			}
 			seen[d.Path] = true

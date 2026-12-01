@@ -172,7 +172,8 @@ func TestDecoyFirstInstall(t *testing.T) {
 		}
 		fi, err := os.Lstat(inHome(h, d.Path))
 		must(t, err)
-		if sys := fi.Sys().(*syscall.Stat_t); sys.Dev != d.Dev || sys.Ino != d.Ino || int(d.UID) != s.uid {
+		if sys := fi.Sys().(*syscall.Stat_t); sys.Dev != d.Dev || sys.Ino != d.Ino || int(d.UID) != s.uid ||
+			sys.Ctim.Sec != d.CtimeSec || sys.Ctim.Nsec != d.CtimeNsec {
 			t.Errorf("decoy %d: recorded %d:%d uid %d, is %d:%d", d.Number, d.Dev, d.Ino, d.UID, sys.Dev, sys.Ino)
 		}
 		want[inHome(h, d.Path)] = entryOf(0o600, s.uid, s.gid, b)
@@ -436,7 +437,8 @@ func TestDecoyTestDrawnAgainWhileOnADecoysInode(t *testing.T) {
 		fi, err := os.Lstat(inHome(h, p))
 		must(t, err)
 		sys := fi.Sys().(*syscall.Stat_t)
-		st.Decoys = append(st.Decoys, decoy.Decoy{Number: n, Path: p, Dev: sys.Dev, Ino: sys.Ino, UID: sys.Uid})
+		st.Decoys = append(st.Decoys, decoy.Decoy{Number: n, Path: p, Dev: sys.Dev, Ino: sys.Ino, UID: sys.Uid,
+			CtimeSec: sys.Ctim.Sec, CtimeNsec: sys.Ctim.Nsec})
 	}
 	var seen []uint64
 	collideTwice := func(ino uint64) int {
