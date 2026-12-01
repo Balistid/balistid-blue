@@ -125,16 +125,47 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u.clock.add(spacing - time.Second)
 	u.record(t, opened(t, two, "rg"))
 	u.record(t, opened(t, one, "rg"))
+	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched", "shadow: decoy 1 touched"}) {
 		t.Fatalf("got %q", got)
 	}
+	expect := func(why string, want ...string) {
+		t.Helper()
+		if got := u.out.take(); !same(got, want) {
+			t.Fatalf("%s: got %q, want %q", why, got, want)
+		}
+	}
+	u.clock.add(time.Second) // decoy 2's window ends with two reads held back; decoy 1's holds none
+	u.tick(t)
+	expect("the window's end", "shadow: decoy 2 touched 2 more times")
+	u.record(t, opened(t, two, "cat"))
+	u.clock.add(spacing - time.Second)
+	u.tick(t)
+	expect("within the next window")
 	u.clock.add(time.Second)
+	u.tick(t)
+	u.tick(t)
+	expect("the next window's end", "shadow: decoy 2 touched 1 more time")
+	u.clock.add(spacing)
+	u.tick(t)
+	u.record(t, opened(t, two, "cat"))
+	expect("a read after a quiet window", "shadow: decoy 2 touched")
 	u.record(t, opened(t, two, "cat"))
 	u.record(t, opened(t, two, "cat"))
 	u.clock.add(spacing)
-	u.record(t, opened(t, two, "cat"))
-	want := []string{"shadow: decoy 2 touched, 2 more since the last message", "shadow: decoy 2 touched, 1 more since the last message"}
-	if got := u.out.take(); !same(got, want) {
+	u.record(t, opened(t, two, "cat")) // the window ended, but no tick ran before this read
+	expect("a read before the window's end was sent", "shadow: decoy 2 touched 3 more times")
+}
+
+func TestUnmatchedRecordsHeldBackAreSent(t *testing.T) {
+	u := newUnit(t)
+	line := rec(auditKey, "x", 99, "00:01", "cat")
+	u.record(t, line)
+	u.record(t, line)
+	u.record(t, line)
+	u.clock.add(spacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched", "shadow: decoy record unmatched 2 more times"}) {
 		t.Fatalf("got %q", got)
 	}
 }

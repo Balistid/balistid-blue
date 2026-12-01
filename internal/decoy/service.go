@@ -168,12 +168,37 @@ func (s *service) touched(ctx context.Context, d *watched) {
 		d.suppressed++
 		return
 	}
+	n := d.suppressed // a window that ended before a tick sent it
+	if n > 0 {
+		n++
+	}
+	s.notify(ctx, d, now, n)
+}
+
+// notify sends d's message, with n reads since its last one when n is not 0, and opens its window.
+func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int) {
 	text := "shadow: " + d.label
-	if d.suppressed > 0 {
-		text += fmt.Sprintf(", %d more since the last message", d.suppressed)
+	switch {
+	case n == 1:
+		text += " 1 more time"
+	case n > 1:
+		text += fmt.Sprintf(" %d more times", n)
 	}
 	d.last, d.sent, d.suppressed = now, true, 0
 	s.send(ctx, text)
+}
+
+// flush sends the reads held back in each window that has ended.
+func (s *service) flush(ctx context.Context, now time.Time) {
+	ended := func(d *watched) {
+		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
+			s.notify(ctx, d, now, d.suppressed)
+		}
+	}
+	for i := range s.decoys {
+		ended(&s.decoys[i])
+	}
+	ended(&s.unmatched)
 }
 
 func (s *service) gap(cause string) {
@@ -183,9 +208,10 @@ func (s *service) gap(cause string) {
 	}
 }
 
-// tick ends a running test once its record came or its wait passed, or starts the next one at its time.
+// tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
+	s.flush(ctx, now)
 	if s.test != nil {
 		if s.test.seen || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
