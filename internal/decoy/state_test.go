@@ -299,7 +299,8 @@ func TestStateErrorsSayWhy(t *testing.T) {
 	if _, err := decodeState([]byte("schema_version=1")); !errors.As(err, &syntax) {
 		t.Errorf("not JSON: %v", err)
 	}
-	six := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0}, Decoy{5, "/d/5", 1, 5, 0}, Decoy{6, "/d/6", 1, 6, 0})
+	six := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0, 1, 0}, Decoy{5, "/d/5", 1, 5, 0, 1, 0},
+		Decoy{6, "/d/6", 1, 6, 0, 1, 0})
 	if _, err := decodeState(mustJSON(t, State{1, six, "/t", 9})); err == nil || !strings.Contains(err.Error(), "6 decoys, want 3 to 5") {
 		t.Errorf("six decoys: %v", err)
 	}
