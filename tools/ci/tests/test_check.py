@@ -543,6 +543,15 @@ class ReadCiTest(unittest.TestCase):
                       "secrets", "workflow-lint", "range-kvm", "mutation"):
             self.assertIn(label, labels)
 
+    def test_the_mutation_job_mutates_the_security_decision_packages(self):
+        # ADR 0066: a package leaves this list only with a change to this test.
+        step = CI_TEXT.split("Mutants on changed security-decision code must die", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"(?<=\s)\./(?:internal|cmd)/[a-z0-9-]+/", step), [
+            "./internal/anchor/", "./internal/unixsock/", "./internal/cosign/", "./internal/link/", "./internal/collector/",
+            "./internal/rangevm/", "./internal/relay/", "./internal/entry/", "./internal/shard/", "./internal/store/",
+            "./internal/watch/", "./internal/detect/", "./internal/decoy/", "./internal/wholefile/",
+            "./cmd/balistid-ledger/", "./cmd/balistid-lab/"])
+
     def test_missing_value_fails_closed(self):
         for needle in ('  GOLANGCI_VERSION: "', "      GOTOOLCHAIN: local"):
             with self.subTest(needle):
