@@ -1,0 +1,162 @@
+// Package decoy is balistid-decoy (ADR 0085): it follows Laurel's file on the host, matches each record that
+// names a decoy with the lab's rules (internal/detect), and tells the phone over ntfy, in shadow. It writes no file.
+package decoy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"syscall"
+)
+
+// SchemaVersion is the major version of state.json this service reads.
+const SchemaVersion = 1
+
+const (
+	maxStateBytes        = 16 << 10
+	maxTopicBytes        = 128
+	maxPath              = 4096
+	minDecoys, maxDecoys = 3, 5 // ADR 0085 point 1
+	// allowedPerm is 0640 at most: the topic is the channel's secret, so no other uid reads either file.
+	allowedPerm fs.FileMode = 0o640
+)
+
+// topicGrammar is ntfy's topic alphabet, at least 32 characters long: the topic is the channel's only secret.
+var topicGrammar = regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}$`)
+
+// Decoy is one decoy key file as the installer drew it: its number in messages, its path and the file it was.
+type Decoy struct {
+	Number int    `json:"number"`
+	Path   string `json:"path"`
+	Dev    uint64 `json:"dev"`
+	Ino    uint64 `json:"ino"`
+	UID    uint32 `json:"uid"`
+}
+
+// State is what the installer leaves the service in state.json: the decoys and the test decoy's path.
+type State struct {
+	SchemaVersion int     `json:"schema_version"`
+	Decoys        []Decoy `json:"decoys"`
+	TestPath      string  `json:"test_path"`
+}
+
+// LoadState reads state.json at path, which must be a regular file of owner, at most 0640 and small.
+func LoadState(path string, owner int) (State, error) {
+	b, err := readOwned(path, maxStateBytes, owner)
+	if err != nil {
+		return State{}, fmt.Errorf("decoy: state: %w", err)
+	}
+	return decodeState(b)
+}
+
+// LoadTopic reads the ntfy topic at path, checked as LoadState checks the state; one final newline is allowed.
+func LoadTopic(path string, owner int) (string, error) {
+	b, err := readOwned(path, maxTopicBytes, owner)
+	if err != nil {
+		return "", fmt.Errorf("decoy: topic: %w", err)
+	}
+	topic := string(bytes.TrimSuffix(b, []byte("\n")))
+	if !topicGrammar.MatchString(topic) {
+		return "", errors.New("decoy: topic: not 32 to 64 of A-Z, a-z, 0-9, _ and -")
+	}
+	return topic, nil
+}
+
+func decodeState(b []byte) (State, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var s State
+	if err := dec.Decode(&s); err != nil {
+		return State{}, fmt.Errorf("decoy: state: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return State{}, errors.New("decoy: state: data after the object")
+	}
+	if s.SchemaVersion != SchemaVersion {
+		return State{}, fmt.Errorf("decoy: state: schema_version %d, want %d", s.SchemaVersion, SchemaVersion)
+	}
+	if len(s.Decoys) < minDecoys || len(s.Decoys) > maxDecoys {
+		return State{}, fmt.Errorf("decoy: state: %d decoys, want %d to %d", len(s.Decoys), minDecoys, maxDecoys)
+	}
+	if !plainPath(s.TestPath) {
+		return State{}, errors.New("decoy: state: the test path is not a clean absolute path")
+	}
+	numbers, paths := map[int]bool{}, map[string]bool{s.TestPath: true}
+	for i, d := range s.Decoys {
+		switch {
+		case d.Number < 1 || d.Number > maxDecoys || numbers[d.Number]:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: number not 1 to %d or repeated", i, maxDecoys)
+		case !plainPath(d.Path) || paths[d.Path]:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: path not clean and absolute, or repeated", d.Number)
+		case d.Ino == 0:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: no inode", d.Number)
+		}
+		numbers[d.Number], paths[d.Path] = true, true
+	}
+	return s, nil
+}
+
+// plainPath reports whether p is a clean absolute path of printable ASCII without spaces, as the audit rule names it.
+func plainPath(p string) bool {
+	if len(p) > maxPath || !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return false
+	}
+	for _, c := range []byte(p) {
+		if c <= ' ' || c > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// readOwned reads the regular file at path, of owner, at most allowedPerm and limit bytes, not through a symlink
+// and without waiting on a FIFO.
+func readOwned(path string, limit int64, owner int) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // main's fixed paths
+	if err != nil {
+		return nil, bare(err)
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, bare(err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case !fi.Mode().IsRegular():
+		return nil, errors.New("not a regular file")
+	case !ok || int64(st.Uid) != int64(owner):
+		return nil, fmt.Errorf("not of uid %d", owner)
+	case fi.Mode().Perm()&^allowedPerm != 0:
+		return nil, fmt.Errorf("mode %v, more than %v", fi.Mode().Perm(), allowedPerm)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	switch {
+	case err != nil:
+		return nil, bare(err)
+	case int64(len(b)) > limit:
+		return nil, fmt.Errorf("over %d bytes", limit)
+	}
+	return b, nil
+}
+
+// bare drops the path an os error names and the URL an HTTP error names: the service logs neither a decoy's path
+// nor the topic.
+func bare(err error) error {
+	var pe *fs.PathError
+	var ue *url.Error
+	switch {
+	case errors.As(err, &pe):
+		return pe.Err
+	case errors.As(err, &ue):
+		return ue.Err
+	}
+	return err
+}

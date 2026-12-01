@@ -1,0 +1,236 @@
+package decoy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Balistid/balistid-blue/internal/detect"
+)
+
+// auditKey is the key of the decoy audit rules the installer writes (ADR 0085 point 1).
+const auditKey = "balistid-decoy"
+
+const (
+	// spacing is the least time between two messages for one decoy; the next carries the reads held back.
+	spacing = 10 * time.Minute
+	// day is the wall-clock time between daily tests: wall clock, so a suspend counts.
+	day          = 24 * time.Hour
+	testWait     = 60 * time.Second
+	probeTimeout = 10 * time.Second
+)
+
+// Config is the service's world; tests replace each part.
+type Config struct {
+	State State
+	Log   string // Laurel's file
+	Bin   string // the service's own absolute path, run as `Bin probe <nonce>` by the daily test
+	Now   func() time.Time
+	Poll  time.Duration
+	Send  Sender
+	Exec  func(ctx context.Context, bin, nonce string) error // RunProbe on the host
+}
+
+type watched struct {
+	number     int
+	rule       detect.Rule
+	last       time.Time
+	sent       bool
+	suppressed int
+}
+
+type pending struct {
+	nonce  string
+	rule   detect.Rule
+	start  time.Time
+	causes []string
+	seen   bool
+}
+
+type service struct {
+	c        Config
+	decoys   []watched
+	keyOnly  detect.Rule
+	lastTest time.Time
+	test     *pending
+	gaps     []string // since the last test
+}
+
+// Run sends "shadow: started", then follows Laurel's file from its end until ctx ends.
+func Run(ctx context.Context, c Config) error {
+	fl, err := openFollower(c.Log)
+	if err != nil {
+		return err
+	}
+	defer fl.close()
+	s := newService(c)
+	s.send(ctx, "shadow: started")
+	t := time.NewTicker(c.Poll)
+	defer t.Stop()
+	for {
+		if err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, s.gap); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		s.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+func newService(c Config) *service {
+	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}}}
+	for _, d := range c.State.Decoys {
+		s.decoys = append(s.decoys, watched{number: d.Number, rule: decoyRule(d.Path)})
+	}
+	return s
+}
+
+func keyLeaf() detect.Leaf {
+	return detect.Leaf{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: auditKey}
+}
+
+// decoyRule holds on a record of the decoy audit rules that names path.
+func decoyRule(path string) detect.Rule {
+	return detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), {Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}}}
+}
+
+// testRule holds on the test decoy's record whose process title carries nonce: only the test's child reads it so.
+func testRule(path, nonce string) detect.Rule {
+	r := decoyRule(path)
+	r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce})
+	return r
+}
+
+func (s *service) record(ctx context.Context, line []byte) {
+	if !bytes.Contains(line, marker) {
+		return
+	}
+	ev, err := detect.DecodeRecord(line)
+	if err != nil {
+		s.gap(gapDecode)
+		return
+	}
+	matched := false
+	for i := range s.decoys {
+		if s.decoys[i].rule.Holds(ev) {
+			matched = true
+			s.touched(ctx, &s.decoys[i])
+		}
+	}
+	if s.test != nil && s.test.rule.Holds(ev) {
+		matched, s.test.seen = true, true
+	}
+	if !matched && s.keyOnly.Holds(ev) {
+		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy")
+	}
+}
+
+func (s *service) touched(ctx context.Context, d *watched) {
+	now := s.c.Now()
+	slog.InfoContext(ctx, "decoy: touched", "decoy", d.number)
+	if d.sent && now.Sub(d.last) < spacing {
+		d.suppressed++
+		return
+	}
+	text := fmt.Sprintf("shadow: decoy %d touched", d.number)
+	if d.suppressed > 0 {
+		text += fmt.Sprintf(", %d more since the last message", d.suppressed)
+	}
+	d.last, d.sent, d.suppressed = now, true, 0
+	s.send(ctx, text)
+}
+
+func (s *service) gap(cause string) {
+	slog.Warn("decoy: gap in laurel's file", "cause", cause)
+	if !slices.Contains(s.gaps, cause) {
+		s.gaps = append(s.gaps, cause)
+	}
+}
+
+// tick ends a running test once its record came or its wait passed, or starts the next one when due.
+func (s *service) tick(ctx context.Context) {
+	now := s.c.Now()
+	if s.test != nil {
+		if s.test.seen || now.Sub(s.test.start) >= testWait {
+			s.finish(ctx)
+		}
+		return
+	}
+	since := now.Round(0).Sub(s.lastTest.Round(0))
+	if s.lastTest.IsZero() || since >= day || since < 0 {
+		s.start(ctx, now)
+	}
+}
+
+func (s *service) start(ctx context.Context, now time.Time) {
+	s.lastTest = now
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
+	nonce := hex.EncodeToString(b)
+	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, nonce), start: now}
+	s.test = t
+	slog.InfoContext(ctx, "decoy: test started", "nonce", t.nonce)
+	for _, d := range s.c.State.Decoys {
+		if changed(d) {
+			slog.WarnContext(ctx, "decoy: changed", "decoy", d.Number)
+			t.causes = append(t.causes, fmt.Sprintf("decoy %d changed", d.Number))
+		}
+	}
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	if err := s.c.Exec(pctx, s.c.Bin, t.nonce); err != nil {
+		slog.WarnContext(ctx, "decoy: probe failed", "nonce", t.nonce, "err", err)
+		t.causes = append(t.causes, "probe failed")
+	}
+}
+
+// changed reports whether the decoy is no longer the regular file of the same device, inode and owner.
+func changed(d Decoy) bool {
+	fi, err := os.Lstat(d.Path)
+	if err != nil {
+		return true
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID
+}
+
+func (s *service) finish(ctx context.Context) {
+	t := s.test
+	s.test = nil
+	causes := t.causes
+	if !t.seen {
+		causes = append(causes, "no record")
+	}
+	for _, g := range s.gaps {
+		causes = append(causes, "gap: "+g)
+	}
+	s.gaps = nil
+	if len(causes) == 0 {
+		slog.InfoContext(ctx, "decoy: test passed", "nonce", t.nonce)
+		s.send(ctx, "shadow: test passed "+t.nonce)
+		return
+	}
+	cause := strings.Join(causes, ", ")
+	slog.WarnContext(ctx, "decoy: test failed", "nonce", t.nonce, "cause", cause)
+	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause)
+}
+
+func (s *service) send(ctx context.Context, text string) {
+	if err := s.c.Send.Send(ctx, text); err != nil {
+		slog.ErrorContext(ctx, "decoy: message not sent", "msg", text, "err", err)
+	}
+}

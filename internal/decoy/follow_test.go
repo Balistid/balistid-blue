@@ -1,0 +1,183 @@
+package decoy
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// seen collects what one poll handed out.
+type seen struct {
+	lines, gaps []string
+}
+
+func pollOnce(t *testing.T, fl *follower) seen {
+	t.Helper()
+	var s seen
+	err := fl.poll(t.Context(), func(l []byte) { s.lines = append(s.lines, string(l)) }, func(c string) { s.gaps = append(s.gaps, c) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func appendTo(t *testing.T, p, data string) {
+	t.Helper()
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640) //nolint:gosec // the test's temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close() //nolint:errcheck // checked by the write
+	if _, err := f.WriteString(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rename(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openAt(t *testing.T, p string) *follower {
+	t.Helper()
+	fl, err := openFollower(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fl.close)
+	return fl
+}
+
+func same(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
+
+func TestFollowerStartsAtTheEnd(t *testing.T) {
+	f := newFixture(t)
+	appendTo(t, f.log, "old balistid-decoy\nhalf of a balis")
+	fl := openAt(t, f.log)
+	if s := pollOnce(t, fl); len(s.lines)+len(s.gaps) != 0 {
+		t.Fatalf("read before the start: %+v", s)
+	}
+	appendTo(t, f.log, "tid-decoy line\nnew one\nhalf")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"new one"}) || s.gaps != nil {
+		t.Fatalf("got %+v", s)
+	}
+	appendTo(t, f.log, " two\n\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"half two", ""}) {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestFollowerStartsOnAWholeLine(t *testing.T) {
+	f := newFixture(t)
+	appendTo(t, f.log, "old\n")
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "first\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"first"}) {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestFollowerOverlongLines(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	long := strings.Repeat("x", maxLine)
+	appendTo(t, f.log, long+"\n")
+	if s := pollOnce(t, fl); len(s.lines) != 1 || len(s.lines[0]) != maxLine || s.gaps != nil {
+		t.Fatalf("a line of exactly the cap: %d lines, gaps %v", len(s.lines), s.gaps)
+	}
+	appendTo(t, f.log, long+"y\nshort\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"short"}) || s.gaps != nil {
+		t.Fatalf("an overlong line without the marker: %+v", s.gaps)
+	}
+	appendTo(t, f.log, "balistid-decoy"+long+"\nafter\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"after"}) || !same(s.gaps, []string{gapOverlong}) {
+		t.Fatalf("the marker at the head: %+v", s.gaps)
+	}
+	// Past the cap, the marker across a read's boundary: the line starts at a chunk's start.
+	at := maxLine + 3*readChunk - 5
+	appendTo(t, f.log, strings.Repeat("x", at)+"balistid-decoy"+strings.Repeat("x", readChunk)+"\n")
+	if s := pollOnce(t, fl); s.lines != nil || !same(s.gaps, []string{gapOverlong}) {
+		t.Fatalf("the marker across two reads: %+v", s.gaps)
+	}
+}
+
+func TestFollowerAcrossRotation(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "a\n")
+	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close() //nolint:errcheck // test file
+	rename(t, f.log, f.log+".1")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"a"}) || s.gaps != nil {
+		t.Fatalf("before the new file: %+v", s)
+	}
+	if _, err := old.WriteString("b\n"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, f.log, "c\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"b", "c"}) || s.gaps != nil {
+		t.Fatalf("across the rename: %+v", s)
+	}
+	appendTo(t, f.log, "d\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"d"}) || s.gaps != nil {
+		t.Fatalf("after: %+v", s)
+	}
+}
+
+func TestFollowerSkippedGeneration(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "unread\n")
+	rename(t, f.log+".1", f.log+".2")
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "e\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"e"}) || !same(s.gaps, []string{gapSkipped}) {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestFollowerCutLineAtRotation(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "no newline")
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "f\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"f"}) || s.gaps != nil {
+		t.Fatalf("a cut line without the marker: %+v", s)
+	}
+	appendTo(t, f.log, `{"key":"balistid-decoy","PA`)
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "TH\ng\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"TH", "g"}) || !same(s.gaps, []string{gapCut}) {
+		t.Fatalf("a cut line with the marker: %+v", s)
+	}
+}
+
+func TestFollowerRefuses(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Symlink(f.log, f.log+".link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{f.log + ".missing", f.log + ".link", f.dir} {
+		if _, err := openFollower(p); err == nil {
+			t.Errorf("%s opened", p)
+		} else if strings.Contains(err.Error(), f.dir) {
+			t.Errorf("the error names a path: %v", err)
+		}
+	}
+	fl := openAt(t, f.log)
+	rename(t, f.log, f.log+".1")
+	if err := os.Mkdir(f.log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := fl.poll(t.Context(), func([]byte) {}, func(string) {})
+	if err == nil || strings.Contains(err.Error(), f.dir) {
+		t.Fatalf("a directory in Laurel's place: %v", err)
+	}
+}
