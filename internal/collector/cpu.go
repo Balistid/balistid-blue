@@ -20,7 +20,7 @@ import (
 var CPUUnits = []string{
 	"auditd.service", "balistid-collector.service", "balistid-auditstat.service", "balistid-ledger.service",
 	"balistid-relay.service", "balistid-net.service", "balistid-announce.service",
-	"balistid-announce-suspend.service", "balistid-pi.service", "balistid-pi-failed.service",
+	"balistid-announce-suspend.service", "balistid-pi.service", "balistid-pi-failed.service", "balistid-decoy.service",
 }
 
 const (

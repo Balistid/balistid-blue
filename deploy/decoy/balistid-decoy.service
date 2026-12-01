@@ -1,0 +1,58 @@
+# Tells the phone when a decoy key file is read, in shadow (ADR 0085). It reads Laurel's file through the group
+# balistid-read (ADR 0083) and the installer's state and topic through its own group, writes no file, and posts to
+# ntfy over HTTPS itself. Its daily test runs the same binary as a child that reads the test decoy.
+[Unit]
+Description=Balistid Blue decoys: a read of a decoy key file to the phone, in shadow
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+Restart=always
+RestartSec=5s
+User=balistid-decoy
+Group=balistid-decoy
+SupplementaryGroups=balistid-read
+ExecStart=/usr/local/lib/balistid/balistid-decoy
+# state.json and the topic are root's, 0640, of the group balistid-decoy; the test decoy is beside them.
+ReadOnlyPaths=/var/lib/balistid-decoy /var/log/laurel
+UMask=0077
+MemoryMax=64M
+MemorySwapMax=0
+Environment=GOMEMLIMIT=48MiB
+NoExecPaths=/ /var/lib/balistid-decoy /var/log/laurel /tmp /var/tmp -/dev/shm
+ExecPaths=/usr/local/lib/balistid/balistid-decoy
+InaccessiblePaths=/var/log/audit
+PrivatePIDs=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+DevicePolicy=closed
+ProtectSystem=strict
+# The decoys lie in a home: lstat needs it visible, never writable.
+ProtectHome=read-only
+PrivateTmp=disconnected
+PrivateDevices=yes
+PrivateIPC=yes
+RemoveIPC=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@keyring memfd_create execveat process_vm_readv process_vm_writev
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

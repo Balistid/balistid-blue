@@ -345,6 +345,7 @@ class ManifestTest(unittest.TestCase):
 class LaurelConfigTest(unittest.TestCase):
     RANGE = "deploy/laurel/config.toml"
     GROUP = "balistid-read"
+    READER = "deploy/decoy/balistid-decoy.service"
     AUDITLOG = {"file": "audit.log", "size": 512 * 1024 * 1024, "generations": 40, "read-groups": [GROUP]}
 
     def test_the_recorder_bundle_writes_a_rotated_file_its_group_reads(self):
@@ -361,7 +362,9 @@ class LaurelConfigTest(unittest.TestCase):
         sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["recorder"][1].items()
                            if name.endswith("sysusers.conf"))
         self.assertRegex(sysusers, rf"(?m)^g {self.GROUP} -$")
-        # No member anywhere under deploy/, however the line is spaced, and no unit takes the group yet.
+        # No member anywhere under deploy/, however the line is spaced; one unit takes the group, the decoys' (ADR 0085),
+        # and only on its one SupplementaryGroups line.
+        takers = set()
         for path in sorted((REPO / "deploy").rglob("*")):
             if not path.is_file():
                 continue
@@ -369,8 +372,12 @@ class LaurelConfigTest(unittest.TestCase):
             with self.subTest(file=str(path.relative_to(REPO))):
                 if path.name.endswith("sysusers.conf"):
                     self.assertNotRegex(text, rf"(?m)^\s*m\s+\S+\s+{self.GROUP}(\s|$)")
-                if path.suffix in (".service", ".socket", ".timer"):
-                    self.assertNotIn(self.GROUP, text)
+                if path.suffix in (".service", ".socket", ".timer") and self.GROUP in text:
+                    takers.add(path.relative_to(REPO).as_posix())
+        self.assertEqual(takers, {self.READER})
+        lines = [line.strip() for line in (REPO / self.READER).read_text().splitlines()
+                 if self.GROUP in line and not line.lstrip().startswith(("#", ";"))]
+        self.assertEqual(lines, [f"SupplementaryGroups={self.GROUP}"])
         lab["auditlog"] = dict(self.AUDITLOG)
         lab["enrich"]["execve-env"] = [*lab["enrich"]["execve-env"], "CLAUDE_CODE_SESSION_ID"]
         self.assertEqual(host, lab)
