@@ -15,17 +15,18 @@ User=balistid-decoy
 Group=balistid-decoy
 SupplementaryGroups=balistid-read
 ExecStart=/usr/local/lib/balistid/balistid-decoy
-# state.json and the topic are root's, 0640, of the group balistid-decoy; the test decoy is beside them.
-ReadOnlyPaths=/var/lib/balistid-decoy /var/log/laurel
+# state.json and the topic are root's, 0640, of the group balistid-decoy; the test decoy is beside them. Laurel's
+# directory is optional: before the recorder the service starts and reports its file unreadable.
+ReadOnlyPaths=/var/lib/balistid-decoy -/var/log/laurel
 UMask=0077
 MemoryMax=64M
 MemorySwapMax=0
 Environment=GOMEMLIMIT=48MiB
-NoExecPaths=/ /var/lib/balistid-decoy /var/log/laurel /tmp /var/tmp -/dev/shm
+NoExecPaths=/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm
 ExecPaths=/usr/local/lib/balistid/balistid-decoy
 InaccessiblePaths=/var/log/audit
 PrivatePIDs=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6
 DevicePolicy=closed
 ProtectSystem=strict
 # The decoys lie in a home: lstat needs it visible, never writable.

@@ -1,0 +1,117 @@
+"""Tests for deploy/decoy (ADR 0085): the service and the user carry exactly the decided settings.
+
+As for the relay, each section is compared whole and the forbidden directives are checked by name; the one
+directive allowed beyond the ledger's is SupplementaryGroups, balistid-read to read Laurel's file.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from test_collector_deploy import FORBIDDEN as COLLECTOR_FORBIDDEN
+from test_runner_deploy import parse_unit
+
+REPO = Path(__file__).resolve().parents[3]
+DECOY = REPO / "deploy" / "decoy"
+BINARY = "/usr/local/lib/balistid/balistid-decoy"
+FILES = {"sysusers.conf", "balistid-decoy.service"}
+FORBIDDEN = COLLECTOR_FORBIDDEN - {"SupplementaryGroups"}
+
+SERVICE_UNIT = {
+    "Description": ["Balistid Blue decoys: a read of a decoy key file to the phone, in shadow"],
+    "Wants": ["network-online.target"],
+    "After": ["network-online.target"],
+    "StartLimitIntervalSec": ["0"],
+}
+# ADR 0007 (own uid, no privilege) and 0085. Laurel's directory is optional ("-"), so the unit starts before the
+# recorder exists and the service reports the file unreadable; the service makes no unix socket (stderr is a fd).
+SERVICE = {
+    "Type": "exec",
+    "Restart": "always",
+    "RestartSec": "5s",
+    "User": "balistid-decoy",
+    "Group": "balistid-decoy",
+    "SupplementaryGroups": "balistid-read",
+    "ExecStart": BINARY,
+    "ReadOnlyPaths": "/var/lib/balistid-decoy -/var/log/laurel",
+    "UMask": "0077",
+    "MemoryMax": "64M",
+    "MemorySwapMax": "0",
+    "Environment": "GOMEMLIMIT=48MiB",
+    "NoExecPaths": "/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm",
+    "ExecPaths": BINARY,
+    "InaccessiblePaths": "/var/log/audit",
+    "PrivatePIDs": "yes",
+    "RestrictAddressFamilies": "AF_INET AF_INET6",
+    "DevicePolicy": "closed",
+    "ProtectSystem": "strict",
+    "ProtectHome": "read-only",
+    "PrivateTmp": "disconnected",
+    "PrivateDevices": "yes",
+    "PrivateIPC": "yes",
+    "RemoveIPC": "yes",
+    "NoNewPrivileges": "yes",
+    "CapabilityBoundingSet": "",
+    "LockPersonality": "yes",
+    "MemoryDenyWriteExecute": "yes",
+    "RestrictNamespaces": "yes",
+    "RestrictRealtime": "yes",
+    "RestrictSUIDSGID": "yes",
+    "ProtectKernelTunables": "yes",
+    "ProtectKernelModules": "yes",
+    "ProtectKernelLogs": "yes",
+    "ProtectControlGroups": "yes",
+    "ProtectClock": "yes",
+    "ProtectHostname": "yes",
+    "ProtectProc": "invisible",
+    "ProcSubset": "pid",
+    "SystemCallArchitectures": "native",
+    "SystemCallFilter": ["@system-service",
+                         "~@keyring memfd_create execveat process_vm_readv process_vm_writev"],
+    "SystemCallErrorNumber": "EPERM",
+}
+SYSUSERS = ["u balistid-decoy - \"Balistid Blue decoys\"", "g balistid-read -"]
+
+
+def unit_problems(text: str) -> list[str]:
+    sections = parse_unit(text)
+    problems = [f"[{s}] {k}" for s, d in sections.items() for k in d if k in FORBIDDEN]
+    want = {"Unit": SERVICE_UNIT, "Service": {k: v if isinstance(v, list) else [v] for k, v in SERVICE.items()},
+            "Install": {"WantedBy": ["multi-user.target"]}}
+    for section in sorted(set(sections) | set(want)):
+        if sections.get(section) != want.get(section):
+            problems.append(f"[{section}] is not exactly the decided settings")
+    return problems
+
+
+def service_text() -> str:
+    return (DECOY / "balistid-decoy.service").read_text()
+
+
+class DecoyDeployTest(unittest.TestCase):
+    def test_exact_file_set(self):
+        self.assertEqual({p.name for p in DECOY.iterdir()}, FILES)
+
+    def test_unit_has_exactly_the_decided_settings(self):
+        self.assertEqual(unit_problems(service_text()), [])
+
+    def test_widened_unit_fails(self):
+        text = service_text()
+        for old, new in (
+            ("RestrictAddressFamilies=AF_INET AF_INET6", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"),
+            ("ReadOnlyPaths=/var/lib/balistid-decoy -/var/log/laurel", "ReadOnlyPaths=/var/lib/balistid-decoy"),
+            ("User=balistid-decoy", "User=root"),
+            ("CapabilityBoundingSet=", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertNotEqual(unit_problems(text.replace(old, new, 1)), [])
+
+    def test_sysusers(self):
+        lines = [l for l in (DECOY / "sysusers.conf").read_text().splitlines() if l and not l.startswith("#")]
+        self.assertEqual(lines, SYSUSERS)
+
+
+if __name__ == "__main__":
+    unittest.main()
