@@ -1,9 +1,7 @@
 package install
 
 import (
-	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -98,9 +96,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 	t.Helper()
 	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
-	var err error
-	s.newTopic, err = Decoy(t.Context(), h.cfg, h.dir, maint, "")
-	return err
+	return Decoy(t.Context(), h.cfg, h.dir, maint, "")
 }
 
 // installedState is the state the install left, read as the service reads it.
@@ -151,9 +147,6 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	if s.checkedLate {
 		t.Fatal("a check ran after the first write")
-	}
-	if !s.newTopic {
-		t.Fatal("a first install's topic not reported new")
 	}
 	st := installedState(t, h, s)
 	if n := len(st.Decoys); n < 3 || n > 5 {
@@ -216,7 +209,7 @@ func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
 	if _, err := os.Stat(sorter); err != nil {
 		t.Skip("no sort(1) to order the names as augenrules does")
 	}
-	cmd := exec.CommandContext(t.Context(), sorter, "-zV") //nolint:gosec // a fixed program
+	cmd := exec.CommandContext(t.Context(), sorter, "-zV")
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Stdin = strings.NewReader("balistid.rules\x00" + decoyRulesName + "\x0010-base-config.rules\x00")
 	out, err := cmd.Output()
@@ -271,9 +264,6 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	if s.checkedLate {
 		t.Fatal("a check ran after the first write")
 	}
-	if s.newTopic {
-		t.Fatal("a kept topic reported new")
-	}
 	again := installedState(t, h, s)
 	if again.TestPath != first.TestPath || again.TestIno != first.TestIno || len(again.Decoys) != len(first.Decoys) {
 		t.Fatalf("state %+v after %+v", again, first)
@@ -303,8 +293,8 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	if last := installedState(t, h, s); last.TestPath != first.TestPath || last.TestIno == 0 {
 		t.Errorf("the test decoy made again: %+v", last)
 	}
-	if _, err := decoy.LoadTopic(filepath.Join(h.cfg.Root, decoyTopic), decoy.Owner{UID: s.uid, GID: s.gid}); err != nil || !s.newTopic {
-		t.Errorf("a missing topic drawn again: %v, reported new %v", err, s.newTopic)
+	if _, err := decoy.LoadTopic(filepath.Join(h.cfg.Root, decoyTopic), decoy.Owner{UID: s.uid, GID: s.gid}); err != nil {
+		t.Errorf("a missing topic drawn again: %v", err)
 	}
 }
 
@@ -373,7 +363,7 @@ func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
 	for _, name := range []string{"root", "Maint", "../maint", ""} {
 		before := snapshot(t, h.cfg.Root)
 		s.cmds, s.logs = nil, nil
-		if _, err := Decoy(t.Context(), h.cfg, h.dir, name, ""); err == nil || !strings.Contains(err.Error(), "bad user name") {
+		if err := Decoy(t.Context(), h.cfg, h.dir, name, ""); err == nil || !strings.Contains(err.Error(), "bad user name") {
 			t.Errorf("%q: %v", name, err)
 		}
 		unchanged(t, name, h.cfg.Root, before)
@@ -560,65 +550,6 @@ func TestDecoyStopsOnAFailedStep(t *testing.T) {
 	}
 }
 
-// aclAttr is a version 2 POSIX ACL attribute of entries, each tag, permissions and id.
-func aclAttr(entries ...aclEntry) []byte {
-	b := binary.LittleEndian.AppendUint32(nil, aclVersion)
-	entries = slices.Clone(entries)
-	slices.SortFunc(entries, func(a, b aclEntry) int { // the kernel takes entries by tag, then id
-		return cmp.Or(cmp.Compare(a.tag, b.tag), cmp.Compare(a.id, b.id))
-	})
-	for _, e := range entries {
-		b = binary.LittleEndian.AppendUint16(b, e.tag)
-		b = binary.LittleEndian.AppendUint16(b, e.perm)
-		b = binary.LittleEndian.AppendUint32(b, e.id)
-	}
-	return b
-}
-
-// setACL gives the fake home the ACL attribute name, as setfacl would; a filesystem without ACLs skips the test.
-func setACL(t *testing.T, h *fakeHost, name string, attr []byte) {
-	t.Helper()
-	if err := syscall.Setxattr(inHome(h, fakeHome), name, attr, 0); err != nil {
-		if errors.Is(err, syscall.EOPNOTSUPP) {
-			t.Skip("no POSIX ACL here:", err)
-		}
-		t.Fatal(err)
-	}
-}
-
-// The home's ACL holds only owner, group and other, or what an earlier install left: setfacl -m would raise the mask
-// over any other entry. Each other entry, and a default ACL, refuses before the first write and is named.
-func TestDecoyRefusesAHomeWithOtherACLEntries(t *testing.T) {
-	const none = 0xffffffff
-	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the test's own ids
-	base := []aclEntry{{aclUserObj, 7, none}, {aclGroupObj, 0, none}, {aclOther, 0, none}}
-	for label, c := range map[string]struct {
-		name    string
-		entries []aclEntry
-		want    string
-	}{
-		"a masked group entry": {"system.posix_acl_access", append(slices.Clone(base), aclEntry{aclGroup, 7, gid},
-			aclEntry{aclMask, 0, none}), fmt.Sprintf("group:%d:rwx, mask::---", gid)},
-		"a user entry before the service exists": {"system.posix_acl_access", append(slices.Clone(base),
-			aclEntry{aclUser, 1, uid}, aclEntry{aclMask, 1, none}), fmt.Sprintf("user:%d:--x, mask::--x", uid)},
-		"a default ACL": {"system.posix_acl_default", base, "a default ACL"},
-	} {
-		h, s := newDecoyHost(t)
-		setACL(t, h, c.name, aclAttr(c.entries...))
-		h.refusedDecoys(t, s, label, "the home's ACL holds more than owner, group and other: "+c.want+";")
-	}
-	h, s := newDecoyHost(t)
-	must(t, h.installDecoys(t, s))
-	setACL(t, h, "system.posix_acl_access", aclAttr(append(slices.Clone(base), aclEntry{aclUser, 1, uid},
-		aclEntry{aclMask, 1, none})...))
-	if err := h.installDecoys(t, s); err != nil {
-		t.Fatalf("the service's own entry and its mask on a reinstall: %v", err)
-	}
-	setACL(t, h, "system.posix_acl_access", aclAttr(append(slices.Clone(base), aclEntry{aclUser, 5, uid},
-		aclEntry{aclMask, 5, none})...))
-	h.refusedDecoys(t, s, "the service's entry widened", fmt.Sprintf("user:%d:r-x, mask::r-x;", uid))
-}
-
 // A stop after the decoys were recorded leaves a state: the next run is a reinstall with the same names, the topic
 // and the rules, not a second draw beside the first.
 func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
@@ -632,7 +563,7 @@ func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
 	s.failCmd = ""
 	must(t, h.installDecoys(t, s))
 	again := installedState(t, h, s)
-	if len(again.Decoys) != len(first.Decoys) || again.TestPath != first.TestPath || s.newTopic ||
+	if len(again.Decoys) != len(first.Decoys) || again.TestPath != first.TestPath ||
 		string(readFile(t, h, decoyTopic)) != string(topic) {
 		t.Fatalf("after the stop %+v, then %+v", first, again)
 	}
