@@ -51,12 +51,10 @@ func (n *Ntfy) Send(ctx context.Context, text string) error {
 		if !transient || try >= len(n.Backoff) {
 			return err
 		}
-		t := time.NewTimer(n.Backoff[try])
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return fmt.Errorf("decoy: post: %w", ctx.Err())
-		case <-t.C:
+		case <-time.After(n.Backoff[try]):
 		}
 	}
 }

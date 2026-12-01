@@ -50,7 +50,7 @@ func openFollower(path string) (*follower, error) {
 	fl := &follower{path: path, f: f, ino: ino, buf: make([]byte, readChunk)}
 	last := []byte{'\n'}
 	end, err := f.Seek(0, io.SeekEnd)
-	if err == nil && end > 0 {
+	if end > 0 { // Seek returns 0 with its error
 		_, err = f.ReadAt(last, end-1)
 	}
 	if err != nil {
@@ -135,7 +135,7 @@ func (fl *follower) drain(ctx context.Context, line func([]byte), gap func(strin
 		total += n
 		fl.lines.feed(fl.buf[:n], line, gap)
 		switch {
-		case errors.Is(err, io.EOF) || (err == nil && n == 0):
+		case errors.Is(err, io.EOF): // a regular file's end, never (0, nil)
 			return total, nil
 		case err != nil:
 			return total, fmt.Errorf("decoy: laurel's file: %w", bare(err))
@@ -161,7 +161,7 @@ type lineSplitter struct {
 }
 
 func (s *lineSplitter) feed(p []byte, line func([]byte), gap func(string)) {
-	for len(p) > 0 {
+	for {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
 			s.add(p)
@@ -197,7 +197,7 @@ func (s *lineSplitter) add(seg []byte) {
 
 // cut ends a line its file ended without a newline: Laurel moved on to a new file.
 func (s *lineSplitter) cut(gap func(string)) {
-	if !s.skip && (s.hit || bytes.Contains(s.buf, marker)) {
+	if s.hit || bytes.Contains(s.buf, marker) { // a skipped line keeps nothing
 		gap(gapCut)
 	}
 	s.reset()
