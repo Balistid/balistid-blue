@@ -44,7 +44,8 @@ type Config struct {
 	Exec  func(ctx context.Context, bin, nonce string) error // RunProbe on the host
 }
 
-// watched is what one message names: a decoy, or a record of the decoy rules that matches none (number 0).
+// watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
+// a decoy has a number.
 type watched struct {
 	number     int
 	label      string
@@ -66,6 +67,7 @@ type service struct {
 	c         Config
 	decoys    []watched
 	unmatched watched
+	gapWins   []watched // one per cause seen, of the four a gap has
 	keyOnly   detect.Rule
 	testPath  detect.Rule // a record of the test decoy's path
 	next      time.Time   // the next test, wall clock
@@ -86,7 +88,7 @@ func Run(ctx context.Context, c Config) error {
 	t := time.NewTicker(c.Poll)
 	defer t.Stop()
 	for {
-		if err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, s.gap); err != nil {
+		if err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, func(c string) { s.gap(ctx, c) }); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -141,7 +143,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	}
 	ev, err := detect.DecodeRecord(line)
 	if err != nil {
-		s.gap(gapDecode)
+		s.gap(ctx, gapDecode)
 		return
 	}
 	seen := s.test != nil && s.test.rule.Holds(ev)
@@ -152,6 +154,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
+			slog.InfoContext(ctx, "decoy: touched", "decoy", s.decoys[i].number)
 			s.touched(ctx, &s.decoys[i])
 		}
 	}
@@ -160,17 +163,14 @@ func (s *service) record(ctx context.Context, line []byte) {
 	case s.testPath.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
 	case s.keyOnly.Holds(ev):
+		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy")
 		s.touched(ctx, &s.unmatched)
 	}
 }
 
+// touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
 func (s *service) touched(ctx context.Context, d *watched) {
 	now := s.c.Now()
-	if d.number == 0 {
-		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy")
-	} else {
-		slog.InfoContext(ctx, "decoy: touched", "decoy", d.number)
-	}
 	if d.sent && now.Sub(d.last) < spacing {
 		d.suppressed++
 		return
@@ -206,13 +206,24 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 		ended(&s.decoys[i])
 	}
 	ended(&s.unmatched)
+	for i := range s.gapWins {
+		ended(&s.gapWins[i])
+	}
 }
 
-func (s *service) gap(cause string) {
-	slog.Warn("decoy: gap in laurel's file", "cause", cause)
+// gap fails the next test and is sent at once: a restart loses only what "shadow: started" already announces.
+func (s *service) gap(ctx context.Context, cause string) {
+	slog.WarnContext(ctx, "decoy: gap in laurel's file", "cause", cause)
 	if !slices.Contains(s.gaps, cause) {
 		s.gaps = append(s.gaps, cause)
 	}
+	label := "gap in laurel's file " + cause
+	i := slices.IndexFunc(s.gapWins, func(w watched) bool { return w.label == label })
+	if i < 0 {
+		s.gapWins = append(s.gapWins, watched{label: label})
+		i = len(s.gapWins) - 1
+	}
+	s.touched(ctx, &s.gapWins[i])
 }
 
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.

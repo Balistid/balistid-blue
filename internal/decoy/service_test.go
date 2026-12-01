@@ -111,6 +111,19 @@ func newUnit(t *testing.T) *unit {
 func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)) }
 func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
 
+// gap reports one gap of cause and checks the message it sends.
+func (u *unit) gap(t *testing.T, cause string, sent bool) {
+	t.Helper()
+	u.s.gap(t.Context(), cause)
+	want := []string{"shadow: gap in laurel's file " + cause}
+	if !sent {
+		want = nil
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Errorf("a gap of %s: %q, want %q", cause, got, want)
+	}
+}
+
 // startTest moves the clock to the first test's time and starts it.
 func (u *unit) startTest(t *testing.T) {
 	t.Helper()
@@ -249,7 +262,7 @@ func TestOnlyADecoyRecordIsAMatch(t *testing.T) {
 	two := u.f.st.Decoys[1].Path
 	u.record(t, strings.Replace(opened(t, two, "cat"), `"name":"/"`, `"name":"/","name":"/x"`, 1))
 	u.record(t, `{"balistid-decoy":`)
-	if !same(u.s.gaps, []string{gapDecode}) || u.out.take() != nil {
+	if !same(u.s.gaps, []string{gapDecode}) || !same(u.out.take(), []string{"shadow: gap in laurel's file undecodable line"}) {
 		t.Fatalf("an undecodable decoy line: gaps %q", u.s.gaps)
 	}
 }
@@ -390,15 +403,15 @@ func TestDailyTestFails(t *testing.T) {
 		}},
 		{"a decoy of another device", "decoy 1 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[0].Dev++ }},
 		{"a decoy of another owner", "decoy 2 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[1].UID++ }},
-		{"a gap before the test", "gap: overlong line", func(_ *testing.T, u *unit) { u.s.gap(gapOverlong) }},
+		{"a gap before the test", "gap: overlong line", func(t *testing.T, u *unit) { u.gap(t, gapOverlong, true) }},
 		{"a gap during the test", "gap: skipped generation", func(_ *testing.T, u *unit) {
 			next := u.onExec
-			u.onExec = func(n string) error { u.s.gap(gapSkipped); u.s.gap(gapSkipped); return next(n) }
+			u.onExec = func(n string) error { u.gap(t, gapSkipped, true); u.gap(t, gapSkipped, false); return next(n) }
 		}},
 		{"everything", "decoy 2 changed, probe failed, no record, gap: cut line, gap: undecodable line", func(t *testing.T, u *unit) {
 			remove(t, u.f.st.Decoys[1].Path)
-			u.s.gap(gapCut)
-			u.onExec = func(string) error { u.s.gap(gapDecode); return errors.New("signal: killed") }
+			u.gap(t, gapCut, true)
+			u.onExec = func(string) error { u.gap(t, gapDecode, true); return errors.New("signal: killed") }
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -414,9 +427,30 @@ func TestDailyTestFails(t *testing.T) {
 	}
 }
 
+func TestAGapIsSentSpacedPerCause(t *testing.T) {
+	u := newUnit(t)
+	u.gap(t, gapOverlong, true)
+	u.gap(t, gapOverlong, false)
+	u.gap(t, gapSkipped, true)
+	u.clock.add(spacing - time.Second)
+	u.gap(t, gapOverlong, false)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("within the spacing: %q", got)
+	}
+	u.clock.add(time.Second)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file overlong line 2 more times"}) {
+		t.Fatalf("the window's end: %q", got)
+	}
+	if !same(u.s.gaps, []string{gapOverlong, gapSkipped}) {
+		t.Fatalf("the next test's gaps: %q", u.s.gaps)
+	}
+}
+
 func TestAGapCountsForOneTestOnly(t *testing.T) {
 	u := newUnit(t)
-	u.s.gap(gapOverlong)
+	u.gap(t, gapOverlong, true)
 	u.startTest(t)
 	u.tick(t)
 	if got := u.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " gap: overlong line (restarted)") {
