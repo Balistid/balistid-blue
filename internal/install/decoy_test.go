@@ -511,6 +511,20 @@ func TestDecoyFirstInstallCreatesEachDecoyExclusively(t *testing.T) {
 	}
 }
 
+// The decoys' tmpfiles.conf may make directories under /var/lib/balistid-decoy only, as the others' under
+// /var/lib/balistid only: a component's signed file names no other component's directory.
+func TestDecoyTmpfilesStayInTheirDirectory(t *testing.T) {
+	for _, line := range []string{"d /var/lib/balistid 0755 root root -", "d /var/lib/balistid/x 0755 root root -",
+		"d /var/lib/balistid-decoyx 0750 root balistid-decoy -"} {
+		h, s := newDecoyHost(t)
+		files := decoyFiles(h.key.signers)
+		files["tmpfiles.conf"] = append(files["tmpfiles.conf"], line+"\n"...)
+		m := manifestFor("decoy", files)
+		h.publish(t, files, m, h.key.sign(t, m, Namespace))
+		h.refusedDecoys(t, s, line, "tmpfiles.conf: line 5 is not a directory the installer can check")
+	}
+}
+
 // The names are composed from the parts, with and without a dot: hundreds of combinations, not a list.
 func TestDecoyNamesAreComposed(t *testing.T) {
 	if n := 2 * len(decoyStems) * len(decoySuffixes); n < 300 {

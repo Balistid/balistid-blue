@@ -1,6 +1,7 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -189,7 +190,7 @@ func preflight(cfg Config, host *os.Root, c component, muid int, extra []wantDir
 	var made []wantDir
 	for _, name := range c.tmpfiles {
 		var err error
-		if made, err = tmpfilesDirs(name, r.Files[name], made); err != nil {
+		if made, err = tmpfilesDirs(cmp.Or(c.tmpRoot, stateDir), name, r.Files[name], made); err != nil {
 			return nil, err
 		}
 	}
@@ -268,18 +269,18 @@ func (d wantDir) owner(cfg Config, muid int) (uid, gid int, err error) {
 	return uid, gid, nil
 }
 
-var tmpfilesLine = regexp.MustCompile(`^d (/var/lib/balistid(?:-decoy)?(?:/[a-z0-9_-]+)*) ([0-7]{4}) ([a-z_][a-z0-9_-]*) ([a-z_][a-z0-9_-]*) -$`)
+var tmpfilesLine = regexp.MustCompile(`^d (/var/lib/[a-z0-9_-]+(?:/[a-z0-9_-]+)*) ([0-7]{4}) ([a-z_][a-z0-9_-]*) ([a-z_][a-z0-9_-]*) -$`)
 
-// tmpfilesDirs appends to dirs the directories the release's tmpfiles.conf named name makes, all under
-// /var/lib/balistid or the decoys' /var/lib/balistid-decoy. Any other line but a comment or a blank one is refused:
-// the installer checks before tmpfiles runs only what it can read here. Each file is read alone, as tmpfiles reads it.
-func tmpfilesDirs(name string, conf []byte, dirs []wantDir) ([]wantDir, error) {
+// tmpfilesDirs appends to dirs the directories the release's tmpfiles.conf named name makes, all at or under root,
+// the component's own directory. Any other line but a comment or a blank one is refused: the installer checks before
+// tmpfiles runs only what it can read here. Each file is read alone, as tmpfiles reads it.
+func tmpfilesDirs(root, name string, conf []byte, dirs []wantDir) ([]wantDir, error) {
 	for i, line := range strings.Split(strings.TrimSuffix(string(conf), "\n"), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		m := tmpfilesLine.FindStringSubmatch(line)
-		if m == nil {
+		if m == nil || m[1] != "/"+root && !strings.HasPrefix(m[1], "/"+root+"/") {
 			return nil, fmt.Errorf("%s: line %d is not a directory the installer can check", name, i+1)
 		}
 		bits, err := strconv.ParseUint(m[2], 8, 32)
@@ -292,7 +293,7 @@ func tmpfilesDirs(name string, conf []byte, dirs []wantDir) ([]wantDir, error) {
 		}
 		dir := strings.TrimPrefix(m[1], "/")
 		// Preflight checks what tmpfiles will make; a directory whose parent it does not make is not checked whole.
-		if parent := path.Dir(dir); dir != stateDir && dir != decoyDir && parent != stateDir &&
+		if parent := path.Dir(dir); dir != root && parent != root &&
 			!slices.ContainsFunc(dirs, func(d wantDir) bool { return d.name == parent }) {
 			return nil, fmt.Errorf("%s: line %d: its parent directory is not listed before it", name, i+1)
 		}

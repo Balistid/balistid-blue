@@ -38,7 +38,7 @@ var decoyComponent = component{name: "decoy", table: decoyTable,
 	units:    []string{"balistid-decoy.service"},
 	trusted:  []string{"etc/systemd/system", "usr/local/lib", "var/lib", rulesDir},
 	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
-	tmpfiles: []string{"tmpfiles.conf"}}
+	tmpfiles: []string{"tmpfiles.conf"}, tmpRoot: decoyDir}
 
 const (
 	decoyDir   = "var/lib/balistid-decoy"

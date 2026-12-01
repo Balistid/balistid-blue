@@ -525,7 +525,8 @@ func TestRunnerRefusesATrappedResultsDirectory(t *testing.T) {
 // The installer checks before tmpfiles runs only what it can read in tmpfiles.conf.
 func TestRunnerRefusesATmpfilesLineItCannotCheck(t *testing.T) {
 	for _, line := range []string{"L /etc/x - - - - /tmp", "d /etc/balistid 0755 root root -", "d /var/lib/balistid/../x 0755 root root -",
-		"d /var/lib/balistid/x 4755 root root -", "d /var/lib/balistid/x 0755 root root 1d", "D /var/lib/balistid/x 0755 root root -"} {
+		"d /var/lib/balistid/x 4755 root root -", "d /var/lib/balistid/x 0755 root root 1d", "D /var/lib/balistid/x 0755 root root -",
+		"d /var/lib/balistid-decoy 0755 root root -"} {
 		h, s := newRunnerHost(t)
 		files := runnerFiles(h.key.signers)
 		files["tmpfiles.conf"] = append(slices.Clone(deployTmpfiles), line+"\n"...)
