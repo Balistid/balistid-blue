@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const bin = "/usr/local/lib/balistid/balistid-decoy"
@@ -49,11 +51,20 @@ func (o *outbox) take() []string {
 	return t
 }
 
-// rec is a record of Laurel's for an open of path under key, by a process whose title carries title.
-func rec(key, path, title string) string {
+// rec is Laurel's record of an open under key: the name as the process passed it, the opened file's inode and
+// device as Laurel writes them, and a process title that carries title.
+func rec(key, name string, ino uint64, dev, title string) string {
 	return fmt.Sprintf(`{"ID":"1794933833.971:186","SYSCALL":{"syscall":257,"key":%q,"SYSCALL":"openat"},`+
-		`"CWD":{"cwd":"/"},"PATH":[{"item":0,"name":"/","nametype":"PARENT"},{"item":1,"name":%q,"nametype":"NORMAL"}],`+
-		`"PROCTITLE":{"ARGV":[%q,"probe",%q]}}`, key, path, bin, title)
+		`"CWD":{"cwd":"/"},"PATH":[{"item":0,"name":"/","inode":2,"dev":"00:01","nametype":"PARENT"},`+
+		`{"item":1,"name":%q,"inode":%d,"dev":%q,"nametype":"NORMAL"}],`+
+		`"PROCTITLE":{"ARGV":[%q,"probe",%q]}}`, key, name, ino, dev, bin, title)
+}
+
+// opened is rec of the file at p, named p, under the decoy key.
+func opened(t *testing.T, p, title string) string {
+	t.Helper()
+	d := statDecoy(t, 0, p)
+	return rec(auditKey, p, d.Ino, devString(d.Dev), title)
 }
 
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
@@ -70,7 +81,7 @@ func newUnit(t *testing.T) *unit {
 	t.Helper()
 	u := &unit{f: newFixture(t), clock: &clock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}, out: &outbox{}}
 	u.onExec = func(nonce string) error { // Laurel's record of the child's read
-		u.s.record(t.Context(), []byte(rec(auditKey, u.f.st.TestPath, nonce)))
+		u.s.record(t.Context(), []byte(opened(t, u.f.st.TestPath, nonce)))
 		return nil
 	}
 	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, Now: u.clock.Now, Poll: time.Millisecond, Send: u.out,
@@ -93,41 +104,89 @@ func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
 func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u := newUnit(t)
 	two, one := u.f.st.Decoys[1].Path, u.f.st.Decoys[0].Path
-	u.record(t, rec(auditKey, two, "cat"))
-	u.record(t, rec(auditKey, two, "cat"))
+	u.record(t, opened(t, two, "cat"))
+	u.record(t, opened(t, two, "cat"))
 	u.clock.add(spacing - time.Second)
-	u.record(t, rec(auditKey, two, "rg"))
-	u.record(t, rec(auditKey, one, "rg"))
+	u.record(t, opened(t, two, "rg"))
+	u.record(t, opened(t, one, "rg"))
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched", "shadow: decoy 1 touched"}) {
 		t.Fatalf("got %q", got)
 	}
 	u.clock.add(time.Second)
-	u.record(t, rec(auditKey, two, "cat"))
-	u.record(t, rec(auditKey, two, "cat"))
+	u.record(t, opened(t, two, "cat"))
+	u.record(t, opened(t, two, "cat"))
 	u.clock.add(spacing)
-	u.record(t, rec(auditKey, two, "cat"))
+	u.record(t, opened(t, two, "cat"))
 	want := []string{"shadow: decoy 2 touched, 2 more since the last message", "shadow: decoy 2 touched, 1 more since the last message"}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("got %q", got)
 	}
 }
 
-func TestOnlyADecoyRecordIsAMatch(t *testing.T) {
+func TestADecoyIsMatchedByItsInodeAndDevice(t *testing.T) {
 	u := newUnit(t)
-	two := u.f.st.Decoys[1].Path
+	two := u.f.st.Decoys[1]
+	dev := devString(two.Dev)
+	u.record(t, rec(auditKey, filepath.Base(two.Path), two.Ino, dev, "cat")) // cd ~; cat .x
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
+		t.Fatalf("a relative open: %q", got)
+	}
 	for _, line := range []string{
-		rec("balistid-exec", two, "balistid-decoy"),                               // the decoy named by another rule's record
-		rec(auditKey, two+"x", "cat"),                                             // another file under the decoy key
-		rec(auditKey, u.f.st.TestPath, "cat"),                                     // the test decoy outside a test
-		strings.ReplaceAll(rec(auditKey, two, "cat"), auditKey, "balistid-decoz"), // no marker: never decoded
-		rec(auditKey, two, "cat")[:40],                                            // no marker either
+		rec("balistid-exec", two.Path, two.Ino, dev, "balistid-decoy"),                   // another rule's record
+		strings.ReplaceAll(opened(t, two.Path, "cat"), auditKey, "balistid-decoz"),       // no marker: never decoded
+		opened(t, two.Path, "cat")[:40],                                                  // no marker either
+		strings.Replace(rec(auditKey, "x", two.Ino, dev, "cat"), `"key":`, `"keys":`, 1), // the marker, not the key
 	} {
 		u.record(t, line)
 	}
 	if got := u.out.take(); got != nil || u.s.gaps != nil {
 		t.Fatalf("got %q, gaps %q", got, u.s.gaps)
 	}
-	u.record(t, strings.Replace(rec(auditKey, two, "cat"), `"name":"/"`, `"name":"/","name":"/x"`, 1))
+}
+
+func TestADecoyRecordOfNoDecoyIsUnmatched(t *testing.T) {
+	for name, line := range map[string]func(t *testing.T, u *unit) string{
+		"the decoy's name, another inode": func(_ *testing.T, u *unit) string {
+			return rec(auditKey, u.f.st.Decoys[1].Path, 99, devString(u.f.st.Decoys[1].Dev), "cat")
+		},
+		"the decoy's inode, another device": func(_ *testing.T, u *unit) string {
+			d := u.f.st.Decoys[1]
+			return rec(auditKey, d.Path, d.Ino, devString(d.Dev+1), "cat")
+		},
+		"the test decoy outside a test": func(t *testing.T, u *unit) string { return opened(t, u.f.st.TestPath, "cat") },
+		"no path at all":                func(*testing.T, *unit) string { return `{"SYSCALL":{"key":"balistid-decoy"}}` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUnit(t)
+			u.record(t, line(t, u))
+			u.record(t, line(t, u))
+			if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched"}) {
+				t.Fatalf("got %q", got)
+			}
+			u.clock.add(spacing)
+			u.record(t, line(t, u))
+			if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "shadow: decoy record unmatched") {
+				t.Fatalf("after the spacing: %q", got)
+			}
+		})
+	}
+}
+
+func TestDevStringIsLaurels(t *testing.T) {
+	for dev, want := range map[uint64]string{
+		unix.Mkdev(0xfe, 2): "fe:02", unix.Mkdev(8, 1): "08:01", unix.Mkdev(259, 5): "103:05",
+		unix.Mkdev(0, 0x2a): "00:2a", unix.Mkdev(0x1234, 0x12345): "1234:12345",
+	} {
+		if got := devString(dev); got != want {
+			t.Errorf("devString(%#x) = %q, want %q", dev, got, want)
+		}
+	}
+}
+
+func TestOnlyADecoyRecordIsAMatch(t *testing.T) {
+	u := newUnit(t)
+	two := u.f.st.Decoys[1].Path
+	u.record(t, strings.Replace(opened(t, two, "cat"), `"name":"/"`, `"name":"/","name":"/x"`, 1))
 	u.record(t, `{"balistid-decoy":`)
 	if !same(u.s.gaps, []string{gapDecode}) || u.out.take() != nil {
 		t.Fatalf("an undecodable decoy line: gaps %q", u.s.gaps)
@@ -175,7 +234,7 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 	if got := u.out.take(); got != nil {
 		t.Fatalf("finished early: %q", got)
 	}
-	u.record(t, rec(auditKey, u.f.st.TestPath, late))
+	u.record(t, opened(t, u.f.st.TestPath, late))
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: test passed " + late}) {
 		t.Fatalf("got %q", got)
@@ -190,11 +249,21 @@ func TestDailyTestFails(t *testing.T) {
 	}{
 		{"no record", "no record", func(_ *testing.T, u *unit) { u.onExec = func(string) error { return nil } }},
 		{"a record of another nonce", "no record", func(t *testing.T, u *unit) {
-			u.onExec = func(string) error { u.record(t, rec(auditKey, u.f.st.TestPath, strings.Repeat("0", 32))); return nil }
+			u.onExec = func(string) error {
+				u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32)))
+				if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched"}) {
+					t.Errorf("got %q", got)
+				}
+				return nil
+			}
+		}},
+		{"no test decoy", "no test decoy, no record", func(t *testing.T, u *unit) {
+			remove(t, u.f.st.TestPath)
+			u.onExec = func(string) error { return nil }
 		}},
 		{"the nonce on a real decoy", "no record", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error {
-				u.record(t, rec(auditKey, u.f.st.Decoys[0].Path, n))
+				u.record(t, opened(t, u.f.st.Decoys[0].Path, n))
 				if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
 					t.Errorf("got %q", got)
 				}
@@ -279,6 +348,7 @@ func TestRunEndToEnd(t *testing.T) {
 	p := newPhone(t, 500) // the first message is tried again
 	clk := &clock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	nonces := make(chan string, 4)
+	td := statDecoy(t, 0, f.st.TestPath)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: clk.Now, Poll: 2 * time.Millisecond, Send: p.sender(t),
 		Exec: func(_ context.Context, _, n string) error { // Laurel writes the child's read
 			nonces <- n
@@ -287,7 +357,7 @@ func TestRunEndToEnd(t *testing.T) {
 				return err
 			}
 			defer l.Close() //nolint:errcheck // checked by the write
-			_, err = l.WriteString(rec(auditKey, f.st.TestPath, n) + "\n")
+			_, err = l.WriteString(rec(auditKey, f.st.TestPath, td.Ino, devString(td.Dev), n) + "\n")
 			return err
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -312,7 +382,7 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	expect("shadow: started")
 	expect("shadow: test passed " + <-nonces)
-	appendTo(t, f.log, rec(auditKey, f.st.Decoys[0].Path, "cat")+"\n")
+	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	expect("shadow: decoy 1 touched")
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -320,10 +390,10 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	defer old.Close() //nolint:errcheck // test file
 	rename(t, f.log, f.log+".1")
-	if _, err := old.WriteString(rec(auditKey, f.st.Decoys[1].Path, "rg") + "\n"); err != nil {
+	if _, err := old.WriteString(opened(t, f.st.Decoys[1].Path, "rg") + "\n"); err != nil {
 		t.Fatal(err)
 	}
-	appendTo(t, f.log, rec(auditKey, f.st.Decoys[2].Path, "rg")+"\n")
+	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "rg")+"\n")
 	expect("shadow: decoy 2 touched", "shadow: decoy 3 touched")
 	cancel()
 	if err := <-done; err != nil {

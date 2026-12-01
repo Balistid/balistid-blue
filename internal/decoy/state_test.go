@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,7 @@ func TestLoadStateRefuses(t *testing.T) {
 		"a path repeated":        d(1, func(d *Decoy) { d.Path = f.st.Decoys[0].Path }),
 		"the test path a decoy":  d(2, func(d *Decoy) { d.Path = f.st.TestPath }),
 		"no inode":               d(2, func(d *Decoy) { d.Ino = 0 }),
+		"an inode past int64":    d(2, func(d *Decoy) { d.Ino = math.MaxInt64 + 1 }),
 		"a negative uid":         strings.Replace(good, `"uid":`, `"uid":-`, 1),
 		"a relative test path":   edit(func(s *State) { s.TestPath = "lib/test-key" }),
 		"no test path":           strings.Replace(good, `"test_path"`, `"test_paths"`, 1),
@@ -221,7 +223,7 @@ func FuzzDecodeState(f *testing.F) {
 		}
 		seen := map[string]bool{s.TestPath: true}
 		for _, d := range s.Decoys {
-			if !plainPath(d.Path) || seen[d.Path] || d.Ino == 0 || d.Number < 1 || d.Number > maxDecoys {
+			if !plainPath(d.Path) || seen[d.Path] || d.Ino == 0 || d.Ino > math.MaxInt64 || d.Number < 1 || d.Number > maxDecoys {
 				t.Fatalf("decoded decoy %+v", d)
 			}
 			seen[d.Path] = true
