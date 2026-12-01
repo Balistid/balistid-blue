@@ -85,6 +85,9 @@ type service struct {
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
 const SilenceLimit = 60 * time.Second
 
+// ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
+const ruleVersion = "decoy/1"
+
 // The outbox lives in memory only (the service writes no file): a restart loses it, and says so with
 // "shadow: started" and the next test's "(restarted)".
 const (
@@ -183,21 +186,21 @@ func (s *service) record(ctx context.Context, line []byte) {
 			s.test.seen = true
 			return
 		}
-		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
+		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test", "rule_version", ruleVersion)
 		return
 	}
 	matched := false
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
-			slog.InfoContext(ctx, "decoy: touched", "decoy", s.decoys[i].number)
+			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
 			s.touched(ctx, &s.decoys[i])
 		}
 	}
 	switch {
 	case matched:
 	case s.keyOnly.Holds(ev):
-		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy")
+		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		s.touched(ctx, &s.unmatched)
 	}
 }
@@ -248,7 +251,7 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 // gap fails the next test and is sent at once: a restart loses only what "shadow: started" already announces.
 func (s *service) gap(ctx context.Context, cause string) {
 	if !slices.Contains(s.gaps, cause) { // logged once until the next test: an unreadable file is a gap every poll
-		slog.WarnContext(ctx, "decoy: gap in laurel's file", "cause", cause)
+		slog.WarnContext(ctx, "decoy: gap in laurel's file", "rule_version", ruleVersion, "cause", cause)
 		s.gaps = append(s.gaps, cause)
 	}
 	label := "gap in laurel's file " + cause
@@ -300,17 +303,17 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	nonce := hex.EncodeToString(b)
 	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now}
 	s.test = t
-	slog.InfoContext(ctx, "decoy: test started", "nonce", t.nonce)
+	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
 		if why := changed(d); why != "" {
-			slog.WarnContext(ctx, "decoy: "+why, "decoy", d.Number)
+			slog.WarnContext(ctx, "decoy: ", "rule_version", ruleVersion+why, "decoy", d.Number)
 			t.causes = append(t.causes, fmt.Sprintf("decoy %d %s", d.Number, why))
 		}
 	}
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	if err := s.c.Exec(pctx, s.c.Bin, t.nonce); err != nil {
-		slog.WarnContext(ctx, "decoy: probe failed", "nonce", t.nonce, "err", err)
+		slog.WarnContext(ctx, "decoy: probe failed", "rule_version", ruleVersion, "nonce", t.nonce, "err", err)
 		t.causes = append(t.causes, "probe failed")
 	}
 }
@@ -352,12 +355,12 @@ func (s *service) finish(ctx context.Context) {
 		suffix, s.restarted = " (restarted)", false
 	}
 	if len(causes) == 0 {
-		slog.InfoContext(ctx, "decoy: test passed", "nonce", t.nonce, "restarted", suffix != "")
+		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
 		s.send(ctx, "shadow: test passed "+t.nonce+suffix)
 		return
 	}
 	cause := strings.Join(causes, ", ")
-	slog.WarnContext(ctx, "decoy: test failed", "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
+	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
 	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
 }
 
@@ -392,9 +395,10 @@ func (s *service) post(ctx context.Context, text string) bool {
 		text += fmt.Sprintf(" (%d older messages dropped)", s.dropped)
 	}
 	if err := s.c.Send.Send(ctx, text); err != nil {
-		slog.ErrorContext(ctx, "decoy: message not sent", "msg", text, "err", err)
+		slog.ErrorContext(ctx, "decoy: message not sent", "rule_version", ruleVersion, "text", text, "err", err)
 		return false
 	}
+	slog.InfoContext(ctx, "decoy: message sent", "rule_version", ruleVersion, "text", text)
 	s.dropped = 0
 	return true
 }
