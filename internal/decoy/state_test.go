@@ -1,0 +1,234 @@
+package decoy
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const testTopic = "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMM"
+
+// fixture is a host in a temp dir: Laurel's directory, three decoys in a home, the test decoy and the state.
+type fixture struct {
+	dir, log, state, topic string
+	st                     State
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{dir: t.TempDir()}
+	for _, d := range []string{"laurel", "home", "lib"} {
+		if err := os.Mkdir(filepath.Join(f.dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.log = filepath.Join(f.dir, "laurel", "audit.log")
+	writeFile(t, f.log, "", 0o640)
+	f.st = State{SchemaVersion: 1, TestPath: filepath.Join(f.dir, "lib", "test-key")}
+	writeFile(t, f.st.TestPath, "test decoy\n", 0o640)
+	for n := 1; n <= 3; n++ {
+		p := filepath.Join(f.dir, "home", "key-"+string(rune('0'+n)))
+		writeFile(t, p, "not a key\n", 0o600)
+		f.st.Decoys = append(f.st.Decoys, statDecoy(t, n, p))
+	}
+	f.state = filepath.Join(f.dir, "lib", "state.json")
+	writeFile(t, f.state, string(mustJSON(t, f.st)), 0o640)
+	f.topic = filepath.Join(f.dir, "lib", "topic")
+	writeFile(t, f.topic, testTopic+"\n", 0o640)
+	return f
+}
+
+func statDecoy(t *testing.T, n int, p string) Decoy {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return Decoy{Number: n, Path: p, Dev: st.Dev, Ino: st.Ino, UID: st.Uid}
+}
+
+func writeFile(t *testing.T, p, data string, mode os.FileMode) {
+	t.Helper()
+	_ = os.Chmod(p, 0o600) // a read-only mode from an earlier case; a missing file is created below
+	if err := os.WriteFile(p, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil { // the umask may have taken bits away
+		t.Fatal(err)
+	}
+}
+
+func mustJSON(t testing.TB, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestLoadState(t *testing.T) {
+	f := newFixture(t)
+	st, err := LoadState(f.state, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Decoys) != 3 || st.Decoys[1] != f.st.Decoys[1] || st.TestPath != f.st.TestPath {
+		t.Fatalf("loaded %+v", st)
+	}
+	five := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0}, Decoy{5, "/d/5", 1, 5, 0})
+	if _, err := decodeState(mustJSON(t, State{1, five, "/t"})); err != nil {
+		t.Errorf("five decoys: %v", err)
+	}
+	if _, err := decodeState(append(mustJSON(t, f.st), " \n"...)); err != nil {
+		t.Errorf("trailing space: %v", err)
+	}
+}
+
+func TestLoadStateRefuses(t *testing.T) {
+	f := newFixture(t)
+	good := string(mustJSON(t, f.st))
+	edit := func(fn func(s *State)) string {
+		s := f.st
+		s.Decoys = append([]Decoy{}, f.st.Decoys...)
+		fn(&s)
+		return string(mustJSON(t, s))
+	}
+	d := func(i int, fn func(d *Decoy)) string { return edit(func(s *State) { fn(&s.Decoys[i]) }) }
+	for name, data := range map[string]string{
+		"an unknown key":         strings.Replace(good, `"test_path"`, `"extra":1,"test_path"`, 1),
+		"an unknown decoy key":   strings.Replace(good, `"number":1,`, `"number":1,"mode":1,`, 1),
+		"data after the object":  good + "{}",
+		"a list":                 "[" + good + "]",
+		"schema 2":               edit(func(s *State) { s.SchemaVersion = 2 }),
+		"no schema":              strings.Replace(good, `"schema_version":1,`, "", 1),
+		"two decoys":             edit(func(s *State) { s.Decoys = s.Decoys[:2] }),
+		"six decoys":             edit(func(s *State) { s.Decoys = append(s.Decoys, s.Decoys...) }),
+		"a number repeated":      d(1, func(d *Decoy) { d.Number = 1 }),
+		"number 0":               d(0, func(d *Decoy) { d.Number = 0 }),
+		"number 6":               d(0, func(d *Decoy) { d.Number = 6 }),
+		"a relative path":        d(0, func(d *Decoy) { d.Path = "home/key" }),
+		"a path with ..":         d(0, func(d *Decoy) { d.Path = "/h/../key" }),
+		"a path ending in /":     d(0, func(d *Decoy) { d.Path = "/h/key/" }),
+		"a path with a space":    d(0, func(d *Decoy) { d.Path = "/h/a key" }),
+		"a path with a newline":  d(0, func(d *Decoy) { d.Path = "/h/a\nkey" }),
+		"a path not ASCII":       d(0, func(d *Decoy) { d.Path = "/h/klíč" }),
+		"a path too long":        d(0, func(d *Decoy) { d.Path = "/" + strings.Repeat("a", maxPath) }),
+		"a path repeated":        d(1, func(d *Decoy) { d.Path = f.st.Decoys[0].Path }),
+		"the test path a decoy":  d(2, func(d *Decoy) { d.Path = f.st.TestPath }),
+		"no inode":               d(2, func(d *Decoy) { d.Ino = 0 }),
+		"a negative uid":         strings.Replace(good, `"uid":`, `"uid":-`, 1),
+		"a relative test path":   edit(func(s *State) { s.TestPath = "lib/test-key" }),
+		"no test path":           strings.Replace(good, `"test_path"`, `"test_paths"`, 1),
+		"over the cap":           good + strings.Repeat(" ", maxStateBytes),
+		"not JSON":               "schema_version=1",
+		"a string for a number":  strings.Replace(good, `"number":1,`, `"number":"1",`, 1),
+		"a decoy that is a list": strings.Replace(good, `"decoys":[`, `"decoys":[[],`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeFile(t, f.state, data, 0o640)
+			if _, err := LoadState(f.state, os.Getuid()); err == nil {
+				t.Fatal("loaded")
+			} else if strings.Contains(err.Error(), f.dir) {
+				t.Fatalf("the error names a path: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadStateChecksTheFile(t *testing.T) {
+	f := newFixture(t)
+	good := string(mustJSON(t, f.st))
+	for _, mode := range []os.FileMode{0o640, 0o600, 0o400} {
+		writeFile(t, f.state, good, mode)
+		if _, err := LoadState(f.state, os.Getuid()); err != nil {
+			t.Errorf("mode %v: %v", mode, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o644, 0o660, 0o641, 0o740, 0o700} {
+		writeFile(t, f.state, good, mode)
+		if _, err := LoadState(f.state, os.Getuid()); err == nil {
+			t.Errorf("mode %v loaded", mode)
+		}
+	}
+	writeFile(t, f.state, good, 0o640)
+	if _, err := LoadState(f.state, os.Getuid()+1); err == nil {
+		t.Error("a file of another uid loaded")
+	}
+	link := filepath.Join(f.dir, "link")
+	if err := os.Symlink(f.state, link); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(f.dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, fifo, filepath.Join(f.dir, "lib"), filepath.Join(f.dir, "missing")} {
+		_, err := LoadState(p, os.Getuid())
+		if err == nil {
+			t.Errorf("%s loaded", filepath.Base(p))
+		} else if strings.Contains(err.Error(), f.dir) {
+			t.Errorf("the error names a path: %v", err)
+		}
+	}
+}
+
+func TestLoadTopic(t *testing.T) {
+	f := newFixture(t)
+	for data, ok := range map[string]bool{
+		testTopic + "\n":                      true,
+		testTopic:                             true,
+		strings.Repeat("a_-9", 16):            true,
+		testTopic[:31]:                        false,
+		strings.Repeat("a", 65):               false,
+		testTopic + "\n\n":                    false,
+		"\n" + testTopic:                      false,
+		testTopic[:40] + "/" + testTopic[:11]: false,
+		testTopic[:40] + " " + testTopic[:11]: false,
+		testTopic[:40] + "." + testTopic[:11]: false,
+		"":                                    false,
+	} {
+		writeFile(t, f.topic, data, 0o640)
+		got, err := LoadTopic(f.topic, os.Getuid())
+		if (err == nil) != ok || (ok && got != strings.TrimSuffix(data, "\n")) {
+			t.Errorf("%q: %q, %v; want ok %v", data, got, err, ok)
+		}
+		if err != nil && strings.Contains(err.Error(), data[:min(len(data), 8)]) && data != "" {
+			t.Errorf("%q: the error carries the topic: %v", data, err)
+		}
+	}
+	writeFile(t, f.topic, testTopic, 0o644)
+	if _, err := LoadTopic(f.topic, os.Getuid()); err == nil {
+		t.Error("a topic every uid reads loaded")
+	}
+}
+
+func FuzzDecodeState(f *testing.F) {
+	f.Add([]byte(`{"schema_version":1,"decoys":[{"number":1,"path":"/a","dev":1,"ino":2,"uid":3},` +
+		`{"number":2,"path":"/b","dev":1,"ino":3,"uid":3},{"number":3,"path":"/c","dev":1,"ino":4,"uid":3}],"test_path":"/t"}`))
+	f.Add([]byte(`{"schema_version":1,"decoys":[],"test_path":"/t"}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		s, err := decodeState(data)
+		if err != nil {
+			return
+		}
+		if len(s.Decoys) < minDecoys || len(s.Decoys) > maxDecoys || s.SchemaVersion != SchemaVersion || !plainPath(s.TestPath) {
+			t.Fatalf("decoded %+v", s)
+		}
+		seen := map[string]bool{s.TestPath: true}
+		for _, d := range s.Decoys {
+			if !plainPath(d.Path) || seen[d.Path] || d.Ino == 0 || d.Number < 1 || d.Number > maxDecoys {
+				t.Fatalf("decoded decoy %+v", d)
+			}
+			seen[d.Path] = true
+		}
+		again, err := decodeState(mustJSON(t, s))
+		if err != nil || len(again.Decoys) != len(s.Decoys) {
+			t.Fatalf("a decoded state does not decode again: %v", err)
+		}
+	})
+}

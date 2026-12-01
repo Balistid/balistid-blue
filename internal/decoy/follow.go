@@ -1,0 +1,180 @@
+package decoy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"syscall"
+)
+
+const (
+	// maxLine caps one line of Laurel's file: the collector keeps a record whole up to the same 2 MiB
+	// (rawrecord.MaxBytes), and a decoy's read is far smaller.
+	maxLine   = 2 << 20
+	readChunk = 64 << 10
+)
+
+// marker is the decoy rules' audit key (ADR 0085 point 1): only a line that holds it is decoded.
+var marker = []byte(auditKey)
+
+// Causes of a gap: a stretch of Laurel's file the service could not read for decoys.
+const (
+	gapOverlong = "overlong line"
+	gapCut      = "cut line"
+	gapSkipped  = "skipped generation"
+	gapDecode   = "undecodable line"
+)
+
+// follower reads Laurel's file from its end when opened, across Laurel's rotation: audit.log becomes audit.log.1
+// and a new audit.log is created (deploy/laurel/host.toml).
+type follower struct {
+	path  string
+	f     *os.File
+	ino   uint64
+	lines lineSplitter
+	buf   []byte
+}
+
+func openFollower(path string) (*follower, error) {
+	f, ino, err := openLog(path)
+	if err != nil {
+		return nil, err
+	}
+	fl := &follower{path: path, f: f, ino: ino, buf: make([]byte, readChunk)}
+	last := []byte{'\n'}
+	end, err := f.Seek(0, io.SeekEnd)
+	if err == nil && end > 0 {
+		_, err = f.ReadAt(last, end-1)
+	}
+	if err != nil {
+		fl.close()
+		return nil, fmt.Errorf("decoy: laurel's file: %w", bare(err))
+	}
+	fl.lines.skip = last[0] != '\n' // a line Laurel is still writing began before the service
+	return fl, nil
+}
+
+func openLog(path string) (*os.File, uint64, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // main's fixed path
+	if err != nil {
+		return nil, 0, fmt.Errorf("decoy: laurel's file: %w", bare(err))
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, 0, errors.New("decoy: laurel's file is not a regular file")
+	}
+	return f, inode(fi), nil
+}
+
+func (fl *follower) close() { _ = fl.f.Close() }
+
+// poll hands each new line to line and each gap's cause to gap. When audit.log is another file, the old one is
+// read to its end first; audit.log.1 that is not the old file means a whole generation went unread.
+func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string)) error {
+	if err := fl.drain(ctx, line, gap); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(fl.path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil // between Laurel's rename and its new file
+	case err != nil:
+		return fmt.Errorf("decoy: laurel's file: %w", bare(err))
+	case inode(fi) == fl.ino:
+		return nil
+	}
+	if old, err := os.Lstat(fl.path + ".1"); err != nil || inode(old) != fl.ino {
+		gap(gapSkipped)
+	}
+	if err := fl.drain(ctx, line, gap); err != nil {
+		return err
+	}
+	fl.lines.cut(gap)
+	f, ino, err := openLog(fl.path)
+	if err != nil {
+		return err
+	}
+	fl.close()
+	fl.f, fl.ino = f, ino
+	return fl.drain(ctx, line, gap)
+}
+
+func (fl *follower) drain(ctx context.Context, line func([]byte), gap func(string)) error {
+	for ctx.Err() == nil {
+		n, err := fl.f.Read(fl.buf)
+		fl.lines.feed(fl.buf[:n], line, gap)
+		switch {
+		case errors.Is(err, io.EOF) || (err == nil && n == 0):
+			return nil
+		case err != nil:
+			return fmt.Errorf("decoy: laurel's file: %w", bare(err))
+		}
+	}
+	return fmt.Errorf("decoy: %w", ctx.Err())
+}
+
+func inode(fi fs.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Ino
+	}
+	return 0
+}
+
+// lineSplitter gathers lines up to maxLine. A longer line is not kept: only whether it held the marker, so a decoy's
+// record cut by the cap is a gap and never a silent miss.
+type lineSplitter struct {
+	buf  []byte
+	over bool // the line passed maxLine; buf keeps its last len(marker)-1 bytes, where a marker may begin
+	hit  bool // the overlong line held the marker
+	skip bool // the line began before the service: dropped whole
+}
+
+func (s *lineSplitter) feed(p []byte, line func([]byte), gap func(string)) {
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			s.add(p)
+			return
+		}
+		s.add(p[:i])
+		switch {
+		case s.skip:
+		case s.over:
+			if s.hit {
+				gap(gapOverlong)
+			}
+		default:
+			line(s.buf)
+		}
+		s.reset()
+		p = p[i+1:]
+	}
+}
+
+func (s *lineSplitter) add(seg []byte) {
+	switch {
+	case s.skip:
+	case !s.over && len(s.buf)+len(seg) <= maxLine:
+		s.buf = append(s.buf, seg...)
+	default:
+		w := append(s.buf, seg...)
+		s.hit = s.hit || bytes.Contains(w, marker)
+		s.over = true
+		s.buf = append(s.buf[:0], w[len(w)-min(len(w), len(marker)-1):]...)
+	}
+}
+
+// cut ends a line its file ended without a newline: Laurel moved on to a new file.
+func (s *lineSplitter) cut(gap func(string)) {
+	if !s.skip && (s.hit || bytes.Contains(s.buf, marker)) {
+		gap(gapCut)
+	}
+	s.reset()
+}
+
+func (s *lineSplitter) reset() { *s = lineSplitter{buf: s.buf[:0]} }
