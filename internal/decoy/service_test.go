@@ -15,8 +15,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const bin = "/usr/local/lib/balistid/balistid-decoy"
@@ -73,8 +71,11 @@ func rec(key, name string, ino uint64, dev, title string) string {
 func opened(t *testing.T, p, title string) string {
 	t.Helper()
 	d := statDecoy(t, 0, p)
-	return rec(auditKey, p, d.Ino, devString(d.Dev), title)
+	return rec(auditKey, p, d.Ino, superDev, title)
 }
+
+// superDev is the device a btrfs kernel records for every file of the filesystem, which no stat returns.
+const superDev = "00:1f"
 
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
 type unit struct {
@@ -170,19 +171,23 @@ func TestUnmatchedRecordsHeldBackAreSent(t *testing.T) {
 	}
 }
 
-func TestADecoyIsMatchedByItsInodeAndDevice(t *testing.T) {
+func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	u := newUnit(t)
 	two := u.f.st.Decoys[1]
-	dev := devString(two.Dev)
-	u.record(t, rec(auditKey, filepath.Base(two.Path), two.Ino, dev, "cat")) // cd ~; cat .x
+	u.record(t, rec(auditKey, filepath.Base(two.Path), two.Ino, superDev, "cat")) // cd ~; cat .x
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
 		t.Fatalf("a relative open: %q", got)
 	}
+	u.clock.add(spacing)
+	u.record(t, rec(auditKey, two.Path, two.Ino, "00:36", "cat")) // the subvolume's device stat gives, as another kernel
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
+		t.Fatalf("another device: %q", got)
+	}
 	for _, line := range []string{
-		rec("balistid-exec", two.Path, two.Ino, dev, "balistid-decoy"),                   // another rule's record
-		strings.ReplaceAll(opened(t, two.Path, "cat"), auditKey, "balistid-decoz"),       // no marker: never decoded
-		opened(t, two.Path, "cat")[:40],                                                  // no marker either
-		strings.Replace(rec(auditKey, "x", two.Ino, dev, "cat"), `"key":`, `"keys":`, 1), // the marker, not the key
+		rec("balistid-exec", two.Path, two.Ino, superDev, "balistid-decoy"),                   // another rule's record
+		strings.ReplaceAll(opened(t, two.Path, "cat"), auditKey, "balistid-decoz"),            // no marker: never decoded
+		opened(t, two.Path, "cat")[:40],                                                       // no marker either
+		strings.Replace(rec(auditKey, "x", two.Ino, superDev, "cat"), `"key":`, `"keys":`, 1), // the marker, not the key
 	} {
 		u.record(t, line)
 	}
@@ -191,42 +196,45 @@ func TestADecoyIsMatchedByItsInodeAndDevice(t *testing.T) {
 	}
 }
 
+// The test decoy lies on another subvolume, where its inode may be a decoy's: a record of its path is never a touch.
+func TestTheTestDecoyIsNeverATouch(t *testing.T) {
+	u := newUnit(t)
+	one := u.f.st.Decoys[0]
+	u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, "cat"))
+	u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, "cat"))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("a read of the test decoy outside a test: %q", got)
+	}
+	u.onExec = func(nonce string) error {
+		u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, nonce))
+		return nil
+	}
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("the test's record on a decoy's inode: %q", got)
+	}
+}
+
 func TestADecoyRecordOfNoDecoyIsUnmatched(t *testing.T) {
-	for name, line := range map[string]func(t *testing.T, u *unit) string{
-		"the decoy's name, another inode": func(_ *testing.T, u *unit) string {
-			return rec(auditKey, u.f.st.Decoys[1].Path, 99, devString(u.f.st.Decoys[1].Dev), "cat")
-		},
-		"the decoy's inode, another device": func(_ *testing.T, u *unit) string {
-			d := u.f.st.Decoys[1]
-			return rec(auditKey, d.Path, d.Ino, devString(d.Dev+1), "cat")
-		},
-		"the test decoy outside a test": func(t *testing.T, u *unit) string { return opened(t, u.f.st.TestPath, "cat") },
-		"no path at all":                func(*testing.T, *unit) string { return `{"SYSCALL":{"key":"balistid-decoy"}}` },
+	for name, line := range map[string]func(u *unit) string{
+		"the decoy's name, another inode": func(u *unit) string { return rec(auditKey, u.f.st.Decoys[1].Path, 99, superDev, "cat") },
+		"the test path, relative":         func(u *unit) string { return rec(auditKey, filepath.Base(u.f.st.TestPath), 99, superDev, "cat") },
+		"no path at all":                  func(*unit) string { return `{"SYSCALL":{"key":"balistid-decoy"}}` },
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := newUnit(t)
-			u.record(t, line(t, u))
-			u.record(t, line(t, u))
+			u.record(t, line(u))
+			u.record(t, line(u))
 			if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched"}) {
 				t.Fatalf("got %q", got)
 			}
 			u.clock.add(spacing)
-			u.record(t, line(t, u))
+			u.record(t, line(u))
 			if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "shadow: decoy record unmatched") {
 				t.Fatalf("after the spacing: %q", got)
 			}
 		})
-	}
-}
-
-func TestDevStringIsLaurels(t *testing.T) {
-	for dev, want := range map[uint64]string{
-		unix.Mkdev(0xfe, 2): "fe:02", unix.Mkdev(8, 1): "08:01", unix.Mkdev(259, 5): "103:05",
-		unix.Mkdev(0, 0x2a): "00:2a", unix.Mkdev(0x1234, 0x12345): "1234:12345",
-	} {
-		if got := devString(dev); got != want {
-			t.Errorf("devString(%#x) = %q, want %q", dev, got, want)
-		}
 	}
 }
 
@@ -329,17 +337,7 @@ func TestDailyTestFails(t *testing.T) {
 	}{
 		{"no record", "no record", func(_ *testing.T, u *unit) { u.onExec = func(string) error { return nil } }},
 		{"a record of another nonce", "no record", func(t *testing.T, u *unit) {
-			u.onExec = func(string) error {
-				u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32)))
-				if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched"}) {
-					t.Errorf("got %q", got)
-				}
-				return nil
-			}
-		}},
-		{"no test decoy", "no test decoy, no record", func(t *testing.T, u *unit) {
-			remove(t, u.f.st.TestPath)
-			u.onExec = func(string) error { return nil }
+			u.onExec = func(string) error { u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32))); return nil }
 		}},
 		{"the nonce on a real decoy", "no record", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error {
@@ -437,7 +435,7 @@ func TestRunEndToEnd(t *testing.T) {
 				return err
 			}
 			defer l.Close() //nolint:errcheck // checked by the write
-			_, err = l.WriteString(rec(auditKey, f.st.TestPath, td.Ino, devString(td.Dev), n) + "\n")
+			_, err = l.WriteString(rec(auditKey, f.st.TestPath, td.Ino, superDev, n) + "\n")
 			return err
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
