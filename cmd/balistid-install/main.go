@@ -1,5 +1,6 @@
 // Command balistid-install installs a Balistid Blue component only from a release whose MANIFEST the maintainer
-// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder`, `judge` and `runner` install as root.
+// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder`, `judge`, `runner` and `decoy`
+// install as root.
 package main
 
 import (
@@ -12,9 +13,13 @@ import (
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
-const usage = "usage: balistid-install verify recorder|judge|runner <dir> [<fingerprint>] | " +
+const usage = "usage: balistid-install verify recorder|judge|runner|decoy <dir> [<fingerprint>] | " +
 	"balistid-install recorder <dir> [<fingerprint>] | balistid-install judge <dir> [<fingerprint>] | " +
-	"balistid-install runner <dir> <maintainer> [<fingerprint>]"
+	"balistid-install runner <dir> <maintainer> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
+
+// decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5).
+const decoyDone = "installed and enabled, nothing started. Reboot to load the decoys' audit rules. As root, with the phone " +
+	"in hand, read the topic in " + install.DecoyTopic + " and subscribe to it on ntfy.sh."
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
@@ -55,6 +60,16 @@ func run(ctx context.Context, args []string, euid int) int {
 			return 1 // Judge logged the reason
 		}
 		fmt.Println("installed, nothing enabled or started. To judge: systemctl start balistid-judge; results are in /var/lib/balistid/judge.")
+		return 0
+	case len(args) >= 3 && len(args) <= 4 && args[0] == "decoy":
+		if euid != 0 {
+			fmt.Fprintln(os.Stderr, "balistid-install: decoy installs as root only")
+			return 1
+		}
+		if install.Decoy(ctx, cfg, args[1], args[2], optional(args, 3)) != nil {
+			return 1 // Decoy logged the reason
+		}
+		fmt.Println(decoyDone)
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "runner":
 		if euid != 0 {

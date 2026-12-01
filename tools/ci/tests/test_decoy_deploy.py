@@ -15,7 +15,7 @@ from test_runner_deploy import parse_unit
 REPO = Path(__file__).resolve().parents[3]
 DECOY = REPO / "deploy" / "decoy"
 BINARY = "/usr/local/lib/balistid/balistid-decoy"
-FILES = {"sysusers.conf", "balistid-decoy.service"}
+FILES = {"sysusers.conf", "tmpfiles.conf", "balistid-decoy.service"}
 FORBIDDEN = COLLECTOR_FORBIDDEN - {"SupplementaryGroups"}
 
 SERVICE_UNIT = {
@@ -72,6 +72,8 @@ SERVICE = {
     "SystemCallErrorNumber": "EPERM",
 }
 SYSUSERS = ["u balistid-decoy - \"Balistid Blue decoys\"", "g balistid-read -"]
+# The installer writes state.json, the topic and the test decoy into it; only the service's group reads them.
+TMPFILES = ["d /var/lib/balistid-decoy 0750 root balistid-decoy -"]
 
 
 def unit_problems(text: str) -> list[str]:
@@ -111,6 +113,10 @@ class DecoyDeployTest(unittest.TestCase):
     def test_sysusers(self):
         lines = [l for l in (DECOY / "sysusers.conf").read_text().splitlines() if l and not l.startswith("#")]
         self.assertEqual(lines, SYSUSERS)
+
+    def test_tmpfiles(self):
+        lines = [l for l in (DECOY / "tmpfiles.conf").read_text().splitlines() if l and not l.startswith("#")]
+        self.assertEqual(lines, TMPFILES)
 
 
 if __name__ == "__main__":

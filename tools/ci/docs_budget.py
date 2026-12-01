@@ -92,6 +92,7 @@ LAYOUT: tuple[str, ...] = (
     "deploy/judge/balistid-judge.service",
     # Decoys on the host, by exact name (ADR 0085).
     "deploy/decoy/sysusers.conf",
+    "deploy/decoy/tmpfiles.conf",
     "deploy/decoy/balistid-decoy.service",
     # The maintainer's public signing key, the first install's trust anchor (ADR 0053, 0058).
     "deploy/install/allowed_signers",

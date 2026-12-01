@@ -268,11 +268,11 @@ func (d wantDir) owner(cfg Config, muid int) (uid, gid int, err error) {
 	return uid, gid, nil
 }
 
-var tmpfilesLine = regexp.MustCompile(`^d (/var/lib/balistid(?:/[a-z0-9_-]+)*) ([0-7]{4}) ([a-z_][a-z0-9_-]*) ([a-z_][a-z0-9_-]*) -$`)
+var tmpfilesLine = regexp.MustCompile(`^d (/var/lib/balistid(?:-decoy)?(?:/[a-z0-9_-]+)*) ([0-7]{4}) ([a-z_][a-z0-9_-]*) ([a-z_][a-z0-9_-]*) -$`)
 
 // tmpfilesDirs appends to dirs the directories the release's tmpfiles.conf named name makes, all under
-// /var/lib/balistid. Any other line but a comment or a blank one is refused: the installer checks before tmpfiles
-// runs only what it can read here. Each file is read alone, as tmpfiles reads it.
+// /var/lib/balistid or the decoys' /var/lib/balistid-decoy. Any other line but a comment or a blank one is refused:
+// the installer checks before tmpfiles runs only what it can read here. Each file is read alone, as tmpfiles reads it.
 func tmpfilesDirs(name string, conf []byte, dirs []wantDir) ([]wantDir, error) {
 	for i, line := range strings.Split(strings.TrimSuffix(string(conf), "\n"), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -292,7 +292,7 @@ func tmpfilesDirs(name string, conf []byte, dirs []wantDir) ([]wantDir, error) {
 		}
 		dir := strings.TrimPrefix(m[1], "/")
 		// Preflight checks what tmpfiles will make; a directory whose parent it does not make is not checked whole.
-		if parent := path.Dir(dir); dir != stateDir && parent != stateDir &&
+		if parent := path.Dir(dir); dir != stateDir && dir != decoyDir && parent != stateDir &&
 			!slices.ContainsFunc(dirs, func(d wantDir) bool { return d.name == parent }) {
 			return nil, fmt.Errorf("%s: line %d: its parent directory is not listed before it", name, i+1)
 		}
