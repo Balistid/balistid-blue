@@ -93,8 +93,8 @@ func serve(ctx context.Context, h host) error {
 }
 
 func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
-	return decoy.Config{State: st, Log: h.log, Bin: h.bin, Now: time.Now, Poll: poll, Silence: decoy.SilenceLimit, Send: send,
-		Exec: decoy.RunProbe}
+	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
+		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe}
 }
 
 // owner of the state and the topic: the installer, as root, with the service's own group.

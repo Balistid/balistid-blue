@@ -32,7 +32,8 @@ func RunProbe(ctx context.Context, bin, nonce string) error {
 	return nil
 }
 
-// Probe is the child's side: it reads the test decoy named in the state at statePath, of owner.
+// Probe is the child's side: it reads the test decoy named in the state at statePath, of owner, then tries to open
+// each decoy.
 func Probe(ctx context.Context, statePath string, owner Owner, nonce string) error {
 	if !nonceGrammar.MatchString(nonce) {
 		return errors.New("decoy: probe: the nonce is not 32 lower-case hex digits")
@@ -51,6 +52,13 @@ func Probe(ctx context.Context, statePath string, owner Owner, nonce string) err
 	defer f.Close() //nolint:errcheck // read-only
 	if _, err := io.Copy(io.Discard, io.LimitReader(f, maxTestRead)); err != nil {
 		return fmt.Errorf("decoy: probe: %w", bare(err))
+	}
+	// Each attempt's record proves that decoy's rule is loaded; the open itself is expected to fail, as the decoys
+	// are the user's 0600, and one that does not reads nothing.
+	for _, d := range st.Decoys {
+		if g, err := os.OpenFile(d.Path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+			_ = g.Close() // read-only, nothing read
+		}
 	}
 	return nil
 }
