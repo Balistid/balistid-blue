@@ -56,6 +56,8 @@ COMPONENTS = {
         "sysctl.conf": "deploy/sysctl/balistid.conf",
     }),
     "judge": (("balistid-judge",), {"balistid-judge.service": "deploy/judge/balistid-judge.service"}),
+    "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
+        "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }
 FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
 

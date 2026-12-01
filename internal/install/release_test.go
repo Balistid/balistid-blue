@@ -118,3 +118,22 @@ func TestJudgeInstallsWhatReleasePyWrites(t *testing.T) {
 		t.Fatalf("%q, %v", got, err)
 	}
 }
+
+func TestDecoyInstallsWhatReleasePyWrites(t *testing.T) {
+	h, s := newDecoyHost(t)
+	sources := map[string]string{}
+	for _, name := range []string{"balistid-decoy.service", "sysusers.conf", "tmpfiles.conf"} {
+		sources[name] = "deploy/decoy/" + name
+	}
+	publishFromReleasePy(t, h, decoyComponent, sources, map[string][]byte{"tmpfiles.conf": decoyFiles(nil)["tmpfiles.conf"]})
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.cmds, wantDecoyCmds) {
+		t.Fatalf("ran %q", s.cmds)
+	}
+	got, err := os.ReadFile(filepath.Join(h.cfg.Root, "etc/sysusers.d/balistid-decoy.conf"))
+	if err != nil || string(got) != "sysusers.conf from release.py\n" {
+		t.Fatalf("%q, %v", got, err)
+	}
+}
