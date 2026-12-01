@@ -3,6 +3,7 @@ package decoy
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +15,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
 
-const bin = "/usr/local/lib/balistid/balistid-decoy"
+const (
+	bin = "/usr/local/lib/balistid/balistid-decoy"
+	// serviceUID is the service's uid in the units' records.
+	serviceUID = 970
+)
 
 type clock struct {
 	mu sync.Mutex
@@ -84,6 +90,11 @@ func opened(t *testing.T, p, title string) string {
 	return rec(auditKey, p, d.Ino, superDev, title)
 }
 
+// proof is Laurel's record of the probe's attempt to open d: its inode, nonce in the title, uid in SYSCALL.
+func proof(d Decoy, nonce string, uid int) string {
+	return strings.Replace(rec(auditKey, d.Path, d.Ino, superDev, nonce), `"syscall":257,`, fmt.Sprintf(`"syscall":257,"uid":%d,`, uid), 1)
+}
+
 // superDev is the device a btrfs kernel records for every file of the filesystem, which no stat returns.
 const superDev = "00:1f"
 
@@ -95,16 +106,19 @@ type unit struct {
 	out    *outbox
 	execs  []string
 	onExec func(nonce string) error
+	decoys []Decoy // as installed: a case may change the state the service checks
 }
 
 func newUnit(t *testing.T) *unit {
 	t.Helper()
 	u := &unit{f: newFixture(t), clock: &clock{t: at(1, 9, 0, 0)}, out: &outbox{}}
-	u.onExec = func(nonce string) error { // Laurel's record of the child's read
-		u.s.record(t.Context(), []byte(opened(t, u.f.st.TestPath, nonce)))
+	u.decoys = slices.Clone(u.f.st.Decoys)
+	u.onExec = func(nonce string) error { // Laurel's records of the child's read and its attempts
+		u.record(t, opened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce)
 		return nil
 	}
-	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, Now: u.clock.Now, Poll: time.Millisecond, Silence: 365 * day, Send: u.out,
+	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, UID: serviceUID, Now: u.clock.Now, Poll: time.Millisecond, Silence: 365 * day, Send: u.out,
 		Exec: func(ctx context.Context, b, nonce string) error {
 			if b != bin || ctx.Err() != nil {
 				t.Errorf("exec %s, ctx %v", b, ctx.Err())
@@ -120,6 +134,16 @@ func newUnit(t *testing.T) *unit {
 
 func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)) }
 func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
+
+// proofs records the probe's attempt on each decoy but those numbered in skip.
+func (u *unit) proofs(t *testing.T, nonce string, skip ...int) {
+	t.Helper()
+	for _, d := range u.decoys {
+		if !slices.Contains(skip, d.Number) {
+			u.record(t, proof(d, nonce, serviceUID))
+		}
+	}
+}
 
 // gap reports one gap of cause and checks the message it sends.
 func (u *unit) gap(t *testing.T, cause string, sent bool) {
@@ -239,6 +263,7 @@ func TestADecoysInodeUnderTheTestPathAlerts(t *testing.T) {
 			t.Errorf("the test's own record: %q", got)
 		}
 		u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, nonce))
+		u.proofs(t, nonce)
 		return nil
 	}
 	u.startTest(t)
@@ -355,8 +380,23 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 		t.Fatalf("finished early: %q", got)
 	}
 	u.record(t, opened(t, u.f.st.TestPath, late))
+	u.proofs(t, late, 3)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("finished before decoy 3's rule was seen: %q", got)
+	}
+	u.proofs(t, late, 1, 2)
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: test passed " + late + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The probe's attempt on a decoy is proof only during its test: the same record at any other time is a touch.
+func TestADecoysProofOutsideItsTestIsATouch(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, proof(u.f.st.Decoys[0], strings.Repeat("ab", 16), serviceUID))
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -367,18 +407,53 @@ func TestDailyTestFails(t *testing.T) {
 		cause string
 		setup func(t *testing.T, u *unit)
 	}{
-		{"no record", "no record", func(_ *testing.T, u *unit) { u.onExec = func(string) error { return nil } }},
+		{"no record", "no record", func(t *testing.T, u *unit) { u.onExec = func(n string) error { u.proofs(t, n); return nil } }},
 		{"a record of another nonce", "no record", func(t *testing.T, u *unit) {
-			u.onExec = func(string) error { u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32))); return nil }
+			u.onExec = func(n string) error {
+				u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32)))
+				u.proofs(t, n)
+				return nil
+			}
 		}},
 		{"the test's path and nonce on another inode", "no record", func(t *testing.T, u *unit) {
-			u.onExec = func(n string) error { u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, n)); return nil }
+			u.onExec = func(n string) error {
+				u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, n))
+				u.proofs(t, n)
+				return nil
+			}
 		}},
 		{"the nonce on a real decoy", "no record", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error {
 				u.record(t, opened(t, u.f.st.Decoys[0].Path, n))
 				if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
 					t.Errorf("got %q", got)
+				}
+				u.proofs(t, n)
+				return nil
+			}
+		}},
+		{"no decoy's rule seen", "decoy 1 rule not seen, decoy 2 rule not seen, decoy 3 rule not seen", func(t *testing.T, u *unit) {
+			u.onExec = func(n string) error { u.record(t, opened(t, u.f.st.TestPath, n)); return nil }
+		}},
+		// Only the probe's own attempt is proof: another uid or nonce on a decoy's inode is a touch, as at any time.
+		{"decoy 2's attempt by another uid", "decoy 2 rule not seen", func(t *testing.T, u *unit) {
+			u.onExec = func(n string) error {
+				u.record(t, opened(t, u.f.st.TestPath, n))
+				u.proofs(t, n, 2)
+				u.record(t, proof(u.f.st.Decoys[1], n, serviceUID+1))
+				if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
+					t.Errorf("another uid: %q", got)
+				}
+				return nil
+			}
+		}},
+		{"decoy 3's attempt with another nonce", "decoy 3 rule not seen", func(t *testing.T, u *unit) {
+			u.onExec = func(n string) error {
+				u.record(t, opened(t, u.f.st.TestPath, n))
+				u.proofs(t, n, 3)
+				u.record(t, proof(u.f.st.Decoys[2], strings.Repeat("0", 32), serviceUID))
+				if got := u.out.take(); !same(got, []string{"shadow: decoy 3 touched"}) {
+					t.Errorf("another nonce: %q", got)
 				}
 				return nil
 			}
@@ -425,7 +500,8 @@ func TestDailyTestFails(t *testing.T) {
 			next := u.onExec
 			u.onExec = func(n string) error { u.gap(t, gapSkipped, true); u.gap(t, gapSkipped, false); return next(n) }
 		}},
-		{"everything", "decoy 2 changed, probe failed, no record, gap: cut line, gap: undecodable line", func(t *testing.T, u *unit) {
+		{"everything", "decoy 2 changed, probe failed, no record, decoy 1 rule not seen, decoy 2 rule not seen, " +
+			"decoy 3 rule not seen, gap: cut line, gap: undecodable line", func(t *testing.T, u *unit) {
 			remove(t, u.f.st.Decoys[1].Path)
 			u.gap(t, gapCut, true)
 			u.onExec = func(string) error { u.gap(t, gapDecode, true); return errors.New("signal: killed") }
@@ -498,15 +574,19 @@ func TestRunEndToEnd(t *testing.T) {
 	clk := &clock{t: at(1, 9, 0, 0)}
 	nonces := make(chan string, 4)
 	td := statDecoy(t, 0, f.st.TestPath)
-	c := Config{State: f.st, Log: f.log, Bin: bin, Now: clk.Now, Poll: 2 * time.Millisecond, Silence: 72 * time.Hour, Send: p.sender(t),
-		Exec: func(_ context.Context, _, n string) error { // Laurel writes the child's read
+	c := Config{State: f.st, Log: f.log, Bin: bin, UID: serviceUID, Now: clk.Now, Poll: 2 * time.Millisecond, Silence: 72 * time.Hour,
+		Send: p.sender(t), Exec: func(_ context.Context, _, n string) error { // Laurel writes the child's read and attempts
 			nonces <- n
 			l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 			if err != nil {
 				return err
 			}
 			defer l.Close() //nolint:errcheck // checked by the write
-			_, err = l.WriteString(rec(auditKey, f.st.TestPath, td.Ino, superDev, n) + "\n")
+			lines := rec(auditKey, f.st.TestPath, td.Ino, superDev, n) + "\n"
+			for _, d := range f.st.Decoys {
+				lines += proof(d, n, serviceUID) + "\n"
+			}
+			_, err = l.WriteString(lines)
 			return err
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -888,6 +968,41 @@ func TestProbe(t *testing.T) {
 	}
 	if err := Probe(t.Context(), f.state, mine(), nonce); err == nil || strings.Contains(err.Error(), f.dir) {
 		t.Errorf("a test decoy through a link: %v", err)
+	}
+}
+
+// The child tries to open every decoy, after the test decoy, so each rule's record can prove the rule loaded.
+func TestProbeTriesEveryDecoy(t *testing.T) {
+	f := newFixture(t)
+	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
+	if err != nil {
+		t.Skip("no inotify:", err)
+	}
+	defer syscall.Close(fd) //nolint:errcheck // test descriptor
+	watches := map[int32]int{}
+	for _, d := range f.st.Decoys {
+		wd, err := syscall.InotifyAddWatch(fd, d.Path, syscall.IN_OPEN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches[int32(wd)] = d.Number //nolint:gosec // a watch descriptor is a small int
+	}
+	if err := Probe(t.Context(), f.state, mine(), strings.Repeat("ab", 16)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4096)
+	n, err := syscall.Read(fd, buf)
+	if err != nil {
+		t.Fatalf("no open seen: %v", err)
+	}
+	opened := map[int]bool{}
+	for off := 0; off+syscall.SizeofInotifyEvent <= n; { // struct inotify_event: wd, mask, cookie, len, name
+		wd := int32(binary.NativeEndian.Uint32(buf[off:])) //nolint:gosec // the kernel's int32
+		opened[watches[wd]] = true
+		off += syscall.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(buf[off+12:]))
+	}
+	if len(opened) != len(f.st.Decoys) || opened[0] {
+		t.Fatalf("decoys opened: %v", opened)
 	}
 }
 

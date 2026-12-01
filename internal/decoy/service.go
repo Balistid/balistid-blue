@@ -39,6 +39,7 @@ type Config struct {
 	State State
 	Log   string // Laurel's file
 	Bin   string // the service's own absolute path, run as `Bin probe <nonce>` by the daily test
+	UID   int    // the service's own uid, which the probe's records carry
 	Now   func() time.Time
 	Poll  time.Duration
 	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
@@ -64,6 +65,8 @@ type pending struct {
 	start  time.Time
 	causes []string
 	seen   bool
+	proofs []detect.Rule // per decoy: the probe's own attempt to open it, which proves its rule is loaded
+	proven []bool
 }
 
 type service struct {
@@ -180,11 +183,17 @@ func (s *service) record(ctx context.Context, line []byte) {
 	}
 	matched := false
 	for i := range s.decoys {
-		if s.decoys[i].rule.Holds(ev) {
-			matched = true
-			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i])
+		if !s.decoys[i].rule.Holds(ev) {
+			continue
 		}
+		matched = true
+		if s.test != nil && s.test.proofs[i].Holds(ev) {
+			slog.InfoContext(ctx, "decoy: rule seen", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
+			s.test.proven[i] = true
+			continue
+		}
+		slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
+		s.touched(ctx, &s.decoys[i])
 	}
 	switch {
 	case matched || seen:
@@ -265,7 +274,7 @@ func (s *service) tick(ctx context.Context) {
 	}
 	s.flush(ctx, now)
 	if s.test != nil {
-		if s.test.seen || now.Sub(s.test.start) >= testWait {
+		if s.test.seen && !slices.Contains(s.test.proven, false) || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
 		}
 		return
@@ -293,7 +302,15 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
-	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now}
+	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now,
+		proven: make([]bool, len(s.decoys))}
+	// Only a process of the service's uid with this nonce in its title makes the proof: the probe's child.
+	for _, d := range s.decoys {
+		r := d.rule
+		r.Leaves = append(slices.Clone(r.Leaves), detect.Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce},
+			detect.Leaf{Field: []string{"SYSCALL", "uid"}, Op: detect.OpEq, Value: json.Number(strconv.Itoa(s.c.UID))})
+		t.proofs = append(t.proofs, r)
+	}
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
@@ -340,6 +357,11 @@ func (s *service) finish(ctx context.Context) {
 	causes := t.causes
 	if !t.seen {
 		causes = append(causes, "no record")
+	}
+	for i, ok := range t.proven {
+		if !ok {
+			causes = append(causes, fmt.Sprintf("decoy %d rule not seen", s.decoys[i].number))
+		}
 	}
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
