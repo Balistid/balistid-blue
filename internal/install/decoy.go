@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base32"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +53,9 @@ const (
 	maxDraws = 64
 )
 
+// decoyPrograms are the host's programs the install runs, checked as root's before the first write.
+var decoyPrograms = []string{setfacl, "usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfiles", "usr/bin/systemctl"}
+
 // The decoys' names are composed (a stem, a suffix, a leading dot or not): no list of the names an install draws is
 // in the repository for an agent to avoid, only these parts.
 var (
@@ -84,10 +86,11 @@ type decoyPlan struct {
 // the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic, the rules and the ACL. It
 // enables the unit and starts nothing: the reboot loads the rules. Every outcome is logged, with no decoy's path.
-func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error {
+// newTopic reports an install that drew the topic, which the phone must subscribe to again.
+func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (newTopic bool, err error) {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false
-	err := installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
+	newTopic, err = installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
 	switch {
 	case err != nil && writing:
 		d.Outcome, d.Reason = "stopped", err.Error()
@@ -95,68 +98,73 @@ func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error
 		d.Outcome, d.Reason = "refused", err.Error()
 	}
 	cfg.Log(ctx, d)
-	return err
+	return newTopic, err
 }
 
-func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) error {
+func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) (bool, error) {
 	host, err := os.OpenRoot(cfg.Root)
 	if err != nil {
-		return fmt.Errorf("open the root: %w", err)
+		return false, fmt.Errorf("open the root: %w", err)
 	}
 	defer host.Close() //nolint:errcheck // every write is synced
 	c := decoyComponent
 	r, err := c.released(ctx, cfg, host, dir, fingerprint, d)
 	if err != nil {
-		return err
+		return false, err
 	}
 	acct, err := decoyAccount(cfg, user)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := rootProgram(cfg, host, setfacl); err != nil {
-		return err
+	for _, prog := range decoyPrograms {
+		if err := rootProgram(cfg, host, prog); err != nil {
+			return false, err
+		}
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
-		return err
+		return false, err
 	}
 	absent, err := preflight(cfg, host, c, 0, nil, r)
 	if err != nil {
-		return err
+		return false, err
 	}
 	home, err := openHome(cfg, host, acct)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer home.Close() //nolint:errcheck // every write is synced
+	if err := homeACL(cfg, filepath.Join(cfg.Root, acct.Home)); err != nil {
+		return false, err
+	}
 	p, err := planDecoys(cfg, host, home, acct)
 	if err != nil {
-		return err
+		return false, err
 	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
-		return err
+		return false, err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
-		return err
+		return false, err
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-sysusers", "/etc/sysusers.d/balistid-decoy.conf"},
 		[]string{"/usr/bin/systemd-tmpfiles", "--create", "/etc/tmpfiles.d/balistid-decoy.conf"}); err != nil {
-		return err
+		return false, err
 	}
 	if err := p.place(cfg, host, home); err != nil {
-		return err
+		return false, err
 	}
 	if err := runAll(ctx, cfg, []string{"/" + setfacl, "-m", "u:" + decoyGroup + ":--x", "--", acct.Home},
 		[]string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
-		return err
+		return false, err
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
-		return fmt.Errorf("step check after the reload: %w", err)
+		return false, fmt.Errorf("step check after the reload: %w", err)
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
-		return err
+		return false, err
 	}
-	return c.writeInstaller(host, r)
+	return !p.topic, c.writeInstaller(host, r)
 }
 
 // decoyAccount is a regular user by a plain name, never root or a system account, whose home the audit rules can
@@ -210,7 +218,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	p := decoyPlan{acct: a}
 	switch _, err := host.Lstat(decoyState); {
 	case errors.Is(err, fs.ErrNotExist):
-		return p, p.draw(home)
+		return p, firstInstall(host, home, &p)
 	case err != nil:
 		return p, fmt.Errorf("/%s: %w", decoyState, err)
 	}
@@ -264,6 +272,21 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	return p, nil
 }
 
+// firstInstall draws the decoys where no state is installed, and refuses a topic or rules left without one: drawing
+// anew would replace the topic the phone follows and leave the decoys those rules name unrecorded.
+func firstInstall(host, home *os.Root, p *decoyPlan) error {
+	for _, name := range []string{decoyTopic, decoyRules} {
+		switch found, err := present(host, name); {
+		case err != nil:
+			return err
+		case found:
+			return fmt.Errorf("/%s is missing but /%s or /%s exists: restore the state, or remove both by hand with the "+
+				"decoys their install drew", decoyState, decoyTopic, decoyRules)
+		}
+	}
+	return p.draw(home)
+}
+
 // present is whether name exists; any error but its absence refuses.
 func present(host *os.Root, name string) (bool, error) {
 	switch _, err := host.Lstat(name); {
@@ -276,7 +299,8 @@ func present(host *os.Root, name string) (bool, error) {
 	}
 }
 
-// existing refuses a decoy name in the home that is there but not the user's regular file; absent passes.
+// existing refuses a decoy name in the home that is there but not the user's regular file with one link: a hard link
+// to another file would make that file the decoy. Absent passes.
 func existing(home *os.Root, name string, uid int) error {
 	fi, err := home.Lstat(name)
 	switch {
@@ -285,8 +309,8 @@ func existing(home *os.Root, name string, uid int) error {
 	case err != nil:
 		return unnamed(err)
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || int64(st.Uid) != int64(uid) {
-		return errors.New("not a regular file of the user's")
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || int64(st.Uid) != int64(uid) || st.Nlink != 1 {
+		return errors.New("not a regular file of the user's with one link")
 	}
 	return nil
 }
@@ -355,7 +379,7 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileInfo, st decoy.State, decoyOf func(uint64) int) error {
 	// The service fails every test while the test decoy's directory is on a decoy's inode; tmpfiles makes it anew.
 	if s, _ := dir.Sys().(*syscall.Stat_t); decoyOf(s.Ino) != 0 {
-		return fmt.Errorf("step test directory: on decoy %d's inode; remove /%s and install again", decoyOf(s.Ino), decoyDir)
+		return fmt.Errorf("step test directory: on decoy %d's inode, so no test could tell them apart", decoyOf(s.Ino))
 	}
 	var err error
 	if st.TestIno, err = p.placeTest(cfg, host, gid, decoyOf); err != nil {
@@ -402,7 +426,7 @@ func placeDecoy(home *os.Root, name string, a Account, mayExist bool) (fs.FileIn
 	if err != nil {
 		return nil, unnamed(err)
 	}
-	_, werr := f.Write(decoyKeyText())
+	_, werr := f.Write(decoyContent(name))
 	if err := errors.Join(werr, f.Chown(a.UID, a.GID), f.Chmod(0o600), f.Sync()); err != nil {
 		_ = f.Close() // the write already failed
 		return nil, unnamed(err)
@@ -505,19 +529,6 @@ func pick(n int) int {
 	var b [8]byte
 	_, _ = rand.Read(b[:])                                // never fails: crypto/rand crashes the program instead
 	return int(binary.BigEndian.Uint64(b[:]) % uint64(n)) //nolint:gosec // below n, an int
-}
-
-// decoyKeyText is random text in the shape of a PEM private key, never a real key.
-func decoyKeyText() []byte {
-	raw := make([]byte, 1218)
-	_, _ = rand.Read(raw) // never fails: crypto/rand crashes the program instead
-	body := base64.StdEncoding.EncodeToString(raw)
-	var lines strings.Builder
-	for len(body) > 64 {
-		lines.WriteString(body[:64] + "\n")
-		body = body[64:]
-	}
-	return fmt.Appendf(nil, "-----BEGIN PRIVATE KEY-----\n%s%s\n-----END PRIVATE KEY-----\n", lines.String(), body)
 }
 
 // unnamed drops the file name an os error carries: the decision log names no decoy (ADR 0085).
