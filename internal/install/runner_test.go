@@ -37,6 +37,7 @@ type fakeSystem struct {
 	uid, gid     int
 	runnerUID    int // the runner user's uid, when it is not the test's
 	noLaurel     bool
+	newTopic     bool // what the last decoy install returned
 }
 
 // newRunnerHost is a fake host with the directories every Linux host has, the maintainer's key installed and a
