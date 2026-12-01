@@ -366,7 +366,7 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 			return fmt.Errorf("step decoy %d: %w", d.Number, err)
 		}
 		s, _ := fi.Sys().(*syscall.Stat_t) // a Lstat or Stat on Linux
-		d.Dev, d.Ino, d.UID = s.Dev, s.Ino, s.Uid
+		d.Dev, d.Ino, d.UID, d.CtimeSec, d.CtimeNsec = s.Dev, s.Ino, s.Uid, s.Ctim.Sec, s.Ctim.Nsec
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
 	return p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] })
