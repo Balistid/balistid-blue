@@ -578,27 +578,27 @@ func TestRunStopsWithoutLaurelsFile(t *testing.T) {
 func TestProbe(t *testing.T) {
 	f := newFixture(t)
 	nonce := strings.Repeat("ab", 16)
-	if err := Probe(t.Context(), f.state, os.Getuid(), nonce); err != nil {
+	if err := Probe(t.Context(), f.state, mine(), nonce); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"", nonce[:31], nonce + "a", strings.ToUpper(nonce), nonce[:30] + "-x"} {
-		if err := Probe(t.Context(), f.state, os.Getuid(), n); err == nil {
+		if err := Probe(t.Context(), f.state, mine(), n); err == nil {
 			t.Errorf("nonce %q accepted", n)
 		}
 	}
-	if err := Probe(t.Context(), f.state, os.Getuid()+1, nonce); err == nil {
+	if err := Probe(t.Context(), f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}, nonce); err == nil {
 		t.Error("a state of another uid read")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := Probe(ctx, f.state, os.Getuid(), nonce); err == nil {
+	if err := Probe(ctx, f.state, mine(), nonce); err == nil {
 		t.Error("probed after its context ended")
 	}
 	rename(t, f.st.TestPath, f.st.TestPath+".old")
 	if err := os.Symlink(f.st.TestPath+".old", f.st.TestPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := Probe(t.Context(), f.state, os.Getuid(), nonce); err == nil || strings.Contains(err.Error(), f.dir) {
+	if err := Probe(t.Context(), f.state, mine(), nonce); err == nil || strings.Contains(err.Error(), f.dir) {
 		t.Errorf("a test decoy through a link: %v", err)
 	}
 }

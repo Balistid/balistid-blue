@@ -43,6 +43,9 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// mine is the test's own uid and group, standing in for root and balistid-decoy.
+func mine() Owner { return Owner{UID: os.Getuid(), GID: os.Getgid()} }
+
 func statDecoy(t *testing.T, n int, p string) Decoy {
 	t.Helper()
 	fi, err := os.Lstat(p)
@@ -75,7 +78,7 @@ func mustJSON(t testing.TB, v any) []byte {
 
 func TestLoadState(t *testing.T) {
 	f := newFixture(t)
-	st, err := LoadState(f.state, os.Getuid())
+	st, err := LoadState(f.state, mine())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +141,7 @@ func TestLoadStateRefuses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeFile(t, f.state, data, 0o640)
-			if _, err := LoadState(f.state, os.Getuid()); err == nil {
+			if _, err := LoadState(f.state, mine()); err == nil {
 				t.Fatal("loaded")
 			} else if strings.Contains(err.Error(), f.dir) {
 				t.Fatalf("the error names a path: %v", err)
@@ -152,19 +155,22 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 	good := string(mustJSON(t, f.st))
 	for _, mode := range []os.FileMode{0o640, 0o600, 0o400} {
 		writeFile(t, f.state, good, mode)
-		if _, err := LoadState(f.state, os.Getuid()); err != nil {
+		if _, err := LoadState(f.state, mine()); err != nil {
 			t.Errorf("mode %v: %v", mode, err)
 		}
 	}
 	for _, mode := range []os.FileMode{0o644, 0o660, 0o641, 0o740, 0o700} {
 		writeFile(t, f.state, good, mode)
-		if _, err := LoadState(f.state, os.Getuid()); err == nil {
+		if _, err := LoadState(f.state, mine()); err == nil {
 			t.Errorf("mode %v loaded", mode)
 		}
 	}
 	writeFile(t, f.state, good, 0o640)
-	if _, err := LoadState(f.state, os.Getuid()+1); err == nil {
+	if _, err := LoadState(f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}); err == nil {
 		t.Error("a file of another uid loaded")
+	}
+	if _, err := LoadState(f.state, Owner{UID: os.Getuid(), GID: os.Getgid() + 1}); err == nil && os.Getgid() != 0 {
+		t.Error("a file of a group neither root's nor the service's loaded")
 	}
 	link := filepath.Join(f.dir, "link")
 	if err := os.Symlink(f.state, link); err != nil {
@@ -175,7 +181,7 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{link, fifo, filepath.Join(f.dir, "lib"), filepath.Join(f.dir, "missing")} {
-		_, err := LoadState(p, os.Getuid())
+		_, err := LoadState(p, mine())
 		if err == nil {
 			t.Errorf("%s loaded", filepath.Base(p))
 		} else if strings.Contains(err.Error(), f.dir) {
@@ -187,7 +193,7 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 func TestGroupIsRootOrTheService(t *testing.T) {
 	mine := uint32(os.Getgid()) //nolint:gosec // a gid fits uint32
 	for gid, want := range map[uint32]bool{0: true, mine: true, mine + 1: false, 65534: mine == 65534} {
-		if got := groupOK(gid); got != want {
+		if got := groupOK(gid, int(mine)); got != want {
 			t.Errorf("groupOK(%d) = %v, want %v", gid, got, want)
 		}
 	}
@@ -209,7 +215,7 @@ func TestLoadStateRefusesAnotherGroup(t *testing.T) {
 	if other < 0 {
 		t.Skip("no second group to give the state file")
 	}
-	if _, err := LoadState(f.state, os.Getuid()); err == nil {
+	if _, err := LoadState(f.state, mine()); err == nil {
 		t.Fatalf("a state of group %d loaded", other)
 	}
 }
@@ -230,7 +236,7 @@ func TestLoadTopic(t *testing.T) {
 		"":                                    false,
 	} {
 		writeFile(t, f.topic, data, 0o640)
-		got, err := LoadTopic(f.topic, os.Getuid())
+		got, err := LoadTopic(f.topic, mine())
 		if (err == nil) != ok || (ok && got != strings.TrimSuffix(data, "\n")) {
 			t.Errorf("%q: %q, %v; want ok %v", data, got, err, ok)
 		}
@@ -239,7 +245,7 @@ func TestLoadTopic(t *testing.T) {
 		}
 	}
 	writeFile(t, f.topic, testTopic, 0o644)
-	if _, err := LoadTopic(f.topic, os.Getuid()); err == nil {
+	if _, err := LoadTopic(f.topic, mine()); err == nil {
 		t.Error("a topic every uid reads loaded")
 	}
 }
