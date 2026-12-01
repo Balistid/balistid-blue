@@ -220,6 +220,7 @@ func ExposureUnits() map[string]bool {
 		"balistid-collector.service": true, "balistid-ledger.service": true, "balistid-relay.service": true,
 		"balistid-announce.service": true, "balistid-announce-suspend.service": true,
 		"balistid-pi.service": true, "balistid-pi-failed.service": true, "balistid-net.service": true,
+		"balistid-decoy.service": true,
 	}
 }
 

@@ -90,6 +90,9 @@ LAYOUT: tuple[str, ...] = (
     "deploy/runner/install",
     # The judge, started by hand as the collector's uid, by exact name (ADR 0074).
     "deploy/judge/balistid-judge.service",
+    # Decoys on the host, by exact name (ADR 0085).
+    "deploy/decoy/sysusers.conf",
+    "deploy/decoy/balistid-decoy.service",
     # The maintainer's public signing key, the first install's trust anchor (ADR 0053, 0058).
     "deploy/install/allowed_signers",
     # Collector, by exact name (ADR 0016, 0017).

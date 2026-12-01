@@ -72,6 +72,8 @@ var imageFiles = []struct {
 	{"deploy/pi/balistid-pi.service", "usr/lib/systemd/system/balistid-pi.service", 0o644},
 	{"deploy/pi/balistid-pi-failed.service", "usr/lib/systemd/system/balistid-pi-failed.service", 0o644},
 	{"deploy/pi/sysusers.conf", "usr/lib/sysusers.d/balistid-pi.conf", 0o644},
+	{"deploy/decoy/balistid-decoy.service", "usr/lib/systemd/system/balistid-decoy.service", 0o644},
+	{"deploy/decoy/sysusers.conf", "usr/lib/sysusers.d/balistid-decoy.conf", 0o644},
 	{"range/balistid-pi-range.conf", "usr/lib/systemd/system/balistid-pi.service.d/range.conf", 0o644},
 	{"range/balistid-range-ntfy.service", "usr/lib/systemd/system/balistid-range-ntfy.service", 0o644},
 	{"deploy/announce/balistid-announce.service", "usr/lib/systemd/system/balistid-announce.service", 0o644},
