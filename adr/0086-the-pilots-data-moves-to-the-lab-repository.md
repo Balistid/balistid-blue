@@ -31,5 +31,6 @@ judge's decoder test reads for `decoder_disagrees` (`acceptance/2.toml`).
 ## Consequences
 
 - A change to the judge's table code is checked here by the unit tests of `internal/detect` only, no longer over
-  the pilot's data; the lab repository runs that check against its pinned copy.
+  the pilot's data. The lab repository keeps the table the judge produced and recomputes the verdicts from it; no
+  repository runs the table twice or from a fresh tree any more.
 - Revert: restore the four paths from git history and the CI step.
