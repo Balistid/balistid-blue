@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Balistid/balistid-blue/internal/buildinfo"
 	"github.com/Balistid/balistid-blue/internal/decoy"
@@ -56,8 +57,8 @@ const (
 // decoyPrograms are the host's programs the install runs, checked as root's before the first write.
 var decoyPrograms = []string{setfacl, "usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfiles", "usr/bin/systemctl"}
 
-// The decoys' names are composed (a stem, a suffix, a leading dot or not): no list of the names an install draws is
-// in the repository for an agent to avoid, only these parts.
+// The decoys' names are composed of a stem, a date or version tag drawn at install and a suffix, with a leading dot
+// or not. The repository holds the parts, so an agent can guess the pattern, but it cannot list the names to avoid.
 var (
 	decoyStems = []string{"aws", "gcp", "azure", "github", "gitlab", "deploy", "prod", "backup", "vault", "stripe",
 		"openai", "npm", "docker", "kube", "db", "admin", "server", "api", "s3", "ci", "ssh", "signing", "release", "staging"}
@@ -514,9 +515,14 @@ func decoyRulesText(st decoy.State) []byte {
 	return []byte(b.String())
 }
 
-// decoyName composes one name from the parts.
+// decoyName composes one name from the parts and a tag: a date of the last four years or a version, as a key a user
+// rotated or exported might be named.
 func decoyName() string {
-	name := decoyStems[pick(len(decoyStems))] + decoySuffixes[pick(len(decoySuffixes))]
+	tag := time.Now().UTC().AddDate(0, 0, -pick(4*365)).Format("20060102")
+	if pick(2) == 0 {
+		tag = fmt.Sprintf("v%d.%d", 1+pick(4), pick(30))
+	}
+	name := decoyStems[pick(len(decoyStems))] + "-" + tag + decoySuffixes[pick(len(decoySuffixes))]
 	if pick(2) == 0 {
 		name = "." + name
 	}

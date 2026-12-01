@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
 )
@@ -124,7 +125,9 @@ func shapeOf(name string) *regexp.Regexp {
 	return pemShaped
 }
 
-var composedName = func() *regexp.Regexp {
+// composedName is a stem, a drawn date or version tag and a suffix, a leading dot or not; bareName is the repository's
+// parts alone, which a drawn name never is.
+var composedName, bareName = func() (*regexp.Regexp, *regexp.Regexp) {
 	quote := func(parts []string) string {
 		q := make([]string, len(parts))
 		for i, p := range parts {
@@ -132,7 +135,8 @@ var composedName = func() *regexp.Regexp {
 		}
 		return strings.Join(q, "|")
 	}
-	return regexp.MustCompile(`^\.?(?:` + quote(decoyStems) + `)(?:` + quote(decoySuffixes) + `)$`)
+	stem, suffix := `^\.?(?:`+quote(decoyStems)+`)`, `(?:`+quote(decoySuffixes)+`)$`
+	return regexp.MustCompile(stem + `-(?:(\d{8})|v[1-4]\.\d{1,2})` + suffix), regexp.MustCompile(stem + suffix)
 }()
 
 // The first install: 3 to 5 composed decoys in the home, the user's 0600 key-shaped files recorded by their stat; the
@@ -525,16 +529,20 @@ func TestDecoyTmpfilesStayInTheirDirectory(t *testing.T) {
 	}
 }
 
-// The names are composed from the parts, with and without a dot: hundreds of combinations, not a list.
+// The names are composed from the parts, with and without a dot, and a date of the last four years or a version tag
+// drawn at install: the repository's parts alone enumerate none of them.
 func TestDecoyNamesAreComposed(t *testing.T) {
-	if n := 2 * len(decoyStems) * len(decoySuffixes); n < 300 {
-		t.Fatalf("%d combinations", n)
-	}
-	seen := map[string]bool{}
+	seen, oldest := map[string]bool{}, time.Now().UTC().AddDate(-4, 0, -1)
 	for range 2000 {
 		name := decoyName()
-		if !composedName.MatchString(name) {
+		m := composedName.FindStringSubmatch(name)
+		if m == nil || bareName.MatchString(name) {
 			t.Fatalf("name %q", name)
+		}
+		if m[1] != "" {
+			if d, err := time.Parse("20060102", m[1]); err != nil || d.Before(oldest) || d.After(time.Now()) {
+				t.Fatalf("name %q: date %v, %v", name, d, err)
+			}
 		}
 		seen[name] = true
 	}
@@ -544,7 +552,7 @@ func TestDecoyNamesAreComposed(t *testing.T) {
 			dotted++
 		}
 	}
-	if len(seen) < 200 || dotted == 0 || dotted == len(seen) {
+	if len(seen) < 1900 || dotted == 0 || dotted == len(seen) {
 		t.Fatalf("%d distinct names in 2000 draws, %d with a dot", len(seen), dotted)
 	}
 }
@@ -609,6 +617,25 @@ func TestDecoyContentFollowsTheName(t *testing.T) {
 		}
 		if len(sizes) < 3 {
 			t.Errorf("%s: %d sizes in 20 draws", name, len(sizes))
+		}
+	}
+}
+
+// Two installs draw two sets of names: none is fixed by the repository.
+func TestDecoyInstallsDrawDifferentNames(t *testing.T) {
+	names := func() map[string]bool {
+		h, s := newDecoyHost(t)
+		must(t, h.installDecoys(t, s))
+		out := map[string]bool{}
+		for _, d := range installedState(t, h, s).Decoys {
+			out[path.Base(d.Path)] = true
+		}
+		return out
+	}
+	first, second := names(), names()
+	for n := range first {
+		if second[n] {
+			t.Fatalf("both installs drew %q: %v, %v", n, first, second)
 		}
 	}
 }
