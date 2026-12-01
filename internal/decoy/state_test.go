@@ -180,6 +180,36 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 	}
 }
 
+func TestGroupIsRootOrTheService(t *testing.T) {
+	mine := uint32(os.Getgid()) //nolint:gosec // a gid fits uint32
+	for gid, want := range map[uint32]bool{0: true, mine: true, mine + 1: false, 65534: mine == 65534} {
+		if got := groupOK(gid); got != want {
+			t.Errorf("groupOK(%d) = %v, want %v", gid, got, want)
+		}
+	}
+}
+
+func TestLoadStateRefusesAnotherGroup(t *testing.T) {
+	f := newFixture(t)
+	other := -1
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if g != os.Getgid() && g != 0 && os.Chown(f.state, -1, g) == nil {
+			other = g
+			break
+		}
+	}
+	if other < 0 {
+		t.Skip("no second group to give the state file")
+	}
+	if _, err := LoadState(f.state, os.Getuid()); err == nil {
+		t.Fatalf("a state of group %d loaded", other)
+	}
+}
+
 func TestLoadTopic(t *testing.T) {
 	f := newFixture(t)
 	for data, ok := range map[string]bool{
