@@ -62,8 +62,10 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 	late: []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"}}
 
 const (
-	rulesDir   = "etc/audit/rules.d"
-	auditdConf = "etc/audit/auditd.conf"
+	rulesDir = "etc/audit/rules.d"
+	// decoyRulesName is the decoy component's generated rules in rulesDir.
+	decoyRulesName = "balistid-decoy.rules"
+	auditdConf     = "etc/audit/auditd.conf"
 	// auditdOrig keeps the auditd.conf the first install replaced, for the uninstall.
 	auditdOrig = signersDir + "/auditd.conf.orig"
 	ledgerKey  = signersDir + "/ledger-key"
@@ -407,8 +409,8 @@ func bootedForAudit(cmdline string) bool {
 	return audit == 1 && limits == 1
 }
 
-// otherRules refuses any *.rules in rules.d but the recorder's: augenrules would merge it and the collector read the
-// loaded rules as rules-differ (ADR 0059). It moves none of them.
+// otherRules refuses any *.rules in rules.d but the recorder's and the decoys' (ADR 0085): augenrules would merge it
+// and the collector read the loaded rules as rules-differ (ADR 0059). It moves none of them.
 func otherRules(cfg Config, host *os.Root) error {
 	names, err := dirNames(cfg, host, rulesDir)
 	if err != nil {
@@ -416,7 +418,7 @@ func otherRules(cfg Config, host *os.Root) error {
 	}
 	var other []string
 	for _, n := range names {
-		if strings.HasSuffix(n, ".rules") && n != "balistid.rules" {
+		if strings.HasSuffix(n, ".rules") && n != "balistid.rules" && n != decoyRulesName {
 			other = append(other, n)
 		}
 	}
