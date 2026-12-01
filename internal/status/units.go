@@ -21,7 +21,7 @@ type Unit struct {
 // units are the floor-0 units status asks systemd about: the sensor, the collector and its socket, auditstat,
 // the ledger, the relay, the tunnel's oneshot and the unit whose stop announces a shutdown (ADR 0048).
 var units = []Unit{
-	{"auditd.service", []string{"running"}},
+	auditdUnit,
 	// Accept=no: once the service took the listening fd, systemd shows the socket running, not listening.
 	{"balistid-collector.socket", []string{"listening", "running"}},
 	{"balistid-collector.service", []string{"running"}},
@@ -31,6 +31,9 @@ var units = []Unit{
 	{"balistid-net.service", []string{"exited"}},
 	{"balistid-announce.service", []string{"exited"}},
 }
+
+// auditdUnit is the sensor's unit, also the first part of `balistid status record`.
+var auditdUnit = Unit{"auditd.service", []string{"running"}}
 
 // UnitState is what systemd reports of one unit.
 type UnitState struct{ ID, Load, Active, Sub string }

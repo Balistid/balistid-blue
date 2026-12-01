@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"slices"
 	"time"
 )
 
@@ -17,8 +16,8 @@ const RecordFile = "/var/log/laurel/audit.log"
 // RecordPart names the record's freshness among the parts of `balistid status record`.
 const RecordPart = "record"
 
-// RecordMaxAge is how old the file may be and still count without a probe: a host that runs anything writes
-// to it every few seconds, and the status light has judged it by this limit since ADR 0083.
+// RecordMaxAge bounds the time of a write that counts: the status light has judged the file by this limit since
+// ADR 0083, and a write the probe caused is seconds old.
 const RecordMaxAge = 120 * time.Second
 
 const (
@@ -38,10 +37,13 @@ type RecordSources struct {
 }
 
 // RecordHost reads auditd's unit, the time of RecordFile and runs the probe on this host.
-func RecordHost() RecordSources {
+func RecordHost() RecordSources { return recordHost(RecordFile) }
+
+// recordHost reads path without following a link: a symlink there is refused, not read through.
+func recordHost(path string) RecordSources {
 	return RecordSources{
 		Units: ShowUnits,
-		Stat:  func() (fs.FileInfo, error) { return os.Lstat(RecordFile) },
+		Stat:  func() (fs.FileInfo, error) { return os.Lstat(path) },
 		Now:   time.Now,
 		Probe: func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -70,25 +72,24 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// CheckRecord answers whether the host is recording now: auditd runs and Laurel's file was written within
-// RecordMaxAge, or is written within 5 s of an exec of its own. Anything it cannot read is UNKNOWN, never OK.
+// CheckRecord answers whether the host is recording now: auditd runs and Laurel's file changes within 5 s of an
+// exec of its own, to a time within RecordMaxAge. Anything it cannot read is UNKNOWN, never OK.
 func CheckRecord(ctx context.Context, src RecordSources) Result {
-	u := units[slices.IndexFunc(units, func(u Unit) bool { return u.Name == "auditd.service" })]
-	unit := Part{Name: u.Name, State: Unknown, Detail: "systemd did not answer", Hint: "systemctl status " + u.Name}
-	if states, err := src.Units(ctx, []string{u.Name}); err == nil && len(states) == 1 {
-		unit = unitPart(u, states[0])
+	unit := Part{Name: auditdUnit.Name, State: Unknown, Detail: "systemd did not answer",
+		Hint: "systemctl status " + auditdUnit.Name}
+	if states, err := src.Units(ctx, []string{auditdUnit.Name}); err == nil && len(states) == 1 {
+		unit = unitPart(auditdUnit, states[0])
 	}
 	parts := []Part{unit, recordPart(ctx, src)}
 	return Result{SchemaVersion: SchemaVersion, OK: parts[0].State == OK && parts[1].State == OK, Parts: parts}
 }
 
+// recordPart asks for a write rather than trusting the file's time, so the wall clock never decides alone (T22):
+// a clock stepped back can make an old time look recent, not make it change.
 func recordPart(ctx context.Context, src RecordSources) Part {
 	const hint = "auditd or Laurel stopped writing; systemctl status auditd.service; journalctl -u auditd.service"
 	unknown := func(detail string) Part { return Part{Name: RecordPart, State: Unknown, Detail: detail, Hint: hint} }
 	first, age, err := recordTime(src)
-	if err == nil && fresh(age) {
-		return Part{Name: RecordPart, State: OK, Detail: fmt.Sprintf("written %d s ago", int(age.Seconds()))}
-	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return unknown(err.Error())
 	}
@@ -102,9 +103,8 @@ func recordPart(ctx context.Context, src RecordSources) Part {
 		var mtime time.Time
 		mtime, age, err = recordTime(src)
 		switch {
-		// Unchanged, the file only looks fresh because the clock stepped back during the wait (T22).
-		case err == nil && fresh(age) && !mtime.Equal(first):
-			return Part{Name: RecordPart, State: OK, Detail: "written after a probe"}
+		case err == nil && !mtime.Equal(first) && age >= 0 && age <= RecordMaxAge:
+			return Part{Name: RecordPart, State: OK, Detail: "written within 5 s of a probe"}
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return unknown(err.Error())
 		}
@@ -114,9 +114,9 @@ func recordPart(ctx context.Context, src RecordSources) Part {
 	case err != nil:
 		p.Detail = "missing, even after a probe: " + RecordFile
 	case age < 0:
-		p.Detail = fmt.Sprintf("dated %s in the future, not changed by a probe", (-age).Round(time.Second))
+		p.Detail = fmt.Sprintf("not written within 5 s of a probe; dated %s ahead", (-age).Round(time.Second))
 	default:
-		p.Detail = fmt.Sprintf("silent for %d min, even after a probe", int(age.Minutes()))
+		p.Detail = fmt.Sprintf("not written within 5 s of a probe; last written %s ago", age.Round(time.Second))
 	}
 	return p
 }
@@ -133,6 +133,3 @@ func recordTime(src RecordSources) (time.Time, time.Duration, error) {
 	}
 	return fi.ModTime(), src.Now().Sub(fi.ModTime()), nil
 }
-
-// fresh is a time within RecordMaxAge; one in the future, a clock stepped back, proves nothing (T22).
-func fresh(age time.Duration) bool { return age >= 0 && age <= RecordMaxAge }

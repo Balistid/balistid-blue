@@ -18,14 +18,16 @@ several times a second and 30 of 30 probes reached it (ADR 0083).
 
 1. `balistid status record [--json]` answers, without privilege, whether the host records now: auditd's unit as
    `balistid status` reads it, and Laurel's file `/var/log/laurel/audit.log` by its time only (the directory's mode
-   shows it to everyone; T6 holds). The file counts when written 0 to 120 s ago by the wall clock; otherwise the
-   command runs one exec of `/usr/bin/true` (absolute path, no argument, empty environment) and waits up to 5 s for
-   the file to change. Missing, silent or dated ahead after that is FAIL, with how long; what it cannot read (a
-   refused stat, not a regular file, a probe that did not run) is UNKNOWN, never OK (R6). Exit codes as
-   `balistid status`: 0 OK, 1 not OK, 2 usage.
+   shows it to everyone; T6 holds). The command runs one exec of `/usr/bin/true` (absolute path, no argument,
+   empty environment) and waits up to 5 s for the file's time to change to one 0 to 120 s ago; a time alone never
+   counts, so the wall clock does not decide alone (T22). Missing, silent or dated ahead after that is FAIL, with
+   how long; what it cannot read (a refused stat, not a regular file, a probe that did not run) is UNKNOWN, never
+   OK (R6). Exit codes as `balistid status`: 0 OK, 1 not OK, 2 usage.
 2. `balistid status` (floor 0) does not change; on the host it stays FAIL by design (ADR 0083, Consequences).
-3. The status light calls `balistid status record --json` and is red when the answer is not OK, or the command is
-   missing or fails. That change lives with the light, outside this repository, and the maintainer installs it.
+3. The status light calls `/usr/local/bin/balistid status record --json` by that root-owned path, never through
+   PATH, allows it at least 15 s (systemctl 5 s, probe 2 s, wait 5 s) and is red when the answer is not OK, or the
+   command is missing, fails or times out. That change lives with the light, outside this repository, and the
+   maintainer installs it.
 
 ## Alternatives considered
 
@@ -38,12 +40,12 @@ several times a second and 30 of 30 probes reached it (ADR 0083).
 
 ## Consequences
 
-- The age is the wall clock against the file's time (T22): a clock stepped ahead turns a working record old until
-  the probe refreshes it, a clock stepped back dates the file ahead and fails; only root steps the clock.
+- OK means Laurel writes, not that nothing is lost: an auditd queue overflow or kernel drops with Laurel alive stay
+  OK (T4); auditd's own counters need root (`acceptance/3.toml`, `plugin_queue_overflow`).
 - It shows that something writes the file, not what: only root and `_laurel` write it (ADR 0083), so a writer that
   is not Laurel, or Laurel without the rules' events, means root is already lost (ADR 0076 point 5).
 - The light's state still lies where the maintainer's agents can write (ADR 0083, Consequences): an agent can
   freeze or fake the light, not this command's answer. Closing that directory to the sandbox is the next wall step.
-- The probe adds one exec to the record when the file is older than 120 s, at most one per call.
+- The probe adds one exec to the record on every call; the light calls it every 3 minutes.
 - Revert: a pull request removing `internal/status/record.go`, its test and the command, and the light's call
   back to its own check.

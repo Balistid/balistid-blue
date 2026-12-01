@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +33,7 @@ type world struct {
 	sleepErr   error
 	unitErr    error
 	noUnits    bool
+	writes     bool // the host writes the file at every wait, as a recording one does several times a second
 	unit       UnitState
 	asked      []string
 	probes     int
@@ -63,6 +66,9 @@ func (w *world) sources() RecordSources {
 		Sleep: func(_ context.Context, d time.Duration) error {
 			w.sleeps++
 			w.now = w.now.Add(d)
+			if w.writes {
+				w.statErr, w.mtime = nil, w.now
+			}
 			if w.sleeps == 1 && w.afterProbe != nil {
 				w.afterProbe(w)
 			}
@@ -77,13 +83,19 @@ func check(t *testing.T, w *world) (Result, Part) {
 	return res, part(res, RecordPart)
 }
 
-// A file written within the limit is OK without a probe; the limit itself still counts.
-func TestFreshRecordIsOKWithoutAProbe(t *testing.T) {
-	for _, age := range []time.Duration{0, time.Second, RecordMaxAge} {
+// A host that writes is OK after one probe, whatever the file's time before it; a recent time alone is not enough,
+// since the wall clock never decides alone (T22).
+func TestWritingRecordIsOKAndATimeAloneIsNot(t *testing.T) {
+	for _, age := range []time.Duration{0, time.Second, RecordMaxAge, time.Hour, -time.Hour} {
 		w := newWorld(age)
+		w.writes = true
 		res, p := check(t, w)
-		if !res.OK || p.State != OK || w.probes != 0 || !slices.Equal(w.asked, []string{"auditd.service"}) {
+		if !res.OK || p.State != OK || w.probes != 1 || !slices.Equal(w.asked, []string{"auditd.service"}) {
 			t.Errorf("age %v: ok %v, %+v, probes %d, asked %q", age, res.OK, p, w.probes, w.asked)
+		}
+		quiet := newWorld(age)
+		if res, p := check(t, quiet); res.OK || p.State != Fail {
+			t.Errorf("age %v, nothing written: ok %v, %+v", age, res.OK, p)
 		}
 	}
 }
@@ -107,9 +119,19 @@ func TestRecordTheProbeDoesNotChangeFails(t *testing.T) {
 		w    *world
 		want string
 	}{
-		"old":     {newWorld(10 * time.Minute), "silent for 10 min"},
+		"old":     {newWorld(10 * time.Minute), "last written 10m5s ago"},
 		"missing": {func() *world { w := newWorld(0); w.statErr = fs.ErrNotExist; return w }(), "missing"},
-		"future":  {newWorld(-30 * time.Second), "dated 25s in the future"},
+		"future":  {newWorld(-30 * time.Second), "dated 25s ahead"},
+		"changed to an old time": {func() *world {
+			w := newWorld(time.Hour)
+			w.afterProbe = func(w *world) { w.mtime = w.now.Add(-RecordMaxAge - time.Second) }
+			return w
+		}(), "last written"},
+		"changed to a future time": {func() *world {
+			w := newWorld(time.Hour)
+			w.afterProbe = func(w *world) { w.mtime = w.now.Add(time.Minute) }
+			return w
+		}(), "ahead"},
 	}
 	for name, c := range cases {
 		res, p := check(t, c.w)
@@ -149,19 +171,18 @@ func TestClockSteppedBackDuringTheWaitFails(t *testing.T) {
 	}
 }
 
-// A fresh record does not make the answer OK while auditd is not running or systemd does not answer.
+// A written record does not make the answer OK while auditd is not running or systemd does not answer.
 func TestAuditdNotRunningIsNotOK(t *testing.T) {
-	stopped := newWorld(0)
+	stopped, silent, empty := newWorld(0), newWorld(0), newWorld(0)
+	stopped.writes, silent.writes, empty.writes = true, true, true
 	stopped.unit = UnitState{"auditd.service", "loaded", "inactive", "dead"}
-	silent := newWorld(0)
 	silent.unitErr = errors.New("bus")
-	empty := newWorld(0)
 	empty.noUnits = true
 	for name, c := range map[string]struct {
 		w    *world
 		want string
 	}{"stopped": {stopped, Fail}, "no answer": {silent, Unknown}, "empty answer": {empty, Unknown}} {
-		if res, _ := check(t, c.w); res.OK || part(res, "auditd.service").State != c.want {
+		if res, p := check(t, c.w); res.OK || part(res, "auditd.service").State != c.want || p.State != OK {
 			t.Errorf("%s: %+v", name, res)
 		}
 	}
@@ -172,5 +193,21 @@ func TestProbeIsTrueWithNothingElse(t *testing.T) {
 	cmd := probeCommand(t.Context())
 	if cmd.Path != probeBinary || !slices.Equal(cmd.Args, []string{probeBinary}) || cmd.Env == nil || len(cmd.Env) != 0 {
 		t.Fatalf("path %q, args %q, env %q", cmd.Path, cmd.Args, cmd.Env)
+	}
+}
+
+// On the host the file is read without following a link, at Laurel's fixed path.
+func TestHostRecordIsReadWithoutFollowingALink(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "audit.log"), filepath.Join(dir, "link")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := recordHost(link).Stat()
+	if err != nil || fi.Mode()&fs.ModeSymlink == 0 || RecordFile != "/var/log/laurel/audit.log" {
+		t.Fatalf("%v %v %s", fi, err, RecordFile)
 	}
 }
