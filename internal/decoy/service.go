@@ -77,9 +77,7 @@ type service struct {
 	restarted bool        // no test finished since the service started
 	test      *pending
 	gaps      []string  // since the last test
-	outbox    []string  // messages ntfy has not accepted yet, oldest first, at most outboxCap
-	dropped   int       // the oldest messages a full outbox let go, told with the next one delivered
-	retryAt   time.Time // the outbox's next try
+	failed    bool      // a send failed since the last test message ntfy accepted
 	lastByte  time.Time // when Laurel's file last gave a byte, or the start
 }
 
@@ -88,13 +86,6 @@ const SilenceLimit = 60 * time.Second
 
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
 const ruleVersion = "decoy/1"
-
-// The outbox lives in memory only (the service writes no file): a restart loses it, and says so with
-// "shadow: started" and the next test's "(restarted)".
-const (
-	outboxCap    = 20
-	retrySpacing = 30 * time.Second
-)
 
 // Run sends "shadow: started", then follows Laurel's file from its end until ctx ends. A file it cannot open is a
 // gap, tried again at every poll, so the service starts before the recorder and says so.
@@ -228,7 +219,9 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int) 
 		text += fmt.Sprintf(" %d more times", n)
 	}
 	d.last, d.sent, d.suppressed = now, true, 0
-	s.send(ctx, text)
+	if !s.send(ctx, text) {
+		d.suppressed = max(n, 1) // sent again at the window's end, by flush
+	}
 }
 
 // flush sends the reads held back in each window that has ended.
@@ -265,7 +258,6 @@ func (s *service) gap(ctx context.Context, cause string) {
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
-	s.retry(ctx, now)
 	if now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
@@ -351,7 +343,7 @@ func (s *service) finish(ctx context.Context) {
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
-	if len(s.outbox) > 0 {
+	if s.failed {
 		causes = append(causes, "unsent message")
 	}
 	s.gaps = nil
@@ -362,50 +354,28 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.send(ctx, "shadow: test passed "+t.nonce+suffix)
+		s.failed = !s.post(ctx, "shadow: test passed "+t.nonce+suffix)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
+	s.failed = !s.post(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
 }
 
-// send sends text now, or queues it behind the messages still waiting; a full outbox lets its oldest go.
-func (s *service) send(ctx context.Context, text string) {
-	if len(s.outbox) == 0 && s.post(ctx, text) {
-		return
-	}
-	if len(s.outbox) == 0 {
-		s.retryAt = s.c.Now().Add(retrySpacing)
-	}
-	if len(s.outbox) == outboxCap {
-		s.outbox, s.dropped = s.outbox[1:], s.dropped+1
-	}
-	s.outbox = append(s.outbox, text)
+// send sends text; a failure fails the next test, whose own accepted message alone clears it.
+func (s *service) send(ctx context.Context, text string) bool {
+	ok := s.post(ctx, text)
+	s.failed = s.failed || !ok
+	return ok
 }
 
-// retry sends the waiting messages in order once the spacing has passed, each removed only when ntfy took it.
-func (s *service) retry(ctx context.Context, now time.Time) {
-	if len(s.outbox) == 0 || now.Before(s.retryAt) {
-		return
-	}
-	for len(s.outbox) > 0 && s.post(ctx, s.outbox[0]) {
-		s.outbox = s.outbox[1:]
-	}
-	s.retryAt = now.Add(retrySpacing)
-}
-
-// post sends text, with the count of messages dropped before it, and reports whether ntfy took it.
+// post sends text and reports whether ntfy took it.
 func (s *service) post(ctx context.Context, text string) bool {
-	if s.dropped > 0 {
-		text += fmt.Sprintf(" (%d older messages dropped)", s.dropped)
-	}
 	if err := s.c.Send.Send(ctx, text); err != nil {
 		slog.ErrorContext(ctx, "decoy: message not sent", "rule_version", ruleVersion, "text", text, "err", err)
 		return false
 	}
 	slog.InfoContext(ctx, "decoy: message sent", "rule_version", ruleVersion, "text", text)
-	s.dropped = 0
 	return true
 }
 
