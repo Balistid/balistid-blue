@@ -39,6 +39,9 @@ type Decoy struct {
 	Dev    uint64 `json:"dev"`
 	Ino    uint64 `json:"ino"`
 	UID    uint32 `json:"uid"`
+	// CtimeSec and CtimeNsec are its status change time: a write, chmod, link or xattr moves it, and no user sets it.
+	CtimeSec  int64 `json:"ctime_sec"`
+	CtimeNsec int64 `json:"ctime_nsec"`
 }
 
 // State is what the installer leaves the service in state.json: the decoys, the test decoy's path and inode.
@@ -106,6 +109,8 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: decoy %d: path not clean and absolute, or repeated", d.Number)
 		case d.Ino == 0 || d.Ino > math.MaxInt64 || inodes[d.Ino]:
 			return State{}, fmt.Errorf("decoy: state: decoy %d: inode 0, past int64 (a rule's integer), repeated or the test decoy's", d.Number)
+		case d.CtimeSec < 1 || d.CtimeNsec < 0 || d.CtimeNsec >= 1e9:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: no ctime, or nanoseconds not 0 to 999999999", d.Number)
 		}
 		numbers[d.Number], paths[d.Path], inodes[d.Ino] = true, true, true
 	}
