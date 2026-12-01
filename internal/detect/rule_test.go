@@ -162,6 +162,34 @@ func TestLeavesOnSyntheticEvents(t *testing.T) {
 	}
 }
 
+func TestHoldsOnOneRecord(t *testing.T) {
+	ev, err := DecodeRecord([]byte(`{"SYSCALL":{"key":"balistid-decoy"},"PATH":[{"name":"/a"},{"name":"/b%25c"}],"PROCTITLE":{"ARGV":["x","n1"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := Leaf{Field: []string{"SYSCALL", "key"}, Op: OpEq, Value: "balistid-decoy"}
+	name := func(p string) Leaf { return Leaf{Field: []string{"PATH", "name"}, Op: OpEq, Value: p} }
+	nonce := func(n string) Leaf { return Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: OpContains, Value: n} }
+	for _, c := range []struct {
+		r    Rule
+		want bool
+	}{
+		{Rule{All: true, Leaves: []Leaf{key, name("/a")}}, true},
+		{Rule{All: true, Leaves: []Leaf{key, name("/b%c")}}, true},
+		{Rule{All: true, Leaves: []Leaf{key, name("/c")}}, false},
+		{Rule{All: true, Leaves: []Leaf{key, name("/a"), nonce("n1")}}, true},
+		{Rule{All: true, Leaves: []Leaf{key, name("/a"), nonce("n2")}}, false},
+		{Rule{All: false, Leaves: []Leaf{name("/c"), nonce("n1")}}, true},
+		{Rule{All: false, Leaves: []Leaf{name("/c"), nonce("n2")}}, false},
+		{ControlAll, true},
+		{ControlEmpty, false},
+	} {
+		if got := c.r.Holds(ev); got != c.want {
+			t.Errorf("%+v: %v, want %v", c.r, got, c.want)
+		}
+	}
+}
+
 func FuzzRule(f *testing.F) {
 	f.Add([]byte(reference), []byte(`{"EXECVE":{"ARGV":["uname","-r"]}}`))
 	f.Fuzz(func(t *testing.T, rule, event []byte) {

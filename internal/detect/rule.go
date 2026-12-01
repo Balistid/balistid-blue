@@ -104,14 +104,16 @@ func decodeLeaf(v any) (Leaf, error) {
 // matches reports whether one of the job's events satisfies the whole rule (ADR 0078 point 4).
 func (r Rule) matches(events []object) bool {
 	for _, ev := range events {
-		if r.holds(ev) {
+		if r.Holds(ev) {
 			return true
 		}
 	}
 	return false
 }
 
-func (r Rule) holds(ev object) bool {
+// Holds reports whether one event satisfies the whole rule: the lab's matching, which balistid-decoy shares
+// (ADR 0085 point 2). ev is a record as DecodeRecord gives it.
+func (r Rule) Holds(ev map[string]any) bool {
 	if r.All {
 		for _, l := range r.Leaves {
 			if !l.holds(ev) {
