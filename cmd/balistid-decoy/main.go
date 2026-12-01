@@ -61,7 +61,7 @@ func run(ctx context.Context, args []string, h host) int {
 	case len(args) == 0:
 		err = serve(ctx, h)
 	case len(args) == 2 && args[0] == "probe":
-		err = decoy.Probe(ctx, h.state, h.owner, args[1]) //nolint:gosec // G602: this case holds only when len(args) == 2
+		err = decoy.Probe(ctx, h.state, h.owner, args[1], os.Stdout) //nolint:gosec // G602: this case holds only when len(args) == 2
 	default:
 		log.Error("usage: balistid-decoy [probe <nonce>]")
 		return 2

@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -93,9 +93,15 @@ func opened(t *testing.T, p, title string) string {
 	return rec(auditKey, p, d.Ino, superDev, title)
 }
 
-// proof is Laurel's record of the probe's attempt to open d: its inode, nonce in the title, uid in SYSCALL.
+// proof is Laurel's record of the probe's refused attempt to open d: its inode, nonce in the title, uid in SYSCALL.
 func proof(d Decoy, nonce string, uid int) string {
-	return strings.Replace(rec(auditKey, d.Path, d.Ino, superDev, nonce), `"syscall":257,`, fmt.Sprintf(`"syscall":257,"uid":%d,`, uid), 1)
+	return opening(d, nonce, uid, "no")
+}
+
+// opening is Laurel's record of an open of d with nonce in the title, by uid, whose success is success.
+func opening(d Decoy, nonce string, uid int, success string) string {
+	return strings.Replace(rec(auditKey, d.Path, d.Ino, superDev, nonce), `"syscall":257,`,
+		fmt.Sprintf(`"syscall":257,"success":%q,"uid":%d,`, success, uid), 1)
 }
 
 // superDev is the device a btrfs kernel records for every file of the filesystem, which no stat returns.
@@ -116,7 +122,9 @@ type unit struct {
 	out    *outbox
 	execs  []string
 	onExec func(nonce string) error
-	decoys []Decoy // as installed: a case may change the state the service checks
+	// readable is what the child reports it could open.
+	readable []int
+	decoys   []Decoy // as installed: a case may change the state the service checks
 }
 
 func newUnit(t *testing.T) *unit {
@@ -129,7 +137,7 @@ func newUnit(t *testing.T) *unit {
 		return nil
 	}
 	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, UID: serviceUID, Now: u.clock.Now, Poll: time.Millisecond, Silence: 365 * day, Send: u.out,
-		Exec: func(ctx context.Context, b, nonce string) error {
+		Exec: func(ctx context.Context, b, nonce string) ([]int, error) {
 			if b != bin || ctx.Err() != nil {
 				t.Errorf("exec %s, ctx %v", b, ctx.Err())
 			}
@@ -137,7 +145,7 @@ func newUnit(t *testing.T) *unit {
 				t.Error("the probe runs without its deadline of 10 s")
 			}
 			u.execs = append(u.execs, nonce)
-			return u.onExec(nonce)
+			return u.readable, u.onExec(nonce)
 		}})
 	return u
 }
@@ -407,12 +415,25 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 	}
 }
 
-// The probe's attempt on a decoy is proof only during its test: the same record at any other time is a touch.
-func TestADecoysProofOutsideItsTestIsATouch(t *testing.T) {
+// The probe's attempt on a decoy is proof only during its test; Laurel may deliver it after the test's wait, and a
+// record of the service's own uid is then logged, never an alert. Another uid's record on a decoy alerts.
+func TestALateProofIsNoAlert(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.record(t, proof(u.f.st.Decoys[0], strings.Repeat("ab", 16), serviceUID))
+	u.record(t, opening(u.f.st.Decoys[1], strings.Repeat("ab", 16), serviceUID, "yes"))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("the service's own records: %q", got)
+	}
+	if !strings.Contains(logs.String(), "decoy: a record of the service's own uid outside its test") {
+		t.Fatalf("not logged: %s", logs.String())
+	}
+	u.record(t, proof(u.f.st.Decoys[0], strings.Repeat("ab", 16), serviceUID+1))
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
-		t.Fatalf("got %q", got)
+		t.Fatalf("another uid: %q", got)
 	}
 }
 
@@ -450,7 +471,8 @@ func TestDailyTestFails(t *testing.T) {
 		{"no decoy's rule seen", "decoy 1 rule not seen, decoy 2 rule not seen, decoy 3 rule not seen", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error { u.record(t, opened(t, u.f.st.TestPath, n)); return nil }
 		}},
-		// Only the probe's own attempt is proof: another uid or nonce on a decoy's inode is a touch, as at any time.
+		// Only the probe's own refused attempt is proof: another uid on a decoy's inode is a touch, as at any time; a
+		// record of the service's uid with another nonce is no alert, as only the probe runs as that uid.
 		{"decoy 2's attempt by another uid", "decoy 2 rule not seen", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error {
 				u.record(t, opened(t, u.f.st.TestPath, n))
@@ -467,8 +489,21 @@ func TestDailyTestFails(t *testing.T) {
 				u.record(t, opened(t, u.f.st.TestPath, n))
 				u.proofs(t, n, 3)
 				u.record(t, proof(u.f.st.Decoys[2], strings.Repeat("0", 32), serviceUID))
-				if got := u.out.take(); !same(got, []string{"shadow: decoy 3 touched"}) {
+				if got := u.out.take(); got != nil {
 					t.Errorf("another nonce: %q", got)
+				}
+				return nil
+			}
+		}},
+		// The child could open decoy 2: its record of a successful open proves the rule, not the decoy.
+		{"a readable decoy", "decoy 2 readable, decoy 2 rule not seen", func(t *testing.T, u *unit) {
+			u.readable = []int{2}
+			u.onExec = func(n string) error {
+				u.record(t, opened(t, u.f.st.TestPath, n))
+				u.proofs(t, n, 2)
+				u.record(t, opening(u.f.st.Decoys[1], n, serviceUID, "yes"))
+				if got := u.out.take(); got != nil {
+					t.Errorf("the service's own open: %q", got)
 				}
 				return nil
 			}
@@ -590,11 +625,11 @@ func TestRunEndToEnd(t *testing.T) {
 	nonces := make(chan string, 4)
 	td := statDecoy(t, 0, f.st.TestPath)
 	c := Config{State: f.st, Log: f.log, Bin: bin, UID: serviceUID, Now: clk.Now, Poll: 2 * time.Millisecond, Silence: 72 * time.Hour,
-		Send: p.sender(t), Exec: func(_ context.Context, _, n string) error { // Laurel writes the child's read and attempts
+		Send: p.sender(t), Exec: func(_ context.Context, _, n string) ([]int, error) { // Laurel writes the child's read and attempts
 			nonces <- n
 			l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			defer l.Close() //nolint:errcheck // checked by the write
 			lines := rec(auditKey, f.st.TestPath, td.Ino, superDev, n) + "\n"
@@ -602,7 +637,7 @@ func TestRunEndToEnd(t *testing.T) {
 				lines += proof(d, n, serviceUID) + "\n"
 			}
 			_, err = l.WriteString(lines)
-			return err
+			return nil, err
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -700,7 +735,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	}
 	p.mu.Unlock()
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
-		Exec: func(context.Context, string, string) error { return nil }}
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
@@ -725,7 +760,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 	remove(t, f.log)
 	p := newPhone(t)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
-		Exec: func(context.Context, string, string) error { return nil }}
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
@@ -769,7 +804,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	f := newFixture(t)
 	p := newPhone(t)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: 400 * time.Millisecond,
-		Send: p.sender(t), Exec: func(context.Context, string, string) error { return nil }}
+		Send: p.sender(t), Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -964,27 +999,27 @@ func TestSilenceIsAGap(t *testing.T) {
 func TestProbe(t *testing.T) {
 	f := newFixture(t)
 	nonce := strings.Repeat("ab", 16)
-	if err := Probe(t.Context(), f.state, mine(), nonce); err != nil {
+	if err := Probe(t.Context(), f.state, mine(), nonce, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []string{"", nonce[:31], nonce + "a", strings.ToUpper(nonce), nonce[:30] + "-x"} {
-		if err := Probe(t.Context(), f.state, mine(), n); err == nil {
+		if err := Probe(t.Context(), f.state, mine(), n, io.Discard); err == nil {
 			t.Errorf("nonce %q accepted", n)
 		}
 	}
-	if err := Probe(t.Context(), f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}, nonce); err == nil {
+	if err := Probe(t.Context(), f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}, nonce, io.Discard); err == nil {
 		t.Error("a state of another uid read")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := Probe(ctx, f.state, mine(), nonce); err == nil {
+	if err := Probe(ctx, f.state, mine(), nonce, io.Discard); err == nil {
 		t.Error("probed after its context ended")
 	}
 	rename(t, f.st.TestPath, f.st.TestPath+".old")
 	if err := os.Symlink(f.st.TestPath+".old", f.st.TestPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := Probe(t.Context(), f.state, mine(), nonce); err == nil || strings.Contains(err.Error(), f.dir) {
+	if err := Probe(t.Context(), f.state, mine(), nonce, io.Discard); err == nil || strings.Contains(err.Error(), f.dir) {
 		t.Errorf("a test decoy through a link: %v", err)
 	}
 }
@@ -1005,8 +1040,12 @@ func TestProbeTriesEveryDecoy(t *testing.T) {
 		}
 		watches[int32(wd)] = d.Number //nolint:gosec // a watch descriptor is a small int
 	}
-	if err := Probe(t.Context(), f.state, mine(), strings.Repeat("ab", 16)); err != nil {
+	var report bytes.Buffer
+	if err := Probe(t.Context(), f.state, mine(), strings.Repeat("ab", 16), &report); err != nil {
 		t.Fatal(err)
+	}
+	if report.String() != "probed 1 2 3\n" { // the test's own files: it may open them all
+		t.Fatalf("report %q", report.String())
 	}
 	buf := make([]byte, 4096)
 	n, err := syscall.Read(fd, buf)
@@ -1024,27 +1063,55 @@ func TestProbeTriesEveryDecoy(t *testing.T) {
 	}
 }
 
-func TestRunProbe(t *testing.T) {
-	nonce := strings.Repeat("ab", 16)
-	yes, err := exec.LookPath("true")
-	if err != nil {
-		t.Skip("no true(1)")
+// An open the decoy's mode refuses with EACCES is not reported; one that succeeds is.
+func TestProbeReportsAnOpenThatWasNotRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root passes any mode")
 	}
-	no, err := exec.LookPath("false")
-	if err != nil {
-		t.Skip("no false(1)")
+	f := newFixture(t)
+	for _, d := range f.st.Decoys[1:] {
+		if err := os.Chmod(d.Path, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := RunProbe(t.Context(), yes, nonce); err != nil {
+	var report bytes.Buffer
+	if err := Probe(t.Context(), f.state, mine(), strings.Repeat("ab", 16), &report); err != nil {
 		t.Fatal(err)
 	}
+	if report.String() != "probed 1\n" {
+		t.Fatalf("report %q", report.String())
+	}
+}
+
+// child writes a stand-in for the probe's binary that prints out and exits with status.
+func child(t *testing.T, out string, status int) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "balistid-decoy")
+	writeFile(t, p, fmt.Sprintf("#!/bin/sh\nprintf '%s'\nexit %d\n", out, status), 0o700)
+	return p
+}
+
+func TestRunProbe(t *testing.T) {
+	nonce := strings.Repeat("ab", 16)
+	for out, want := range map[string][]int{`probed\n`: nil, `probed 2\n`: {2}, `probed 1 3 5\n`: {1, 3, 5}} {
+		got, err := RunProbe(t.Context(), child(t, out, 0), nonce)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %v, %v", out, got, err)
+		}
+	}
+	yes := child(t, `probed\n`, 0)
 	missing := filepath.Join(t.TempDir(), "balistid-decoy")
 	for name, c := range map[string]struct{ bin, nonce string }{
-		"a failing child":   {no, nonce},
+		"a failing child":   {child(t, `probed\n`, 1), nonce},
+		"no report":         {child(t, ``, 0), nonce},
+		"another report":    {child(t, `probed 6\n`, 0), nonce},
+		"two lines":         {child(t, `probed\nprobed\n`, 0), nonce},
+		"a long report":     {child(t, `probed`+strings.Repeat(" 1", 40)+`\n`, 0), nonce},
 		"a missing binary":  {missing, nonce},
-		"a relative binary": {"true", nonce},
+		"a relative binary": {"balistid-decoy", nonce},
 		"a bad nonce":       {yes, "x"},
 	} {
-		if err := RunProbe(t.Context(), c.bin, c.nonce); err == nil {
+		if _, err := RunProbe(t.Context(), c.bin, c.nonce); err == nil {
 			t.Errorf("%s: no error", name)
 		} else if strings.Contains(err.Error(), missing) {
 			t.Errorf("%s: the error names a path: %v", name, err)
