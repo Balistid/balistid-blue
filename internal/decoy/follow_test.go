@@ -478,4 +478,7 @@ func TestFollowerRefusesAFileThatShrankAfterItsSeek(t *testing.T) {
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("a file that shrank after the seek: %v", err)
 	}
+	if n := openFDs(t, f.log); n != 0 {
+		t.Fatalf("the refused file still open %d times", n)
+	}
 }
