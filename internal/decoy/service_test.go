@@ -584,6 +584,47 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
+// A read while "shadow: started" is on its way is after the start: Laurel's file is opened before the send.
+func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	line := opened(t, f.st.Decoys[0].Path, "cat") + "\n"
+	p.mu.Lock()
+	p.hook = func(body string) {
+		if body != "shadow: started" {
+			return
+		}
+		l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
+		if err == nil {
+			_, err = l.WriteString(line)
+			_ = l.Close()
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	p.mu.Unlock()
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
+		Exec: func(context.Context, string, string) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	for _, want := range []string{"shadow: started", "shadow: decoy 1 touched"} {
+		select {
+		case m := <-p.ch:
+			if m != want {
+				t.Fatalf("got %q, want %q", m, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %q", want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunWaitsForLaurelsFile(t *testing.T) {
 	f := newFixture(t)
 	remove(t, f.log)
