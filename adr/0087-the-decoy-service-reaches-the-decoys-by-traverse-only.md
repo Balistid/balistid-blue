@@ -25,6 +25,8 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
    one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
 4. The daily test runs at 11:00 UTC. Every message after a start says so ("started", and "(restarted)" on the next
    test), so a restart, whose gap the service does not read, is visible. Reads held back are sent when the window ends.
+5. A gap fails the next test and is sent at once: a cut, overlong, skipped or undecodable stretch of Laurel's file,
+   the file unreadable, no new byte for 60 s (auditd or Laurel stopped), and a message that could not be sent.
 
 ## Alternatives considered
 
@@ -36,4 +38,9 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 
 - The maintainer's home carries one ACL entry the service needs; the maintainer can remove it, and the test fails.
 - A decoy recreated at its path has a new inode: its records arrive as unmatched until the next install records it.
+- Traverse on the home also lets the service's uid open, by name, every file in it that others may read: files every
+  local uid that can reach them reads already; the entry adds traverse for one system user, which never opens them.
+- Records lost before Laurel's file stay unseen while records keep flowing: auditd dropping events when its queue to
+  Laurel is full, or loss in the kernel. Those counts need root (`plugin_queue_overflow`, #327); until they are read,
+  a "test passed" after an exec flood does not prove that every decoy record of that day arrived.
 - Revert: drop the ACL entry and return to ADR 0085's points with the previous bundle.
