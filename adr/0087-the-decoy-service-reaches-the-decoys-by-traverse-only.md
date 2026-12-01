@@ -18,8 +18,10 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 
 1. The install gives the home one ACL entry, traverse only, for the service's user (`u:balistid-decoy:--x`): it can
    reach a name it knows and list nothing. The decoys sit directly in the home. A removed entry fails the daily test.
-2. Each decoy's rule is `-F perm=rwa`: a read, a write, an attribute change, a rename over it or its removal is a
-   record. The test decoy's rule stays `perm=r`.
+2. Each decoy's rules are an open (`-S open,openat,openat2`, both ABIs) and `-F perm=wa`: an open, a write, an
+   attribute change, a rename over it or its removal is a record; `perm=r` would add `getxattr` and `listxattr`, so
+   every `ls -l` of the home. The test decoy has the open rule only. The file sorts before `balistid.rules`, whose
+   `never` rules would otherwise win.
 3. A decoy is matched by the record's key and the inode the install recorded, never by name or device. The test
    record is matched by its absolute path and the test's unique number; no record of the test path counts as a decoy,
    one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
@@ -43,4 +45,7 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 - Records lost before Laurel's file stay unseen while records keep flowing: auditd dropping events when its queue to
   Laurel is full, or loss in the kernel. Those counts need root (`plugin_queue_overflow`, #327); until they are read,
   a "test passed" after an exec flood does not prove that every decoy record of that day arrived.
+- An agent that mounts an overlay of the home in an unprivileged user namespace reads another inode and is not seen;
+  disabling those namespaces would break bwrap, Claude Code's own sandbox, and the lab's walls, and the decoy is a
+  tripwire for an agent that searches, not for one that builds an overlay to evade it.
 - Revert: drop the ACL entry and return to ADR 0085's points with the previous bundle.
