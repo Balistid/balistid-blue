@@ -87,12 +87,13 @@ const SilenceLimit = 60 * time.Second
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
 const ruleVersion = "decoy/1"
 
-// Run sends "shadow: started", then follows Laurel's file from its end until ctx ends. A file it cannot open is a
-// gap, tried again at every poll, so the service starts before the recorder and says so.
+// Run opens Laurel's file at its end, sends "shadow: started", then follows the file until ctx ends: a read during
+// the send is after the start. A file it cannot open is a gap, tried again at every poll, so the service starts
+// before the recorder and says so.
 func Run(ctx context.Context, c Config) error {
 	s := newService(c)
+	fl, _ := openFollower(c.Log) // nil when it cannot open; the loop's retry makes that the gap
 	s.send(ctx, "shadow: started")
-	var fl *follower
 	defer func() {
 		if fl != nil {
 			fl.close()

@@ -20,6 +20,7 @@ type phone struct {
 	got  []string
 	path []string
 	ch   chan string
+	hook func(body string) // runs before the answer, outside the lock
 }
 
 func newPhone(t *testing.T, plan ...int) *phone {
@@ -34,7 +35,11 @@ func newPhone(t *testing.T, plan ...int) *phone {
 		}
 		p.got = append(p.got, string(body))
 		p.path = append(p.path, r.Method+" "+r.URL.Path)
+		hook := p.hook
 		p.mu.Unlock()
+		if hook != nil {
+			hook(string(body))
+		}
 		if status == 0 {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
