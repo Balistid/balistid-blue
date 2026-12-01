@@ -40,8 +40,10 @@ type Config struct {
 	Bin   string // the service's own absolute path, run as `Bin probe <nonce>` by the daily test
 	Now   func() time.Time
 	Poll  time.Duration
-	Send  Sender
-	Exec  func(ctx context.Context, bin, nonce string) error // RunProbe on the host
+	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
+	Silence time.Duration
+	Send    Sender
+	Exec    func(ctx context.Context, bin, nonce string) error // RunProbe on the host
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -73,26 +75,45 @@ type service struct {
 	next      time.Time   // the next test, wall clock
 	restarted bool        // no test finished since the service started
 	test      *pending
-	gaps      []string // since the last test
+	gaps      []string  // since the last test
+	unsent    bool      // a message other than a test's could not be sent since the last test
+	lastByte  time.Time // when Laurel's file last gave a byte, or the start
 }
 
-// Run sends "shadow: started", then follows Laurel's file from its end until ctx ends.
+// SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
+const SilenceLimit = 60 * time.Second
+
+// Run sends "shadow: started", then follows Laurel's file from its end until ctx ends. A file it cannot open is a
+// gap, tried again at every poll, so the service starts before the recorder and says so.
 func Run(ctx context.Context, c Config) error {
-	fl, err := openFollower(c.Log)
-	if err != nil {
-		return err
-	}
-	defer fl.close()
 	s := newService(c)
 	s.send(ctx, "shadow: started")
+	var fl *follower
+	defer func() {
+		if fl != nil {
+			fl.close()
+		}
+	}()
 	t := time.NewTicker(c.Poll)
 	defer t.Stop()
 	for {
-		if err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, func(c string) { s.gap(ctx, c) }); err != nil {
-			if ctx.Err() != nil {
-				return nil
+		if fl == nil {
+			var err error
+			if fl, err = openFollower(c.Log); err != nil {
+				s.gap(ctx, gapUnread)
 			}
-			return err
+		}
+		if fl != nil {
+			n, err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, func(c string) { s.gap(ctx, c) })
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
+			}
+			if n > 0 {
+				s.heard()
+			}
 		}
 		s.tick(ctx)
 		select {
@@ -105,7 +126,7 @@ func Run(ctx context.Context, c Config) error {
 
 func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}},
-		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true,
+		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
@@ -213,8 +234,8 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 
 // gap fails the next test and is sent at once: a restart loses only what "shadow: started" already announces.
 func (s *service) gap(ctx context.Context, cause string) {
-	slog.WarnContext(ctx, "decoy: gap in laurel's file", "cause", cause)
-	if !slices.Contains(s.gaps, cause) {
+	if !slices.Contains(s.gaps, cause) { // logged once until the next test: an unreadable file is a gap every poll
+		slog.WarnContext(ctx, "decoy: gap in laurel's file", "cause", cause)
 		s.gaps = append(s.gaps, cause)
 	}
 	label := "gap in laurel's file " + cause
@@ -229,6 +250,10 @@ func (s *service) gap(ctx context.Context, cause string) {
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
+	if now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
+		s.lastByte = now
+		s.gap(ctx, gapSilent)
+	}
 	s.flush(ctx, now)
 	if s.test != nil {
 		if s.test.seen || now.Sub(s.test.start) >= testWait {
@@ -303,7 +328,10 @@ func (s *service) finish(ctx context.Context) {
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
-	s.gaps = nil
+	if s.unsent {
+		causes = append(causes, "unsent message")
+	}
+	s.gaps, s.unsent = nil, false
 	// Nothing before the start was read: the first test after it says so.
 	suffix := ""
 	if s.restarted {
@@ -311,16 +339,30 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "nonce", t.nonce, "restarted", suffix != "")
-		s.send(ctx, "shadow: test passed "+t.nonce+suffix)
+		s.post(ctx, "shadow: test passed "+t.nonce+suffix)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
+	s.post(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
 }
 
+// send sends text; one that could not go out fails the next test, as nothing else would tell the phone.
 func (s *service) send(ctx context.Context, text string) {
-	if err := s.c.Send.Send(ctx, text); err != nil {
-		slog.ErrorContext(ctx, "decoy: message not sent", "msg", text, "err", err)
+	if !s.post(ctx, text) {
+		s.unsent = true
 	}
 }
+
+// post sends text and reports whether it went out. A test's own message goes only through post: the next test
+// cannot carry its loss, and a missing daily message is the maintainer's to notice.
+func (s *service) post(ctx context.Context, text string) bool {
+	if err := s.c.Send.Send(ctx, text); err != nil {
+		slog.ErrorContext(ctx, "decoy: message not sent", "msg", text, "err", err)
+		return false
+	}
+	return true
+}
+
+// heard resets the silence: Laurel's file gave a byte.
+func (s *service) heard() { s.lastByte = s.c.Now() }

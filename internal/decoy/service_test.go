@@ -45,9 +45,16 @@ func (c *clock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-type outbox struct{ texts []string }
+// outbox keeps what was sent; while fail is set, every send fails as after the sender's last try.
+type outbox struct {
+	texts []string
+	fail  bool
+}
 
 func (o *outbox) Send(_ context.Context, text string) error {
+	if o.fail {
+		return errors.New("no answer")
+	}
 	o.texts = append(o.texts, text)
 	return nil
 }
@@ -94,7 +101,7 @@ func newUnit(t *testing.T) *unit {
 		u.s.record(t.Context(), []byte(opened(t, u.f.st.TestPath, nonce)))
 		return nil
 	}
-	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, Now: u.clock.Now, Poll: time.Millisecond, Send: u.out,
+	u.s = newService(Config{State: u.f.st, Log: u.f.log, Bin: bin, Now: u.clock.Now, Poll: time.Millisecond, Silence: 365 * day, Send: u.out,
 		Exec: func(ctx context.Context, b, nonce string) error {
 			if b != bin || ctx.Err() != nil {
 				t.Errorf("exec %s, ctx %v", b, ctx.Err())
@@ -481,7 +488,7 @@ func TestRunEndToEnd(t *testing.T) {
 	clk := &clock{t: at(1, 9, 0, 0)}
 	nonces := make(chan string, 4)
 	td := statDecoy(t, 0, f.st.TestPath)
-	c := Config{State: f.st, Log: f.log, Bin: bin, Now: clk.Now, Poll: 2 * time.Millisecond, Send: p.sender(t),
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: clk.Now, Poll: 2 * time.Millisecond, Silence: 72 * time.Hour, Send: p.sender(t),
 		Exec: func(_ context.Context, _, n string) error { // Laurel writes the child's read
 			nonces <- n
 			l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
@@ -567,11 +574,148 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func TestRunStopsWithoutLaurelsFile(t *testing.T) {
+func TestRunWaitsForLaurelsFile(t *testing.T) {
 	f := newFixture(t)
-	err := Run(t.Context(), Config{State: f.st, Log: f.log + ".missing", Bin: bin, Now: time.Now, Poll: time.Millisecond, Send: &outbox{}})
-	if err == nil || strings.Contains(err.Error(), f.dir) {
-		t.Fatalf("err %v", err)
+	remove(t, f.log)
+	p := newPhone(t)
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
+		Exec: func(context.Context, string, string) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	next := func() string {
+		t.Helper()
+		select {
+		case m := <-p.ch:
+			return m
+		case <-time.After(5 * time.Second):
+			t.Fatal("no message")
+		}
+		return ""
+	}
+	if m := next(); m != "shadow: started" {
+		t.Fatalf("first %q", m)
+	}
+	if m := next(); m != "shadow: gap in laurel's file record unreadable" {
+		t.Fatalf("then %q", m)
+	}
+	writeFile(t, f.log, "", 0o640)
+	got := ""
+	for range 200 { // a record written before the service opens the file is not read: from its end, as at a start
+		appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
+		select {
+		case got = <-p.ch:
+		case <-time.After(25 * time.Millisecond):
+			continue
+		}
+		break
+	}
+	if got != "shadow: decoy 1 touched" {
+		t.Fatalf("once the file appeared: %q", got)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: 400 * time.Millisecond,
+		Send: p.sender(t), Exec: func(context.Context, string, string) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	if m := <-p.ch; m != "shadow: started" {
+		t.Fatalf("first %q", m)
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		appendTo(t, f.log, "x\n")
+		select {
+		case m := <-p.ch:
+			t.Fatalf("a byte every 50 ms, yet %q", m)
+		default:
+		}
+	}
+	select {
+	case m := <-p.ch:
+		if m != "shadow: gap in laurel's file record silent" {
+			t.Fatalf("after the bytes stopped: %q", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no silence after the bytes stopped")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnUnsentMessageFailsTheNextTest(t *testing.T) {
+	u := newUnit(t)
+	u.out.fail = true
+	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
+	u.out.fail = false
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test failed " + u.execs[0] + " unsent message (restarted)"}) {
+		t.Fatalf("after a touch that was not sent: %q", got)
+	}
+	u.clock.add(day)
+	u.tick(t)
+	u.out.fail = true // the test's own message: the next test cannot carry it either
+	u.tick(t)
+	u.out.fail = false
+	u.clock.add(day)
+	u.tick(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[2]}) {
+		t.Fatalf("after a test message that was not sent: %q", got)
+	}
+	next := u.onExec
+	u.onExec = func(string) error { return errors.New("exit status 1") }
+	u.clock.add(day)
+	u.tick(t)
+	u.out.fail = true // a failed test's own message, likewise
+	u.clock.add(testWait)
+	u.tick(t)
+	u.out.fail, u.onExec = false, next
+	u.clock.add(day)
+	u.tick(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[4]}) {
+		t.Fatalf("after a failed test's message that was not sent: %q", got)
+	}
+}
+
+func TestSilenceIsAGap(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Silence = SilenceLimit
+	u.clock.add(SilenceLimit - time.Second)
+	u.s.heard()
+	u.clock.add(SilenceLimit - time.Second)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("a byte came within the limit: %q", got)
+	}
+	u.clock.add(time.Second)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file record silent"}) || !same(u.s.gaps, []string{gapSilent}) {
+		t.Fatalf("no byte for the limit: %q, gaps %q", got, u.s.gaps)
+	}
+	u.clock.add(SilenceLimit - time.Second)
+	u.tick(t)
+	u.clock.add(time.Second)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("the next silence within the spacing: %q", got)
+	}
+	u.clock.add(spacing - SilenceLimit) // one silence held back, and one more as the window ends
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file record silent 2 more times"}) {
+		t.Fatalf("the window's end: %q", got)
 	}
 }
 
