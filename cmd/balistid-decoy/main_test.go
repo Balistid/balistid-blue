@@ -115,6 +115,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 	switch {
 	case !reflect.DeepEqual(c.State, st), c.Log != h.log, c.Bin != h.bin, c.Send != send:
 		t.Errorf("config %+v", c)
+	case c.UID != os.Getuid(): // the probe's records are told apart by the service's own uid
+		t.Errorf("uid %d, runs as %d", c.UID, os.Getuid())
 	case c.Poll != time.Second, c.Silence != decoy.SilenceLimit:
 		t.Errorf("poll %v, silence %v", c.Poll, c.Silence)
 	case c.Now == nil || time.Since(c.Now()).Abs() > time.Minute:

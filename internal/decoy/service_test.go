@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -548,6 +549,7 @@ func TestDailyTestFails(t *testing.T) {
 		// A write, a chmod, a link or an xattr changes the ctime, which no user can set back: so is a change made while
 		// no rule was loaded, between the install and the reboot.
 		{"a decoy whose ctime moved", "decoy 3 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[2].CtimeNsec++ }},
+		{"a decoy whose ctime moved a second", "decoy 2 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[1].CtimeSec++ }},
 		{"a gap before the test", "gap: overlong line", func(t *testing.T, u *unit) { u.gap(t, gapOverlong, true) }},
 		{"a gap during the test", "gap: skipped generation", func(_ *testing.T, u *unit) {
 			next := u.onExec
@@ -1151,6 +1153,85 @@ func TestATestsFailedStepsAreLogged(t *testing.T) {
 		if !strings.Contains(logs.String(), `"msg":"`+msg+`"`) {
 			t.Errorf("no %q line: %s", msg, logs.String())
 		}
+	}
+}
+
+// records is each JSON log record of logs whose msg is msg, without its time.
+func records(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
+	t.Helper()
+	var got []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+		if raw["msg"] == msg {
+			delete(raw, "time")
+			got = append(got, raw)
+		}
+	}
+	return got
+}
+
+// ownOpened is the probe's child's read of the test decoy as Laurel writes it: by the service's uid, succeeded.
+func ownOpened(t *testing.T, p, nonce string) string {
+	t.Helper()
+	return strings.Replace(opened(t, p, nonce), `"syscall":257,`, fmt.Sprintf(`"syscall":257,"success":"yes","uid":%d,`, serviceUID), 1)
+}
+
+// During a test the service's own records are its proof, each decoy's rule logged as seen once, and neither the
+// child's read of the test decoy nor its refused attempts are logged as records outside the test.
+func TestATestsOwnRecordsAreProofNotStrays(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.onExec = func(nonce string) error {
+		u.record(t, ownOpened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce)
+		return nil
+	}
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+	var want []map[string]any
+	for _, d := range u.f.st.Decoys {
+		want = append(want, map[string]any{"level": "INFO", "msg": "decoy: rule seen", "rule_version": ruleVersion, "decoy": float64(d.Number)})
+	}
+	if got := records(t, logs, "decoy: rule seen"); !reflect.DeepEqual(got, want) {
+		t.Errorf("rule seen %v, want %v", got, want)
+	}
+	if got := records(t, logs, "decoy: a record of the service's own uid outside its test"); got != nil {
+		t.Errorf("the test's own records logged as outside it: %v", got)
+	}
+}
+
+// A test ends when its record and every decoy's proof came, in either order, not before.
+func TestATestWaitsForItsRecordAfterTheProofs(t *testing.T) {
+	u := newUnit(t)
+	var nonce string
+	u.onExec = func(n string) error { nonce = n; u.proofs(t, n); return nil }
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("finished before its record: %q", got)
+	}
+	u.record(t, opened(t, u.f.st.TestPath, nonce))
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + nonce + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A decoy the child could open fails the test and is logged with its number.
+func TestADecoyReadableByTheServiceIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.readable = []int{2}
+	u.startTest(t)
+	want := []map[string]any{{"level": "WARN", "msg": "decoy: readable by the service", "rule_version": ruleVersion, "decoy": float64(2)}}
+	if got := records(t, logs, "decoy: readable by the service"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
