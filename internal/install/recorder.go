@@ -63,8 +63,9 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 
 const (
 	rulesDir = "etc/audit/rules.d"
-	// decoyRulesName is the decoy component's generated rules in rulesDir.
-	decoyRulesName = "balistid-decoy.rules"
+	// decoyRulesName is the decoy component's generated rules in rulesDir. It sorts before balistid.rules: the kernel
+	// lets the rule loaded first win, so the decoys' rules beat the never rules for the ledger, relay and runner.
+	decoyRulesName = "00-balistid-decoy.rules"
 	auditdConf     = "etc/audit/auditd.conf"
 	// auditdOrig keeps the auditd.conf the first install replaced, for the uninstall.
 	auditdOrig = signersDir + "/auditd.conf.orig"

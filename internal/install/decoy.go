@@ -496,9 +496,9 @@ func writeShared(cfg Config, host *os.Root, name string, data []byte, gid int) e
 	return nil
 }
 
-// decoyRulesText is the decoys' audit rules (ADR 0085, 0087): -c first, so a line that fails to load (a decoy
-// removed before the boot) stops none after it, whatever augenrules merges before this file; then each decoy on read,
-// write and attribute, and the test decoy on read.
+// decoyRulesText is the decoys' audit rules (ADR 0085, 0087), merged first by augenrules (decoyRulesName): -c first,
+// so a line that fails to load (a decoy removed before the boot) stops none after it; then each decoy on read, write
+// and attribute, and the test decoy on read.
 func decoyRulesText(st decoy.State) []byte {
 	var b strings.Builder
 	b.WriteString("-c\n## Balistid Blue decoys (ADR 0085, 0087), drawn by balistid-install; root's only.\n")

@@ -307,7 +307,8 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 			h.put(t, rulesDir+"/10-base-config.rules", []byte("-D\n"), 0o640)
 			h.put(t, rulesDir+"/lab.rules", []byte("-w /etc\n"), 0o640)
 			h.put(t, rulesDir+"/balistid-decoys.rules", []byte("-w /etc\n"), 0o640)
-		}, "move them out first: 10-base-config.rules balistid-decoys.rules lab.rules"},
+			h.put(t, rulesDir+"/balistid-decoy.rules", []byte("-w /etc\n"), 0o640)
+		}, "move them out first: 10-base-config.rules balistid-decoy.rules balistid-decoys.rules lab.rules"},
 		"a running unit": {func(_ *testing.T, _ *fakeHost, s *fakeSystem) {
 			s.units["balistid-ledger.service"] = map[string]string{"ActiveState": "active"}
 		}, "balistid-ledger.service is \"active\""},
@@ -439,7 +440,7 @@ func TestRecorderAcceptsWhatAugenrulesDoesNotRead(t *testing.T) {
 	h, s, _ := newRecorderHost(t)
 	h.mkdir(t, rulesDir+"/.backup", 0o755)
 	h.put(t, rulesDir+"/balistid.rules", []byte("old\n"), 0o640)
-	h.put(t, rulesDir+"/balistid-decoy.rules", []byte("-c\n"), 0o640)
+	h.put(t, rulesDir+"/00-balistid-decoy.rules", []byte("-c\n"), 0o640)
 	h.put(t, rulesDir+"/notes.txt", []byte("x\n"), 0o640)
 	sk, vk, err := note.GenerateKey(rand.Reader, "balistid.dev/log/00000000000000ab")
 	must(t, err)
