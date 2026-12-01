@@ -296,6 +296,7 @@ func TestNextTest(t *testing.T) {
 		at(31, 12, 0, 0):                          time.Date(2027, 1, 1, 11, 0, 0, 0, time.UTC),
 		time.Date(2026, 12, 1, 11, 30, 0, 0, cet): at(1, 11, 0, 0),
 		time.Date(2026, 12, 1, 12, 30, 0, 0, cet): at(2, 11, 0, 0),
+		time.Date(2026, 12, 2, 0, 30, 0, 0, time.FixedZone("+14", 14*3600)): at(1, 11, 0, 0), // the local date ahead of UTC's
 	} {
 		if got := nextTest(from); !got.Equal(want) || got.Location() != time.UTC {
 			t.Errorf("nextTest(%v) = %v, want %v", from, got, want)
@@ -461,7 +462,13 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	expect("shadow: started")
 	clk.set(at(1, 11, 0, 0))
-	expect("shadow: test passed " + <-nonces + " (restarted)")
+	var nonce string
+	select {
+	case nonce = <-nonces:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no test at 11:00")
+	}
+	expect("shadow: test passed " + nonce + " (restarted)")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	expect("shadow: decoy 1 touched")
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
