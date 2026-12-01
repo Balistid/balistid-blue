@@ -77,7 +77,8 @@ type Account struct {
 // decoy's name and, on a reinstall, what is kept.
 type decoyPlan struct {
 	acct   Account
-	decoys []decoy.Decoy // Number and Path only, until placed
+	decoys []decoy.Decoy // Number and Path only until placed; a kept one as the state records it
+	kept   []bool        // per decoy: present as the state records it, so it is kept, not made again
 	test   string
 	keep   bool // a reinstall: names, test decoy, topic and rules are the installed ones
 	topic  bool // a topic is installed
@@ -212,13 +213,14 @@ func openHome(cfg Config, host *os.Root, a Account) (*os.Root, error) {
 }
 
 // planDecoys draws the decoys on a first install, or reads the installed state on a reinstall and checks what it
-// keeps: each decoy in this user's home, present as their regular file or absent, the test decoy present as written
-// or absent, the topic as the service reads it and the rules as the state's.
+// keeps: each decoy in this user's home, present as the very file the state records or absent, the test decoy present
+// as written or absent, the topic as the service reads it and the rules as the state's.
 func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	p := decoyPlan{acct: a}
 	switch _, err := host.Lstat(decoyState); {
 	case errors.Is(err, fs.ErrNotExist):
-		return p, firstInstall(host, home, &p)
+		err := firstInstall(host, home, &p)
+		return p, err
 	case err != nil:
 		return p, fmt.Errorf("/%s: %w", decoyState, err)
 	}
@@ -239,10 +241,11 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 		if path.Dir(d.Path) != a.Home {
 			return p, fmt.Errorf("installed decoy %d is not in the user's home", d.Number)
 		}
-		if err := existing(home, path.Base(d.Path), a.UID); err != nil {
-			return p, fmt.Errorf("installed decoy %d: %w", d.Number, err)
+		kept, err := recorded(home, d)
+		if err != nil {
+			return p, err
 		}
-		p.decoys = append(p.decoys, decoy.Decoy{Number: d.Number, Path: d.Path})
+		p.decoys, p.kept = append(p.decoys, d), append(p.kept, kept)
 	}
 	if fi, err := host.Lstat(path.Join(decoyDir, p.test)); err == nil {
 		if err := ownedAs(fi, cfg.UID, gid, 0o640); err != nil {
@@ -299,20 +302,23 @@ func present(host *os.Root, name string) (bool, error) {
 	}
 }
 
-// existing refuses a decoy name in the home that is there but not the user's regular file with one link: a hard link
-// to another file would make that file the decoy. Absent passes.
-func existing(home *os.Root, name string, uid int) error {
-	fi, err := home.Lstat(name)
+// recorded is whether decoy d is present in the home as the very file the state records: a regular file with one link
+// of the same device, inode, owner and ctime. Absent is false; any other file there refuses, as the home's owner chose
+// it and a reinstall must not make it the decoy. The installer never removes it.
+func recorded(home *os.Root, d decoy.Decoy) (bool, error) {
+	fi, err := home.Lstat(path.Base(d.Path))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
+		return false, nil
 	case err != nil:
-		return unnamed(err)
+		return false, fmt.Errorf("installed decoy %d: %w", d.Number, unnamed(err))
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || int64(st.Uid) != int64(uid) || st.Nlink != 1 {
-		return errors.New("not a regular file of the user's with one link")
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.Mode().IsRegular() || !ok || st.Nlink != 1 || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID ||
+		st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
+		return false, fmt.Errorf("installed decoy %d is not the file the state records: move it away and install again", d.Number)
 	}
-	return nil
+	return true, nil
 }
 
 // draw picks 3 to 5 composed names free in the home, and the test decoy's name.
@@ -362,13 +368,19 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 	}
 	st := decoy.State{SchemaVersion: decoy.SchemaVersion}
 	taken := map[uint64]int{}
-	for _, d := range p.decoys {
-		fi, err := placeDecoy(home, path.Base(d.Path), p.acct, p.keep)
-		if err != nil {
-			return fmt.Errorf("step decoy %d: %w", d.Number, err)
+	for i, d := range p.decoys {
+		if p.keep && p.kept[i] {
+			if kept, err := recorded(home, d); err != nil || !kept {
+				return fmt.Errorf("step decoy %d: changed since the check: %w", d.Number, err)
+			}
+		} else {
+			fi, err := placeDecoy(home, path.Base(d.Path), p.acct)
+			if err != nil {
+				return fmt.Errorf("step decoy %d: %w", d.Number, err)
+			}
+			s, _ := fi.Sys().(*syscall.Stat_t) // a Stat on Linux
+			d.Dev, d.Ino, d.UID, d.CtimeSec, d.CtimeNsec = s.Dev, s.Ino, s.Uid, s.Ctim.Sec, s.Ctim.Nsec
 		}
-		s, _ := fi.Sys().(*syscall.Stat_t) // a Lstat or Stat on Linux
-		d.Dev, d.Ino, d.UID, d.CtimeSec, d.CtimeNsec = s.Dev, s.Ino, s.Uid, s.Ctim.Sec, s.Ctim.Nsec
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
 	return p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] })
@@ -414,14 +426,9 @@ func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileI
 	return nil
 }
 
-// placeDecoy returns the decoy name in the home: on a reinstall the user's regular file there, else one it creates,
-// exclusively and without following a link, given to the user by its descriptor, 0600, of key-shaped random text.
-func placeDecoy(home *os.Root, name string, a Account, mayExist bool) (fs.FileInfo, error) {
-	if mayExist {
-		if fi, err := home.Lstat(name); err == nil {
-			return fi, existing(home, name, a.UID)
-		}
-	}
+// placeDecoy makes the decoy name in the home, exclusively and without following a link, given to the user by its
+// descriptor, 0600, of key-shaped random text, and returns its stat.
+func placeDecoy(home *os.Root, name string, a Account) (fs.FileInfo, error) {
 	f, err := home.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, unnamed(err)
