@@ -24,6 +24,12 @@ const decoyDone = "installed and enabled, nothing started. Reboot to load the de
 	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file." +
 	"\nreboot now: the decoys are readable without an alert until the rules load"
 
+// decoyTraverse is the command that gives the service traverse on home. Root never changes the home's permissions, so
+// no change racing the install can widen them; the home's owner runs it (ADR 0087 point 1).
+func decoyTraverse(home string) string {
+	return "as the home's owner, without root: setfacl -m u:balistid-decoy:--x " + home
+}
+
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
 	cfg := install.DefaultConfig()
@@ -73,6 +79,11 @@ func run(ctx context.Context, args []string, euid int) int {
 			return 1 // Decoy logged the reason
 		}
 		fmt.Println(decoyDone)
+		home := "~" + args[2] // the shell's name for the user's home, should passwd no longer answer
+		if a, err := cfg.LookupAccount(args[2]); err == nil {
+			home = a.Home
+		}
+		fmt.Println(decoyTraverse(home))
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "runner":
 		if euid != 0 {
