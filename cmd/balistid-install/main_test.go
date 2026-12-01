@@ -42,9 +42,13 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 }
 
 // The decoys' install names the topic's file and never holds the topic: root reads it with the phone in hand.
+// It says whether the topic is the one the phone follows or a new one to subscribe to.
 func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
-	if install.DecoyTopic != "/var/lib/balistid-decoy/topic" || !strings.Contains(decoyDone, " "+install.DecoyTopic+" ") ||
-		!strings.Contains(decoyDone, "nothing started") {
-		t.Fatalf("%q", decoyDone)
+	for newTopic, want := range map[bool]string{true: "Topic new, subscribe again", false: "Topic kept"} {
+		done := decoyDone(newTopic)
+		if install.DecoyTopic != "/var/lib/balistid-decoy/topic" || !strings.Contains(done, " "+install.DecoyTopic) ||
+			!strings.Contains(done, "nothing started") || !strings.Contains(done, want) {
+			t.Fatalf("%v: %q", newTopic, done)
+		}
 	}
 }
