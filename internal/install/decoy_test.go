@@ -265,7 +265,7 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	if again.Decoys[0].Ino == gone.Ino && again.Decoys[1].Ino == swapped.Ino {
 		t.Error("the state was not rewritten")
 	}
-	if b := readFile(t, h, gone.Path); !pemShaped.Match(b) {
+	if b := readFile(t, h, gone.Path); !shapeOf(path.Base(gone.Path)).Match(b) {
 		t.Errorf("the deleted decoy made again: %q", b)
 	}
 	if string(readFile(t, h, swapped.Path)) != "a swapped decoy\n" {
