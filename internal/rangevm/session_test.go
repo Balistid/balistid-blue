@@ -1992,3 +1992,27 @@ func TestBuildImageEndsWhenAFailedTryIsNotRemoved(t *testing.T) {
 		t.Errorf("%d tries, %v, log %q", tries, err, log.String())
 	}
 }
+
+// The decoy service's unit and sysusers file go into the image where balistid-install places them on a host, readable
+// by every user and writable by root alone, as systemd's own files are.
+func TestImageCarriesTheDecoyService(t *testing.T) {
+	type entry struct {
+		dst  string
+		mode os.FileMode
+	}
+	want := map[string]entry{
+		"deploy/decoy/balistid-decoy.service": {"usr/lib/systemd/system/balistid-decoy.service", 0o644},
+		"deploy/decoy/sysusers.conf":          {"usr/lib/sysusers.d/balistid-decoy.conf", 0o644},
+	}
+	for _, f := range imageFiles {
+		if w, ok := want[f.src]; ok {
+			if got := (entry{f.dst, f.mode}); got != w {
+				t.Errorf("%s: %s %o, want %s %o", f.src, got.dst, got.mode, w.dst, w.mode)
+			}
+			delete(want, f.src)
+		}
+	}
+	for src := range want {
+		t.Errorf("%s is not in the image", src)
+	}
+}
