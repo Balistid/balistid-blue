@@ -69,7 +69,7 @@ func soundHealth(run StatusRun) string {
 }
 
 const installedUnits = "balistid-announce-suspend.service,balistid-announce.service,balistid-auditstat.service," +
-	"balistid-collector.service,balistid-collector.socket,balistid-ledger.service,balistid-net.service," +
+	"balistid-collector.service,balistid-collector.socket,balistid-decoy.service,balistid-ledger.service,balistid-net.service," +
 	"balistid-pi-failed.service,balistid-pi.service,balistid-range-guest.service,balistid-range-store.service," +
 	"balistid-relay.service"
 
