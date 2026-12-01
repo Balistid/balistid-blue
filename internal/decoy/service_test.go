@@ -50,9 +50,11 @@ func (c *clock) add(d time.Duration) {
 type outbox struct {
 	texts []string
 	fail  bool
+	tries int
 }
 
 func (o *outbox) Send(_ context.Context, text string) error {
+	o.tries++
 	if o.fail {
 		return errors.New("no answer")
 	}
@@ -661,32 +663,78 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	}
 }
 
-func TestAnUndeliveredMessageFailsTheTestUntilItGoesOut(t *testing.T) {
+// A send that failed fails the next test even once the alert went out late; only an accepted test message clears it,
+// and a pass whose own send failed is never sent again as a pass.
+func TestAFailedSendFailsTheNextTest(t *testing.T) {
 	u := newUnit(t)
+	take := func(why string, want ...string) {
+		t.Helper()
+		if got := u.out.take(); !same(got, want) {
+			t.Fatalf("%s: %q, want %q", why, got, want)
+		}
+	}
 	u.out.fail = true
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
+	u.out.fail = false
+	u.clock.add(spacing)
+	u.tick(t)
+	take("the touch at its window's end", "shadow: decoy 1 touched 1 more time")
 	u.startTest(t)
 	u.tick(t)
-	if got := u.out.take(); got != nil {
-		t.Fatalf("delivered during the outage: %q", got)
+	take("the test after a recovered failure", "shadow: test failed "+u.execs[0]+" unsent message (restarted)")
+	u.clock.set(at(2, 11, 0, 0))
+	u.tick(t)
+	u.tick(t)
+	take("the next test", "shadow: test passed "+u.execs[1])
+	u.clock.set(at(3, 11, 0, 0))
+	u.tick(t)
+	u.out.fail = true
+	u.tick(t)
+	u.out.fail = false
+	u.clock.add(spacing)
+	u.tick(t)
+	take("a pass whose send failed")
+	u.clock.set(at(4, 11, 0, 0))
+	u.tick(t)
+	u.tick(t)
+	take("the test after it", "shadow: test failed "+u.execs[3]+" unsent message")
+	u.clock.set(at(5, 11, 0, 0))
+	u.tick(t)
+	u.tick(t)
+	take("then", "shadow: test passed "+u.execs[4])
+}
+
+// Each watched keeps its own count through failed sends and posts at most once a tick, at its window's end.
+func TestFailedAlertsKeepTheirCountsAndPostOnceEachPerTick(t *testing.T) {
+	u := newUnit(t)
+	u.out.fail = true
+	for range 5 {
+		u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
+	}
+	for range 3 {
+		u.record(t, opened(t, u.f.st.Decoys[1].Path, "cat"))
+	}
+	u.s.gap(t.Context(), gapCut)
+	if u.out.tries != 3 {
+		t.Fatalf("%d tries for three alerts", u.out.tries)
+	}
+	u.clock.add(spacing)
+	u.tick(t)
+	if u.out.tries != 6 {
+		t.Fatalf("%d tries after one tick at the windows' end, want one more each", u.out.tries)
 	}
 	u.out.fail = false
-	u.clock.add(retrySpacing - time.Second)
+	u.clock.add(spacing - time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
-		t.Fatalf("retried within the spacing: %q", got)
+		t.Fatalf("retried within the window: %q", got)
 	}
 	u.clock.add(time.Second)
 	u.tick(t)
-	want := []string{"shadow: decoy 1 touched", "shadow: test failed " + u.execs[0] + " unsent message (restarted)"}
+	want := []string{"shadow: decoy 1 touched 5 more times", "shadow: decoy 2 touched 3 more times",
+		"shadow: gap in laurel's file cut line 1 more time"}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("after the outage: %q, want %q", got, want)
-	}
-	u.clock.set(at(2, 11, 0, 0)) // delivered late: no cause for the next test
-	u.tick(t)
-	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[1]}) {
-		t.Fatalf("the next day: %q", got)
 	}
 }
 
@@ -738,60 +786,10 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 		}
 	}
 	for _, text := range []string{"shadow: decoy 1 touched", "shadow: decoy record unmatched",
-		"shadow: gap in laurel's file cut line", "shadow: test passed " + u.execs[1]} {
+		"shadow: gap in laurel's file cut line 1 more time", "shadow: test passed " + u.execs[1]} {
 		if !sent[text] {
 			t.Errorf("no sent line for %q", text)
 		}
-	}
-}
-
-func TestAGapAndATestPassAreRetried(t *testing.T) {
-	u := newUnit(t)
-	u.out.fail = true
-	u.s.gap(t.Context(), gapCut)
-	u.out.fail = false
-	u.clock.add(retrySpacing)
-	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file cut line"}) {
-		t.Fatalf("the gap after the outage: %q", got)
-	}
-	u.startTest(t)
-	u.out.fail = true
-	u.tick(t)
-	u.out.fail = false
-	u.clock.add(retrySpacing)
-	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test failed " + u.execs[0] + " gap: cut line (restarted)"}) {
-		t.Fatalf("the test after the outage: %q", got)
-	}
-	u.clock.set(at(2, 11, 0, 0))
-	u.tick(t)
-	u.out.fail = true
-	u.tick(t)
-	u.out.fail = false
-	u.clock.add(retrySpacing)
-	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[1]}) {
-		t.Fatalf("a test pass after the outage: %q", got)
-	}
-}
-
-func TestTheOutboxKeepsTheLatestAndCountsTheDropped(t *testing.T) {
-	u := newUnit(t)
-	u.out.fail = true
-	for i := range outboxCap + 5 {
-		u.s.send(t.Context(), fmt.Sprintf("shadow: m%d", i))
-	}
-	if len(u.s.outbox) != outboxCap {
-		t.Fatalf("%d messages kept, want %d", len(u.s.outbox), outboxCap)
-	}
-	u.out.fail = false
-	u.clock.add(retrySpacing)
-	u.tick(t)
-	got := u.out.take()
-	if len(got) != outboxCap || got[0] != "shadow: m5 (5 older messages dropped)" || got[1] != "shadow: m6" ||
-		got[outboxCap-1] != fmt.Sprintf("shadow: m%d", outboxCap+4) || len(u.s.outbox) != 0 {
-		t.Fatalf("delivered %q, left %d", got, len(u.s.outbox))
 	}
 }
 
