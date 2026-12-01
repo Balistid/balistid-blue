@@ -86,11 +86,10 @@ type decoyPlan struct {
 // the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic, the rules and the ACL. It
 // enables the unit and starts nothing: the reboot loads the rules. Every outcome is logged, with no decoy's path.
-// newTopic reports an install that drew the topic, which the phone must subscribe to again.
-func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (newTopic bool, err error) {
+func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false
-	newTopic, err = installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
+	err := installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
 	switch {
 	case err != nil && writing:
 		d.Outcome, d.Reason = "stopped", err.Error()
@@ -98,73 +97,72 @@ func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (newT
 		d.Outcome, d.Reason = "refused", err.Error()
 	}
 	cfg.Log(ctx, d)
-	return newTopic, err
+	return err
 }
 
-func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) (bool, error) {
+func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) error {
 	host, err := os.OpenRoot(cfg.Root)
 	if err != nil {
-		return false, fmt.Errorf("open the root: %w", err)
+		return fmt.Errorf("open the root: %w", err)
 	}
 	defer host.Close() //nolint:errcheck // every write is synced
 	c := decoyComponent
 	r, err := c.released(ctx, cfg, host, dir, fingerprint, d)
 	if err != nil {
-		return false, err
+		return err
 	}
 	acct, err := decoyAccount(cfg, user)
 	if err != nil {
-		return false, err
+		return err
 	}
 	for _, prog := range decoyPrograms {
 		if err := rootProgram(cfg, host, prog); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
-		return false, err
+		return err
 	}
 	absent, err := preflight(cfg, host, c, 0, nil, r)
 	if err != nil {
-		return false, err
+		return err
 	}
 	home, err := openHome(cfg, host, acct)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer home.Close() //nolint:errcheck // every write is synced
-	if err := homeACL(cfg, filepath.Join(cfg.Root, acct.Home)); err != nil {
-		return false, err
-	}
 	p, err := planDecoys(cfg, host, home, acct)
 	if err != nil {
-		return false, err
+		return err
 	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
-		return false, err
+		return err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
-		return false, err
+		return err
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-sysusers", "/etc/sysusers.d/balistid-decoy.conf"},
 		[]string{"/usr/bin/systemd-tmpfiles", "--create", "/etc/tmpfiles.d/balistid-decoy.conf"}); err != nil {
-		return false, err
+		return err
 	}
 	if err := p.place(cfg, host, home); err != nil {
-		return false, err
+		return err
 	}
+	// Not -n: on a home without an ACL it makes mask::---, which leaves the entry no traverse. The maintainer owns the
+	// home's ACL, and a mask that takes x away fails the daily test as "unreachable (acl)".
 	if err := runAll(ctx, cfg, []string{"/" + setfacl, "-m", "u:" + decoyGroup + ":--x", "--", acct.Home},
 		[]string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
-		return false, err
+		return err
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
-		return false, fmt.Errorf("step check after the reload: %w", err)
+		return fmt.Errorf("step check after the reload: %w", err)
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
-		return false, err
+		return err
 	}
-	return !p.topic, c.writeInstaller(host, r)
+	return c.writeInstaller(host, r)
 }
 
 // decoyAccount is a regular user by a plain name, never root or a system account, whose home the audit rules can
