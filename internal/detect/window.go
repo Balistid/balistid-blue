@@ -163,12 +163,11 @@ func checkRecords(in windowInput, r result, jobUID string) (Reason, []object) {
 	}
 	var events []object
 	for _, line := range bytes.Split(raw[:len(raw)-1], []byte("\n")) {
-		v, err := decode(line, true)
+		ev, err := DecodeRecord(line)
 		if errors.Is(err, errRepeated) {
 			return ReasonDuplicateKey, nil
 		}
-		ev, isObject := v.(object) // a line that does not decode is nil
-		if !isObject {
+		if err != nil {
 			return ReasonLaurelLine, nil
 		}
 		events = append(events, ev)

@@ -38,6 +38,21 @@ func decode(data []byte, sameDup bool) (any, error) {
 	return walk(dec, nextToken(dec), sameDup)
 }
 
+// DecodeRecord reads one line of Laurel's file as the lab reads a window's records: one JSON object, decoded by
+// decode with Laurel's same-value repeats kept once (ADR 0079 point 3). A key repeated with another value gives
+// an error that wraps errRepeated.
+func DecodeRecord(line []byte) (map[string]any, error) {
+	v, err := decode(line, true)
+	if err != nil {
+		return nil, err
+	}
+	ev, ok := v.(object)
+	if !ok {
+		return nil, errors.New("a record is one JSON object")
+	}
+	return ev, nil
+}
+
 // nextToken is the decoder's next token; json.Valid held, so it has one.
 func nextToken(dec *json.Decoder) json.Token {
 	t, _ := dec.Token() // json.Valid held: no token can fail

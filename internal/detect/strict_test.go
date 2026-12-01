@@ -141,3 +141,18 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeRecord(t *testing.T) {
+	ev, err := DecodeRecord([]byte(`{"SYSCALL":{"key":"k"},"a":1,"a":1}`))
+	if err != nil || len(ev) != 2 || ev["a"].(json.Number) != "1" || ev["SYSCALL"].(object)["key"] != "k" {
+		t.Fatalf("a record: %#v, %v", ev, err)
+	}
+	if _, err := DecodeRecord([]byte(`{"a":1,"a":2}`)); !errors.Is(err, errRepeated) {
+		t.Errorf("a key repeated with another value: %v", err)
+	}
+	for _, in := range []string{`[{"a":1}]`, `"x"`, `null`, `{"a":1}{"b":2}`, `{"a":`, "{\"a\":\"\xff\"}", ``} {
+		if ev, err := DecodeRecord([]byte(in)); err == nil || ev != nil {
+			t.Errorf("DecodeRecord(%q): %#v, %v; want an error", in, ev, err)
+		}
+	}
+}
