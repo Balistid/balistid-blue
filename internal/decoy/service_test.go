@@ -216,29 +216,28 @@ func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	}
 }
 
-// The installer draws the test decoy until its inode is no decoy's (test_ino), so a record of its path still goes
-// through the decoy rules: one on a decoy's inode is that decoy's.
-func TestTheTestDecoysPathOnADecoysInode(t *testing.T) {
+// The test decoy's directory lies on another subvolume, where its inode may be a decoy's: a record that reads only
+// the test file, with that directory as its PARENT item, is the test's or a logged read, never a decoy alert.
+func TestTheTestDecoysDirectoryOnADecoysInode(t *testing.T) {
 	u := newUnit(t)
 	one := u.f.st.Decoys[0]
-	u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, "cat"))
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
-		t.Fatalf("the test path on a decoy's inode: %q", got)
+	inParent := func(title string) string {
+		line := rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, title)
+		return strings.Replace(line, `"inode":2,`, fmt.Sprintf(`"inode":%d,`, one.Ino), 1)
 	}
-	u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, "cat"))
-	u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, "cat"))
+	u.record(t, inParent("cat"))
+	u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, "cat"))
 	if got := u.out.take(); got != nil {
 		t.Fatalf("a read of the test decoy outside a test: %q", got)
 	}
 	u.onExec = func(nonce string) error {
-		u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, nonce))
-		u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, nonce))
+		u.record(t, inParent(nonce))
 		return nil
 	}
 	u.startTest(t)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: test passed " + u.execs[0] + " (restarted)"}) {
-		t.Fatalf("a test whose path was also read on a decoy's inode: %q", got)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("the test's record with a decoy's parent inode: %q", got)
 	}
 }
 

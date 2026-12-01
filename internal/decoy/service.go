@@ -167,9 +167,15 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.gap(ctx, gapDecode)
 		return
 	}
-	seen := s.test != nil && s.test.rule.Holds(ev)
-	if seen {
-		s.test.seen = true
+	// The test decoy's directory is on another subvolume, where an inode of its PATH items may be a decoy's; only root
+	// and the service's uid write beside it, so no watched user can rename a decoy onto its path.
+	if s.testPath.Holds(ev) {
+		if s.test != nil && s.test.rule.Holds(ev) {
+			s.test.seen = true
+			return
+		}
+		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
+		return
 	}
 	matched := false
 	for i := range s.decoys {
@@ -180,9 +186,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 	}
 	switch {
-	case matched || seen:
-	case s.testPath.Holds(ev):
-		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
+	case matched:
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy")
 		s.touched(ctx, &s.unmatched)
