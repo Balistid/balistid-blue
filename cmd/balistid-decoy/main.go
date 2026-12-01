@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -29,22 +30,38 @@ const (
 	maxHeader   = 16 << 10
 )
 
-func main() { os.Exit(run(os.Args[1:])) }
+// host is what the command reads of the machine: the installer's state and topic, of owner, Laurel's log, its own
+// binary and ntfy's base. main fills it; tests point it at their own files.
+type host struct {
+	state, topic, log, bin, base string
+	owner                        decoy.Owner
+	stderr                       io.Writer
+}
 
-func run(args []string) int {
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	bin, err := os.Executable()
+	if err != nil {
+		bin = "" // not absolute, so serve refuses it
+	}
+	code := run(ctx, os.Args[1:], host{state: stateFile, topic: topicFile, log: laurelLog, bin: bin, base: decoy.NtfyURL,
+		owner: owner(), stderr: os.Stderr})
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, h host) int {
+	log := slog.New(slog.NewJSONHandler(h.stderr, nil))
 	slog.SetDefault(log)
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(memLimit)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	var err error
 	switch {
 	case len(args) == 0:
-		err = serve(ctx)
+		err = serve(ctx, h)
 	case len(args) == 2 && args[0] == "probe":
-		err = decoy.Probe(ctx, stateFile, owner(), args[1]) //nolint:gosec // G602: this case holds only when len(args) == 2
+		err = decoy.Probe(ctx, h.state, h.owner, args[1]) //nolint:gosec // G602: this case holds only when len(args) == 2
 	default:
 		log.Error("usage: balistid-decoy [probe <nonce>]")
 		return 2
@@ -56,25 +73,28 @@ func run(args []string) int {
 	return 0
 }
 
-func serve(ctx context.Context) error {
-	st, err := decoy.LoadState(stateFile, owner())
+func serve(ctx context.Context, h host) error {
+	st, err := decoy.LoadState(h.state, h.owner)
 	if err != nil {
 		return err //nolint:wrapcheck // decoy errors carry their context
 	}
-	topic, err := decoy.LoadTopic(topicFile, owner())
+	topic, err := decoy.LoadTopic(h.topic, h.owner)
 	if err != nil {
 		return err //nolint:wrapcheck // as above
 	}
-	send, err := decoy.NewNtfy(decoy.NtfyURL, topic, newClient())
+	send, err := decoy.NewNtfy(h.base, topic, newClient())
 	if err != nil {
 		return err //nolint:wrapcheck // as above
 	}
-	bin, err := os.Executable()
-	if err != nil || !filepath.IsAbs(bin) {
+	if !filepath.IsAbs(h.bin) {
 		return errors.New("decoy: no absolute path of its own binary")
 	}
-	return decoy.Run(ctx, decoy.Config{State: st, Log: laurelLog, Bin: bin, Now: time.Now, Poll: poll, Silence: decoy.SilenceLimit, Send: send, //nolint:wrapcheck // as above
-		Exec: decoy.RunProbe})
+	return decoy.Run(ctx, config(h, st, send)) //nolint:wrapcheck // as above
+}
+
+func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
+	return decoy.Config{State: st, Log: h.log, Bin: h.bin, Now: time.Now, Poll: poll, Silence: decoy.SilenceLimit, Send: send,
+		Exec: decoy.RunProbe}
 }
 
 // owner of the state and the topic: the installer, as root, with the service's own group.
