@@ -58,7 +58,8 @@ const (
 var decoyPrograms = []string{setfacl, "usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfiles", "usr/bin/systemctl"}
 
 // The decoys' names are composed of a stem, a date or version tag drawn at install and a suffix, with a leading dot
-// or not. The repository holds the parts, so an agent can guess the pattern, but it cannot list the names to avoid.
+// or not. The repository holds the parts, so an agent that reads it can match the pattern against a home listing;
+// the drawn tag only stops a fixed list of names (ADR 0087, residual).
 var (
 	decoyStems = []string{"aws", "gcp", "azure", "github", "gitlab", "deploy", "prod", "backup", "vault", "stripe",
 		"openai", "npm", "docker", "kube", "db", "admin", "server", "api", "s3", "ci", "ssh", "signing", "release", "staging"}
