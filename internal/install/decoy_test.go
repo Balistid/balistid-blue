@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -579,6 +580,61 @@ func TestDecoyStopsOnAFailedStep(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(h.cfg.Root, "usr/local/lib/balistid/balistid-install")); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s: the installer replaced itself: %v", step, err)
 		}
+	}
+}
+
+// acl is a POSIX ACL attribute: version 2, then each entry's tag, permissions and id, in the kernel's order.
+func acl(entries ...[3]uint32) []byte {
+	b := binary.LittleEndian.AppendUint32(nil, 2)
+	for _, e := range entries {
+		b = binary.LittleEndian.AppendUint16(b, uint16(e[0])) //nolint:gosec // a tag
+		b = binary.LittleEndian.AppendUint16(b, uint16(e[1])) //nolint:gosec // permissions
+		b = binary.LittleEndian.AppendUint32(b, e[2])
+	}
+	return b
+}
+
+// setACL gives the fake home the attribute name, as setfacl would; a filesystem without ACLs skips the test.
+func setACL(t *testing.T, h *fakeHost, name string, attr []byte) {
+	t.Helper()
+	if err := syscall.Setxattr(inHome(h, fakeHome), name, attr, 0); err != nil {
+		if errors.Is(err, syscall.EOPNOTSUPP) {
+			t.Skip("no POSIX ACL here:", err)
+		}
+		t.Fatal(err)
+	}
+}
+
+// setfacl -m recomputes the mask, so it would widen an entry the mask holds back: a home with an ACL passes only as
+// an earlier install leaves it, owner, group ---, the service's --x, a mask of --x and other; anything else refuses
+// before the first write, naming the attribute.
+func TestDecoyRefusesAHomeACLItCouldWiden(t *testing.T) {
+	const undef = 0xffffffff
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the test's own ids
+	ours := func(group, mask uint32) []byte {
+		return acl([3]uint32{0x01, 7, undef}, [3]uint32{0x02, 1, uid}, [3]uint32{0x04, group, undef},
+			[3]uint32{0x10, mask, undef}, [3]uint32{0x20, 0, undef})
+	}
+	h, s := newDecoyHost(t)
+	setACL(t, h, "system.posix_acl_access", ours(0, 1))
+	h.refusedDecoys(t, s, "an ACL before the service's user exists", "system.posix_acl_access")
+	h, s = newDecoyHost(t)
+	setACL(t, h, "system.posix_acl_default", acl([3]uint32{0x01, 7, undef}, [3]uint32{0x04, 0, undef}, [3]uint32{0x20, 0, undef}))
+	h.refusedDecoys(t, s, "a default ACL", "system.posix_acl_default")
+	h, s = newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	setACL(t, h, "system.posix_acl_access", ours(0, 1))
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatalf("what an earlier install leaves: %v", err)
+	}
+	for label, attr := range map[string][]byte{
+		"a masked group entry": acl([3]uint32{0x01, 7, undef}, [3]uint32{0x02, 1, uid}, [3]uint32{0x04, 0, undef},
+			[3]uint32{0x08, 7, gid}, [3]uint32{0x10, 1, undef}, [3]uint32{0x20, 0, undef}),
+		"a mask of rwx":        ours(0, 7),
+		"a group held by mask": ours(7, 1),
+	} {
+		setACL(t, h, "system.posix_acl_access", attr)
+		h.refusedDecoys(t, s, label, "system.posix_acl_access")
 	}
 }
 
