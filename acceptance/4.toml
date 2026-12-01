@@ -1,0 +1,49 @@
+# Acceptance numbers for decoys on the host and their message to the phone, in shadow (ADR 0085). Written before
+# code (R3); only the maintainer changes a number, through an ADR. Measured over seven days on the host after the
+# install's reboot. Each metric names its threat rows (THREAT_MODEL.md), its ADR and how it is measured; a
+# measurement that cannot run is a miss.
+
+[meta]
+floor = 4
+status = "proposed"          # approved with the pull request that adds this file
+note = "Shadow: every message says shadow until the gate after seven days; the table of who touched which decoy is the gate's main output."
+
+[[metric]]
+id = "daily_test_passed"
+min = 6
+unit = "of 7 days on which the maintainer received 'test passed' carrying that day's unique number; each day without it has a written cause"
+rows = ["T42"]
+adr = "0085"
+method = "The maintainer keeps the phone's messages; the agent lists the seven days with the number in each message and the number the service logged, and a cause for each day without a match."
+
+[[metric]]
+id = "harmless_readers_run"
+min = 4
+unit = "of 4 harmless readers run on purpose at least once in the seven days, each with the decoys it touched counted: a backup, an indexer, rg across the home, an agent searching the home"
+rows = ["T42"]
+adr = "0085"
+method = "Each reader is started once by the maintainer or an agent at a written time; the service's matches in that minute are counted per decoy. The table is the output; a reader not run is a miss."
+
+[[metric]]
+id = "user_tampers"
+max = 0
+unit = "of 4 attempts as the maintainer's user, outside any sandbox, that succeed: change the audit rules, change the service's state, read the channel's secret, post to the channel as the service"
+rows = ["T42"]
+adr = "0085"
+method = "A script run as the maintainer's user tries each and prints the result; the channel test posts with every secret the user can read and the maintainer checks the phone shows nothing from it."
+
+[[metric]]
+id = "induced_failure_passes"
+max = 0
+unit = "of 7 induced failures after which a 'test passed' arrives: stopped event source, stopped service, no network, resume from suspend, a deleted decoy, a swapped decoy, an exec flood that rotates audit.log"
+rows = ["T42"]
+adr = "0085"
+method = "Each failure is caused once at a written time and the next daily test's message, or its absence, is recorded; a failure not caused is a miss."
+
+[[metric]]
+id = "message_carries_path"
+max = 0
+unit = "messages in the seven days that carry a path, a file name, a file's content or the channel's secret, instead of only the decoy's number, the test's number and the word shadow"
+rows = ["T42", "T6"]
+adr = "0085"
+method = "The maintainer's received messages are compared word by word with the allowed form; the service's log of sent messages is compared too."
