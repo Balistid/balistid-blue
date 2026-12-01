@@ -28,11 +28,12 @@ writes one rotated file that no user can read, and 30 of 30 probes found their s
 
 ## Next step
 1. After the merge: `balistid-install verify decoy <dir>`, one signed install as root, `getfacl -p ~` shows
-   `user:balistid-decoy:--x`, a reboot, `auditctl -l` holds one rule per decoy plus the test's, "test passed" on the
-   phone; then seven days of shadow (`acceptance/4.toml`).
+   `user:balistid-decoy:--x`, a reboot, `auditctl -l` holds three rules per decoy and two for the test decoy (the
+   open rule with `-S` and `path=` is not loaded anywhere yet), "test passed" on the phone; then seven days of shadow.
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
 
 ## Open decisions (maintainer)
-- Approve this pull request (owned: CODEOWNERS, the installer, the decoy service, `deploy/decoy`, gates, T42).
+- Approve this pull request (owned: CODEOWNERS, the installer, the decoy service, `deploy/decoy`, gates, T42) and
+  ADR 0087 point 2, changed here: open and write rules instead of `perm=rwa`, so `ls -l` of the home is no record.
 - Run `verify` from a clean checkout and sign the results tag (ADR 0077 point 6).
 - #202 (default caps) and #240 (other rules files) wait with the frozen recorder (ADR 0076).
