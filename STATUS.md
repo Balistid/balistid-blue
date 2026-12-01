@@ -22,6 +22,7 @@ writes one rotated file that no user can read, and 30 of 30 probes found their s
 ## Done in the last sessions
 - This pull request: `balistid-decoy` (matching shared with the lab through `internal/detect`), its unit and user,
   ADR 0087 (traverse-only ACL on the home, rules on read, write and attribute, decoys matched by inode).
+- #332: the pilot's data moved to the lab repository; floor 1 is measured there (ADR 0086).
 - #331: ADR 0085, `acceptance/4.toml` and T42. #329: `balistid status record` (not installed yet).
 - #326: `acceptance/3.toml` on the host: probes 30 of 30 met; the light following the record 1 of 2, kept missed.
 
