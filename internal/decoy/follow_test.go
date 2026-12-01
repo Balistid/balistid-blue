@@ -460,23 +460,22 @@ func TestFollowerOverlongLineKeepsOnlyItsTail(t *testing.T) {
 	}
 }
 
-// A file shorter than its size at the follower's seek, as Laurel's file truncated between the two, is not followed:
-// the read of its last byte meets EOF, which Run sends as a gap. sysfs makes it so at once: it reports 4096 bytes and
-// holds a few.
-func TestFollowerRefusesAFileShorterThanItsSize(t *testing.T) {
-	const p = "/sys/kernel/uevent_seqnum"
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		t.Skip("no sysfs")
+// A file that shrank between the follower's seek to its end and its read of the last byte, as Laurel's file truncated
+// between the two, is not followed: the read meets EOF, which Run sends as a gap.
+func TestFollowerRefusesAFileThatShrankAfterItsSeek(t *testing.T) {
+	f := newFixture(t)
+	appendTo(t, f.log, "a line\n")
+	afterSeek = func() {
+		if err := os.Truncate(f.log, 0); err != nil {
+			t.Error(err)
+		}
 	}
-	if b, err := os.ReadFile(p); err != nil || int64(len(b)) >= fi.Size() {
-		t.Skip("sysfs gives its whole size here")
-	}
-	fl, err := openFollower(p)
+	t.Cleanup(func() { afterSeek = nil })
+	fl, err := openFollower(f.log)
 	if fl != nil {
 		fl.close()
 	}
 	if !errors.Is(err, io.EOF) {
-		t.Fatalf("a file shorter than its size: %v", err)
+		t.Fatalf("a file that shrank after the seek: %v", err)
 	}
 }

@@ -21,6 +21,9 @@ const (
 // marker is the decoy rules' audit key (ADR 0085 point 1): only a line that holds it is decoded.
 var marker = []byte(auditKey)
 
+// afterSeek is a test's hook between openFollower's seek to the end and its read of the last byte; nil on the host.
+var afterSeek func()
+
 // Causes of a gap: a stretch of Laurel's file the service could not read for decoys.
 const (
 	gapOverlong = "overlong line"
@@ -50,6 +53,9 @@ func openFollower(path string) (*follower, error) {
 	fl := &follower{path: path, f: f, ino: ino, buf: make([]byte, readChunk)}
 	last := []byte{'\n'}
 	end, err := f.Seek(0, io.SeekEnd)
+	if afterSeek != nil {
+		afterSeek()
+	}
 	if end > 0 { // Seek returns 0 with its error
 		_, err = f.ReadAt(last, end-1)
 	}
