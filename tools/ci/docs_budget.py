@@ -25,7 +25,7 @@ from pathlib import Path
 DOCS: tuple[tuple[str, int], ...] = (
     ("README.md", 120),
     ("SECURITY.md", 60),
-    ("THREAT_MODEL.md", 127),  # ADR 0014, 0049, 0077, 0082, 0083
+    ("THREAT_MODEL.md", 131),  # ADR 0014, 0049, 0077, 0082, 0083, 0085
     ("ENGINEERING.md", 160),
     ("CLAUDE.md", 80),
     ("AGENTS.md", 60),
