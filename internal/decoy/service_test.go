@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -53,7 +54,10 @@ type outbox struct {
 	tries int
 }
 
-func (o *outbox) Send(_ context.Context, text string) error {
+func (o *outbox) Send(ctx context.Context, text string) error {
+	if ctx == nil {
+		lostCtx.Store(true)
+	}
 	o.tries++
 	if o.fail {
 		return errors.New("no answer")
@@ -87,6 +91,13 @@ func opened(t *testing.T, p, title string) string {
 // superDev is the device a btrfs kernel records for every file of the filesystem, which no stat returns.
 const superDev = "00:1f"
 
+// The service's timings, written here apart from its constants, so a changed constant fails a test.
+const (
+	wantSpacing = 10 * time.Minute // between two messages of one decoy
+	wantWait    = 60 * time.Second // the daily test's wait for its record
+	wantSilence = 60 * time.Second // Laurel's longest silence
+)
+
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
 type unit struct {
 	f      *fixture
@@ -109,8 +120,8 @@ func newUnit(t *testing.T) *unit {
 			if b != bin || ctx.Err() != nil {
 				t.Errorf("exec %s, ctx %v", b, ctx.Err())
 			}
-			if _, ok := ctx.Deadline(); !ok {
-				t.Error("the probe runs without a deadline")
+			if d, ok := ctx.Deadline(); !ok || time.Until(d) > 10*time.Second || time.Until(d) < 9*time.Second {
+				t.Error("the probe runs without its deadline of 10 s")
 			}
 			u.execs = append(u.execs, nonce)
 			return u.onExec(nonce)
@@ -146,7 +157,7 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	two, one := u.f.st.Decoys[1].Path, u.f.st.Decoys[0].Path
 	u.record(t, opened(t, two, "cat"))
 	u.record(t, opened(t, two, "cat"))
-	u.clock.add(spacing - time.Second)
+	u.clock.add(wantSpacing - time.Second)
 	u.record(t, opened(t, two, "rg"))
 	u.record(t, opened(t, one, "rg"))
 	u.tick(t)
@@ -163,20 +174,20 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u.tick(t)
 	expect("the window's end", "shadow: decoy 2 touched 2 more times")
 	u.record(t, opened(t, two, "cat"))
-	u.clock.add(spacing - time.Second)
+	u.clock.add(wantSpacing - time.Second)
 	u.tick(t)
 	expect("within the next window")
 	u.clock.add(time.Second)
 	u.tick(t)
 	u.tick(t)
 	expect("the next window's end", "shadow: decoy 2 touched 1 more time")
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.tick(t)
 	u.record(t, opened(t, two, "cat"))
 	expect("a read after a quiet window", "shadow: decoy 2 touched")
 	u.record(t, opened(t, two, "cat"))
 	u.record(t, opened(t, two, "cat"))
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.record(t, opened(t, two, "cat")) // the window ended, but no tick ran before this read
 	expect("a read before the window's end was sent", "shadow: decoy 2 touched 3 more times")
 }
@@ -187,7 +198,7 @@ func TestUnmatchedRecordsHeldBackAreSent(t *testing.T) {
 	u.record(t, line)
 	u.record(t, line)
 	u.record(t, line)
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched", "shadow: decoy record unmatched 2 more times"}) {
 		t.Fatalf("got %q", got)
@@ -201,7 +212,7 @@ func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
 		t.Fatalf("a relative open: %q", got)
 	}
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.record(t, rec(auditKey, two.Path, two.Ino, "00:36", "cat")) // the subvolume's device stat gives, as another kernel
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
 		t.Fatalf("another device: %q", got)
@@ -232,7 +243,7 @@ func TestADecoysInodeUnderTheTestPathAlerts(t *testing.T) {
 	if got := u.out.take(); got != nil {
 		t.Fatalf("a read of the test path outside a test, on no decoy's inode: %q", got)
 	}
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.onExec = func(nonce string) error {
 		u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, nonce))
 		if got := u.out.take(); got != nil {
@@ -261,7 +272,7 @@ func TestADecoyRecordOfNoDecoyIsUnmatched(t *testing.T) {
 			if got := u.out.take(); !same(got, []string{"shadow: decoy record unmatched"}) {
 				t.Fatalf("got %q", got)
 			}
-			u.clock.add(spacing)
+			u.clock.add(wantSpacing)
 			u.record(t, line(u))
 			if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "shadow: decoy record unmatched") {
 				t.Fatalf("after the spacing: %q", got)
@@ -323,6 +334,11 @@ func TestDailyTestAtElevenUTC(t *testing.T) {
 	u.clock.set(at(2, 11, 0, 0))
 	runs(5, "at the set-back clock's next 11:00")
 	passed("")
+	u.clock.set(at(2, 10, 59, 59)) // set back by a second more than a day before the next test
+	runs(5, "after the clock went back by a day")
+	u.clock.set(at(2, 11, 0, 0))
+	runs(6, "at the set-back clock's 11:00 again")
+	passed("")
 }
 
 func TestNextTest(t *testing.T) {
@@ -349,7 +365,7 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 	var late string
 	u.onExec = func(nonce string) error { late = nonce; return nil }
 	u.startTest(t)
-	u.clock.add(testWait - time.Second)
+	u.clock.add(wantWait - time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
 		t.Fatalf("finished early: %q", got)
@@ -435,7 +451,7 @@ func TestDailyTestFails(t *testing.T) {
 			u := newUnit(t)
 			c.setup(t, u)
 			u.startTest(t)
-			u.clock.add(testWait)
+			u.clock.add(wantWait)
 			u.tick(t)
 			if got := u.out.take(); !same(got, []string{"shadow: test failed " + u.execs[0] + " " + c.cause + " (restarted)"}) {
 				t.Fatalf("got %q", got)
@@ -449,7 +465,7 @@ func TestAGapIsSentSpacedPerCause(t *testing.T) {
 	u.gap(t, gapOverlong, true)
 	u.gap(t, gapOverlong, false)
 	u.gap(t, gapSkipped, true)
-	u.clock.add(spacing - time.Second)
+	u.clock.add(wantSpacing - time.Second)
 	u.gap(t, gapOverlong, false)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
@@ -491,7 +507,7 @@ func remove(t *testing.T, p string) {
 func TestRunEndToEnd(t *testing.T) {
 	var logs syncBuffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})}))
 	defer slog.SetDefault(prev)
 	f := newFixture(t)
 	p := newPhone(t, 500) // the first message is tried again
@@ -683,7 +699,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 		t.Fatalf("first %q", m)
 	}
 	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		appendTo(t, f.log, "x\n")
+		appendTo(t, f.log, "\n") // one byte
 		select {
 		case m := <-p.ch:
 			t.Fatalf("a byte every 50 ms, yet %q", m)
@@ -717,7 +733,7 @@ func TestAFailedSendFailsTheNextTest(t *testing.T) {
 	u.out.fail = true
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
 	u.out.fail = false
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.tick(t)
 	take("the touch at its window's end", "shadow: decoy 1 touched 1 more time")
 	u.startTest(t)
@@ -732,7 +748,7 @@ func TestAFailedSendFailsTheNextTest(t *testing.T) {
 	u.out.fail = true
 	u.tick(t)
 	u.out.fail = false
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.tick(t)
 	take("a pass whose send failed")
 	u.clock.set(at(4, 11, 0, 0))
@@ -759,13 +775,13 @@ func TestFailedAlertsKeepTheirCountsAndPostOnceEachPerTick(t *testing.T) {
 	if u.out.tries != 3 {
 		t.Fatalf("%d tries for three alerts", u.out.tries)
 	}
-	u.clock.add(spacing)
+	u.clock.add(wantSpacing)
 	u.tick(t)
 	if u.out.tries != 6 {
 		t.Fatalf("%d tries after one tick at the windows' end, want one more each", u.out.tries)
 	}
 	u.out.fail = false
-	u.clock.add(spacing - time.Second)
+	u.clock.add(wantSpacing - time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
 		t.Fatalf("retried within the window: %q", got)
@@ -782,7 +798,7 @@ func TestFailedAlertsKeepTheirCountsAndPostOnceEachPerTick(t *testing.T) {
 func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 	var logs syncBuffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.s.c.State.Decoys[1].UID++ // decoy 2 of another owner for the first test only
@@ -799,7 +815,7 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 	u.tick(t)
 	want := map[string]bool{"decoy: touched": false, "decoy: a record of the decoy rules names no decoy": false,
 		"decoy: gap in laurel's file": false, "decoy: message not sent": false, "decoy: test failed": false,
-		"decoy: test passed": false, "decoy: changed": false}
+		"decoy: test passed": false, "decoy: changed": false, "decoy: test started": false}
 	sent := map[string]bool{}
 	for line := range strings.Lines(logs.String()) {
 		var raw map[string]any
@@ -812,6 +828,9 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 		}
 		if _, ok := want[msg]; ok {
 			want[msg] = true
+		}
+		if restarted, ok := raw["restarted"].(bool); ok && restarted != (msg == "decoy: test failed") { // the first test failed
+			t.Errorf("%q has restarted %v", msg, restarted)
 		}
 		if msg == "decoy: a read of the test decoy outside its test" {
 			t.Errorf("the test's own record logged as outside it")
@@ -837,9 +856,9 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 func TestSilenceIsAGap(t *testing.T) {
 	u := newUnit(t)
 	u.s.c.Silence = SilenceLimit
-	u.clock.add(SilenceLimit - time.Second)
+	u.clock.add(wantSilence - time.Second)
 	u.s.heard()
-	u.clock.add(SilenceLimit - time.Second)
+	u.clock.add(wantSilence - time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
 		t.Fatalf("a byte came within the limit: %q", got)
@@ -849,14 +868,14 @@ func TestSilenceIsAGap(t *testing.T) {
 	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file record silent"}) || !same(u.s.gaps, []string{gapSilent}) {
 		t.Fatalf("no byte for the limit: %q, gaps %q", got, u.s.gaps)
 	}
-	u.clock.add(SilenceLimit - time.Second)
+	u.clock.add(wantSilence - time.Second)
 	u.tick(t)
 	u.clock.add(time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
 		t.Fatalf("the next silence within the spacing: %q", got)
 	}
-	u.clock.add(spacing - SilenceLimit) // one silence held back, and one more as the window ends
+	u.clock.add(wantSpacing - wantSilence) // one silence held back, and one more as the window ends
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file record silent 2 more times"}) {
 		t.Fatalf("the window's end: %q", got)
@@ -916,5 +935,136 @@ func TestRunProbe(t *testing.T) {
 		} else if strings.Contains(err.Error(), missing) {
 			t.Errorf("%s: the error names a path: %v", name, err)
 		}
+	}
+}
+
+// captureLogs sends the default logger's records to the returned buffer, as JSON, for the rest of the test.
+func captureLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(logs, nil)}))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return logs
+}
+
+func TestATestDecoyReadOutsideItsTestIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.record(t, opened(t, u.f.st.TestPath, "cat"))
+	if got := u.out.take(); got != nil || !strings.Contains(logs.String(), `"msg":"decoy: a read of the test decoy outside its test"`) {
+		t.Fatalf("sent %q, logs %s", got, logs.String())
+	}
+}
+
+func TestATestsFailedStepsAreLogged(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.s.c.State.Decoys[0].Ino = statDecoy(t, 1, filepath.Dir(u.f.st.TestPath)).Ino
+	u.onExec = func(string) error { return errors.New("exit status 1") }
+	u.startTest(t)
+	for _, msg := range []string{"decoy: test started", "decoy: test directory collides", "decoy: probe failed"} {
+		if !strings.Contains(logs.String(), `"msg":"`+msg+`"`) {
+			t.Errorf("no %q line: %s", msg, logs.String())
+		}
+	}
+}
+
+// openFDs counts this process's descriptors open on path.
+func openFDs(t *testing.T, path string) int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, fd := range fds {
+		if l, err := os.Readlink("/proc/self/fd/" + fd.Name()); err == nil && l == path {
+			n++
+		}
+	}
+	return n
+}
+
+// Run stops at once when its context ends, whatever its poll interval, and closes Laurel's file; a context that
+// ended before it began stops it too, without an error.
+func TestRunStopsWithItsContextAndClosesLaurelsFile(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: time.Hour, Silence: time.Hour, Send: p.sender(t),
+		Exec: func(context.Context, string, string) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	if m := <-p.ch; m != "shadow: started" {
+		t.Fatalf("first %q", m)
+	}
+	time.Sleep(50 * time.Millisecond) // into the wait for the next poll
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run waited for its next poll")
+	}
+	if n := openFDs(t, f.log); n != 0 {
+		t.Fatalf("Laurel's file still open %d times", n)
+	}
+	if err := Run(ctx, c); err != nil {
+		t.Fatalf("a context ended before Run: %v", err)
+	}
+}
+
+func TestRunSendsTheFollowersGaps(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
+		Exec: func(context.Context, string, string) error { return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	for _, want := range []string{"shadow: started", "shadow: gap in laurel's file overlong line"} {
+		select {
+		case m := <-p.ch:
+			if m != want {
+				t.Fatalf("got %q, want %q", m, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %q", want)
+		}
+		if want == "shadow: started" {
+			appendTo(t, f.log, auditKey+strings.Repeat("x", maxLine)+"\n")
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file in Laurel's place that the service cannot follow stops it with the cause: systemd starts it again.
+func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
+		Exec: func(context.Context, string, string) error { return nil }}
+	done := make(chan error, 1)
+	go func() { done <- Run(t.Context(), c) }()
+	if m := <-p.ch; m != "shadow: started" {
+		t.Fatalf("first %q", m)
+	}
+	rename(t, f.log, f.log+".1")
+	if err := os.Symlink(f.log+".1", f.log); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, syscall.ELOOP) {
+			t.Fatalf("stopped with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run went on past a symlink in Laurel's place")
 	}
 }

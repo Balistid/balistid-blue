@@ -53,8 +53,7 @@ type watched struct {
 	number     int
 	label      string
 	rule       detect.Rule
-	last       time.Time
-	sent       bool
+	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
 }
 
@@ -130,7 +129,7 @@ func Run(ctx context.Context, c Config) error {
 }
 
 func newService(c Config) *service {
-	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}},
+	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
@@ -199,7 +198,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 // touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
 func (s *service) touched(ctx context.Context, d *watched) {
 	now := s.c.Now()
-	if d.sent && now.Sub(d.last) < spacing {
+	if now.Sub(d.last) < spacing {
 		d.suppressed++
 		return
 	}
@@ -213,13 +212,14 @@ func (s *service) touched(ctx context.Context, d *watched) {
 // notify sends d's message, with n reads since its last one when n is not 0, and opens its window.
 func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int) {
 	text := "shadow: " + d.label
-	switch {
-	case n == 1:
+	switch n {
+	case 0:
+	case 1:
 		text += " 1 more time"
-	case n > 1:
+	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
-	d.last, d.sent, d.suppressed = now, true, 0
+	d.last, d.suppressed = now, 0
 	if !s.send(ctx, text) {
 		d.suppressed = max(n, 1) // sent again at the window's end, by flush
 	}
@@ -270,7 +270,7 @@ func (s *service) tick(ctx context.Context) {
 		}
 		return
 	}
-	switch wall := now.Round(0); {
+	switch wall := now.UTC(); { // UTC drops the monotonic reading: the schedule is on the wall clock
 	case s.next.Sub(wall) > day: // the wall clock went back: follow it, not wait for the old date
 		s.next = nextTest(now)
 	case !wall.Before(s.next):
@@ -281,7 +281,7 @@ func (s *service) tick(ctx context.Context) {
 
 // nextTest is the first testHour:00 UTC strictly after t, on the wall clock.
 func nextTest(t time.Time) time.Time {
-	t = t.UTC().Round(0)
+	t = t.UTC()
 	n := time.Date(t.Year(), t.Month(), t.Day(), testHour, 0, 0, 0, time.UTC)
 	if !n.After(t) {
 		n = n.AddDate(0, 0, 1)

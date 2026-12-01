@@ -1,10 +1,16 @@
 package decoy
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/Balistid/balistid-blue/internal/rawrecord"
 )
 
 // seen collects what one poll handed out.
@@ -186,11 +192,14 @@ func TestFollowerRenameIntervalDuringTheHandoff(t *testing.T) {
 	var all seen
 	collect := func() {
 		s := pollOnce(t, fl)
-		all.lines, all.gaps = append(all.lines, s.lines...), append(all.gaps, s.gaps...)
+		all.lines, all.gaps, all.n = append(all.lines, s.lines...), append(all.gaps, s.gaps...), all.n+s.n
 	}
 	collect()
 	if fl.step != nil {
 		t.Fatal("the handoff has no step \"seen\"")
+	}
+	if all.n != 2 {
+		t.Fatalf("the old file's bytes not counted: %d", all.n)
 	}
 	appendTo(t, f.log, "c\n")
 	collect()
@@ -253,5 +262,199 @@ func TestFollowerRefuses(t *testing.T) {
 	_, err := fl.poll(t.Context(), func([]byte) {}, func(string) {})
 	if err == nil || strings.Contains(err.Error(), f.dir) {
 		t.Fatalf("a directory in Laurel's place: %v", err)
+	}
+}
+
+func TestFollowerRefusesWithTheCause(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Symlink(f.log, f.log+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openFollower(f.log + ".missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	if _, err := openFollower(f.log + ".link"); !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("a symlink: %v", err)
+	}
+	if _, err := openFollower(f.dir); err == nil || err.Error() != "decoy: laurel's file is not a regular file" {
+		t.Errorf("a directory: %v", err)
+	}
+	fl := openAt(t, f.log)
+	rename(t, f.log, f.log+".1")
+	if err := os.Symlink(f.log+".1", f.log); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fl.poll(t.Context(), func([]byte) {}, func(string) {}); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("a symlink in Laurel's place: %v", err)
+	}
+}
+
+func TestFollowerStopsWithItsContext(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := fl.poll(ctx, func([]byte) {}, func(string) {}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("poll after its context ended: %v", err)
+	}
+}
+
+// Without a rotation, and while audit.log is missing, poll begins no handoff.
+func TestFollowerBeginsAHandoffOnlyForANewFile(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	var steps []string
+	fl.step = func(at string) { steps = append(steps, at) }
+	pollOnce(t, fl)
+	rename(t, f.log, f.log+".1")
+	pollOnce(t, fl)
+	if steps != nil {
+		t.Fatalf("steps %q", steps)
+	}
+}
+
+// What the old file gets during the handoff is read and counted; a handoff its context ends stays on the old file,
+// so the next poll reads the rest and then the new one.
+func TestFollowerHandoffCountsAndResumes(t *testing.T) {
+	f := newFixture(t)
+	for i, want := range [][]string{{"b", "c"}, {"d", "e"}} {
+		fl := openAt(t, f.log)
+		old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer old.Close() //nolint:errcheck // test file
+		rename(t, f.log, f.log+".1")
+		appendTo(t, f.log, want[1]+"\n")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		fl.step = func(at string) {
+			if at == "checked" {
+				fl.step = nil
+				_, _ = old.WriteString(want[0] + "\n")
+				if i == 1 {
+					cancel()
+				}
+			}
+		}
+		if i == 1 {
+			_, _ = old.WriteString("x\n") // read before the handoff
+		}
+		var s seen
+		n, err := fl.poll(ctx, func(l []byte) { s.lines = append(s.lines, string(l)) }, func(string) {})
+		if i == 0 {
+			if err != nil || !same(s.lines, want) || n != 4 {
+				t.Fatalf("across the rename: %+v, %d bytes, %v", s, n, err)
+			}
+			continue
+		}
+		if !errors.Is(err, context.Canceled) || n != 2 || !same(s.lines, []string{"x"}) {
+			t.Fatalf("a handoff whose context ended: %+v, %d bytes, %v", s, n, err)
+		}
+		if s := pollOnce(t, fl); !same(s.lines, want) || s.gaps != nil {
+			t.Fatalf("after the stopped handoff: %+v", s)
+		}
+	}
+}
+
+// A line Laurel's rotation cut, past the cap and with the marker at its head, is a gap too.
+func TestFollowerCutOverlongLine(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "balistid-decoy"+strings.Repeat("x", maxLine))
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "g\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"g"}) || !same(s.gaps, []string{gapCut}) {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+// The cap is the collector's, so a record the collector keeps whole is a line here.
+func TestMaxLineIsTheCollectors(t *testing.T) {
+	if maxLine != rawrecord.MaxBytes {
+		t.Fatalf("maxLine %d, rawrecord.MaxBytes %d", maxLine, rawrecord.MaxBytes)
+	}
+}
+
+// Every line Laurel writes passes here: after the first, a line costs no allocation.
+func TestSplitterReusesItsBuffer(t *testing.T) {
+	var s lineSplitter
+	in := []byte("a line\nanother line\n")
+	s.feed(in, func([]byte) {}, func(string) {})
+	if n := testing.AllocsPerRun(100, func() { s.feed(in, func([]byte) {}, func(string) {}) }); n != 0 {
+		t.Fatalf("%v allocations per feed", n)
+	}
+}
+
+func TestFollowerStartsAfterAOneByteLine(t *testing.T) {
+	f := newFixture(t)
+	appendTo(t, f.log, "x")
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "y\nz\n")
+	if s := pollOnce(t, fl); !same(s.lines, []string{"z"}) {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+// poll counts every byte it read, whichever way it returns: the service's silence rests on that count.
+func TestFollowerCountsWhatItReadOnEveryReturn(t *testing.T) {
+	f := newFixture(t)
+	stopAt := func(fl *follower, want string) (int, error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		return fl.poll(ctx, func(l []byte) {
+			if string(l) == want {
+				cancel()
+			}
+		}, func(string) {})
+	}
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "a\nb\n")
+	if n, err := stopAt(fl, "a"); n != 4 || !errors.Is(err, context.Canceled) {
+		t.Errorf("a context ended by a line: %d bytes, %v", n, err)
+	}
+	appendTo(t, f.log, "cc\n")
+	rename(t, f.log, f.log+".1")
+	if s := pollOnce(t, fl); s.n != 3 {
+		t.Errorf("before the new file: %+v", s)
+	}
+	appendTo(t, f.log, "d\n")
+	if n, err := stopAt(fl, "d"); n != 2 || !errors.Is(err, context.Canceled) {
+		t.Errorf("a context ended by the new file's line: %d bytes, %v", n, err)
+	}
+	appendTo(t, f.log, "eee\n")
+	rename(t, f.log, f.log+".1")
+	if err := os.Symlink(f.log+".1", f.log); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := stopAt(fl, ""); n != 4 || !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("a symlink in Laurel's place: %d bytes, %v", n, err)
+	}
+}
+
+func TestFollowerClosesTheOldFile(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "a\n")
+	pollOnce(t, fl)
+	if n := openFDs(t, f.log+".1"); n != 0 {
+		t.Fatalf("the old file still open %d times", n)
+	}
+}
+
+// An overlong line keeps only its last len(marker)-1 bytes: a marker split there is found, nothing else joins them.
+func TestFollowerOverlongLineKeepsOnlyItsTail(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	at := maxLine + 3*readChunk - (len(marker) - 1)
+	appendTo(t, f.log, strings.Repeat("x", at)+auditKey+strings.Repeat("x", readChunk)+"\n")
+	if s := pollOnce(t, fl); s.lines != nil || !same(s.gaps, []string{gapOverlong}) {
+		t.Fatalf("the marker with all but one byte in the first read: %+v", s.gaps)
+	}
+	tail := auditKey[1:]
+	appendTo(t, f.log, auditKey[:1]+strings.Repeat("x", maxLine+readChunk-1-len(tail))+tail+strings.Repeat("x", 100)+"\n")
+	if s := pollOnce(t, fl); s.lines != nil || s.gaps != nil {
+		t.Fatalf("the line's head joined to its tail: %+v", s.gaps)
 	}
 }

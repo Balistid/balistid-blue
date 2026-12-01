@@ -2,7 +2,10 @@ package decoy
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,4 +278,98 @@ func FuzzDecodeState(f *testing.F) {
 			t.Fatalf("a decoded state does not decode again: %v", err)
 		}
 	})
+}
+
+func TestStateErrorsSayWhy(t *testing.T) {
+	f := newFixture(t)
+	good := string(mustJSON(t, f.st))
+	if _, err := LoadState(f.state+".missing", mine()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing state: %v", err)
+	}
+	if _, err := LoadTopic(f.topic+".missing", mine()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing topic: %v", err)
+	}
+	var syntax *json.SyntaxError
+	if _, err := decodeState([]byte("schema_version=1")); !errors.As(err, &syntax) {
+		t.Errorf("not JSON: %v", err)
+	}
+	six := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0}, Decoy{5, "/d/5", 1, 5, 0}, Decoy{6, "/d/6", 1, 6, 0})
+	if _, err := decodeState(mustJSON(t, State{1, six, "/t", 9})); err == nil || !strings.Contains(err.Error(), "6 decoys, want 3 to 5") {
+		t.Errorf("six decoys: %v", err)
+	}
+	for _, c := range []struct {
+		name, want string
+		path       string
+		owner      Owner
+		mode       os.FileMode
+	}{
+		{"a directory", "not a regular file", filepath.Join(f.dir, "lib"), mine(), 0o640},
+		{"another uid", "not of uid", f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}, 0o640},
+		{"another group", "not the service's", f.state, Owner{UID: os.Getuid(), GID: os.Getgid() + 1}, 0o640},
+		{"a mode for all", "more than -rw-r-----", f.state, mine(), 0o644},
+	} {
+		writeFile(t, f.state, good, c.mode)
+		if _, err := LoadState(c.path, c.owner); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// state.json is read up to 16 KiB and the topic's file up to 128 bytes.
+func TestReadOwnedCaps(t *testing.T) {
+	f := newFixture(t)
+	good := string(mustJSON(t, f.st))
+	writeFile(t, f.state, good+strings.Repeat(" ", 16<<10-len(good)), 0o640)
+	if _, err := LoadState(f.state, mine()); err != nil {
+		t.Errorf("a state of 16 KiB: %v", err)
+	}
+	writeFile(t, f.state, good+strings.Repeat(" ", 16<<10+1-len(good)), 0o640)
+	if _, err := LoadState(f.state, mine()); err == nil || !strings.Contains(err.Error(), "over 16384 bytes") {
+		t.Errorf("a state past 16 KiB: %v", err)
+	}
+	writeFile(t, f.topic, strings.Repeat("a", 128), 0o640)
+	if _, err := LoadTopic(f.topic, mine()); err == nil || !strings.Contains(err.Error(), "not 32 to 64") {
+		t.Errorf("a topic file of 128 bytes: %v", err)
+	}
+	writeFile(t, f.topic, strings.Repeat("a", 129), 0o640)
+	if _, err := LoadTopic(f.topic, mine()); err == nil || !strings.Contains(err.Error(), "over 128 bytes") {
+		t.Errorf("a topic file past 128 bytes: %v", err)
+	}
+	p := filepath.Join(f.dir, "ten")
+	writeFile(t, p, "0123456789", 0o640)
+	if b, err := readOwned(p, 10, mine()); err != nil || string(b) != "0123456789" {
+		t.Errorf("a file of its cap: %q, %v", b, err)
+	}
+}
+
+func TestStateTakesTheLargestInodeAndPath(t *testing.T) {
+	f := newFixture(t)
+	s := f.st
+	s.Decoys = append([]Decoy{}, f.st.Decoys...)
+	s.Decoys[0].Ino, s.TestIno = math.MaxInt64, math.MaxInt64-1
+	if _, err := decodeState(mustJSON(t, s)); err != nil {
+		t.Errorf("a decoy's inode of int64's largest: %v", err)
+	}
+	s.Decoys[0].Ino, s.TestIno = math.MaxInt64-1, math.MaxInt64
+	if _, err := decodeState(mustJSON(t, s)); err != nil {
+		t.Errorf("the test inode of int64's largest: %v", err)
+	}
+	long := "/" + strings.Repeat("a", 4095)
+	for p, ok := range map[string]bool{long: true, long + "a": false, "/h/~key": true, "/h/a key": false, "/h/a\x7fkey": false} {
+		if plainPath(p) != ok {
+			t.Errorf("plainPath of %d bytes %q: want %v", len(p), p[len(p)-6:], ok)
+		}
+	}
+}
+
+func TestBareDropsThePathAndTheURL(t *testing.T) {
+	for _, err := range []error{
+		&fs.PathError{Op: "open", Path: "/h/key", Err: syscall.ENOENT},
+		&url.Error{Op: "Post", URL: "https://ntfy.sh/topic", Err: syscall.ENOENT},
+		syscall.ENOENT,
+	} {
+		if got := bare(err); got != syscall.ENOENT { //nolint:errorlint // the very error, unwrapped
+			t.Errorf("bare(%v) = %v", err, got)
+		}
+	}
 }
