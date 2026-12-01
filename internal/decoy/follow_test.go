@@ -3,6 +3,7 @@ package decoy
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -456,5 +457,26 @@ func TestFollowerOverlongLineKeepsOnlyItsTail(t *testing.T) {
 	appendTo(t, f.log, auditKey[:1]+strings.Repeat("x", maxLine+readChunk-1-len(tail))+tail+strings.Repeat("x", 100)+"\n")
 	if s := pollOnce(t, fl); s.lines != nil || s.gaps != nil {
 		t.Fatalf("the line's head joined to its tail: %+v", s.gaps)
+	}
+}
+
+// A file shorter than its size at the follower's seek, as Laurel's file truncated between the two, is not followed:
+// the read of its last byte meets EOF, which Run sends as a gap. sysfs makes it so at once: it reports 4096 bytes and
+// holds a few.
+func TestFollowerRefusesAFileShorterThanItsSize(t *testing.T) {
+	const p = "/sys/kernel/uevent_seqnum"
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Skip("no sysfs")
+	}
+	if b, err := os.ReadFile(p); err != nil || int64(len(b)) >= fi.Size() {
+		t.Skip("sysfs gives its whole size here")
+	}
+	fl, err := openFollower(p)
+	if fl != nil {
+		fl.close()
+	}
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("a file shorter than its size: %v", err)
 	}
 }
