@@ -1,12 +1,12 @@
 # Status
 
-Updated: 2026-12-01 by claude/opus-5.5 (S2's decoys: decision merged, the service built, its install next)
+Updated: 2026-12-01 by claude/opus-5.5 (S2's decoys: the service merged, its install built, nothing on the host yet)
 
 ## Where we are
 
 Floor 0 (recorder) is frozen unmet (ADR 0076). Step 1 of S2 (ADR 0083) runs on the host since 2026-11-29: Laurel
 writes one rotated file that no user can read, and 30 of 30 probes found their session. S2's decoys (ADR 0085, 0087,
-`acceptance/4.toml`): the service is in this pull request, its install is the next one; nothing runs on the host yet.
+`acceptance/4.toml`): the service is on `main` (#333), its install is in this pull request; nothing runs on the host.
 `python3 tools/ci/status.py` shows this file. Its parts:
 | Part | Does | State |
 |---|---|---|
@@ -17,22 +17,21 @@ writes one rotated file that no user can read, and 30 of 30 probes found their s
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle, judge 2026-11-28 |
 | Host judge (0074, 0082) | the recorder's state and the users' execs from the sealed store | on `main` (#322), ran once on the host |
-| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | service in this pull request; install next |
+| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | service on `main` (#333); `balistid-install decoy` in this pull request; not installed |
 
 ## Done in the last sessions
-- This pull request: `balistid-decoy` (matching shared with the lab through `internal/detect`), its unit and user,
-  ADR 0087 (traverse-only ACL on the home, rules on read, write and attribute, decoys matched by inode).
-- #332: the pilot's data moved to the lab repository; floor 1 is measured there (ADR 0086).
+- This pull request: `balistid-install decoy <dir> <user>` draws the decoys and the topic, writes the state and the
+  rules, sets the ACL and enables the unit; a reinstall keeps them. The daily test now proves each decoy's rule.
+- #333: `balistid-decoy`, its unit and user, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
 - #331: ADR 0085, `acceptance/4.toml` and T42. #329: `balistid status record` (not installed yet).
-- #326: `acceptance/3.toml` on the host: probes 30 of 30 met; the light following the record 1 of 2, kept missed.
 
 ## Next step
-1. S2's install: the installer draws the decoys and the topic, sets the ACL, writes the rules and the state; one
-   signed install and a reboot; then seven days of shadow (`acceptance/4.toml`).
-2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
-3. Release and root install of `balistid status record`.
+1. CI's release must bundle the decoy component (`tools/ci/release.py`, `ci.yml`): not in this pull request.
+2. Then one signed install as root, `getfacl -p ~` shows `user:balistid-decoy:--x`, a reboot, `auditctl -l` holds one
+   rule per decoy plus the test's, "test passed" on the phone; then seven days of shadow (`acceptance/4.toml`).
+3. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
 
 ## Open decisions (maintainer)
-- Approve this pull request (owned: ADR 0087, gates, CI's mutation list, `internal/detect`).
+- Approve this pull request (owned: the installer, `deploy/decoy`, gates, the T42 row).
 - Run `verify` from a clean checkout and sign the results tag (ADR 0077 point 6).
 - #202 (default caps) and #240 (other rules files) wait with the frozen recorder (ADR 0076).
