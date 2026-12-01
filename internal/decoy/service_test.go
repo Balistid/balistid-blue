@@ -217,28 +217,32 @@ func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	}
 }
 
-// The test decoy's directory lies on another subvolume, where its inode may be a decoy's: a record that reads only
-// the test file, with that directory as its PARENT item, is the test's or a logged read, never a decoy alert.
-func TestTheTestDecoysDirectoryOnADecoysInode(t *testing.T) {
+// A decoy's inode alerts whatever name the record carries: a user namespace can bind-mount a decoy at the test
+// path. The test's own record cannot hit a decoy rule, as test_ino is no decoy's and a read makes no PARENT item.
+func TestADecoysInodeUnderTheTestPathAlerts(t *testing.T) {
 	u := newUnit(t)
 	one := u.f.st.Decoys[0]
-	inParent := func(title string) string {
-		line := rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, title)
-		return strings.Replace(line, `"inode":2,`, fmt.Sprintf(`"inode":%d,`, one.Ino), 1)
-	}
-	u.record(t, inParent("cat"))
 	u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, "cat"))
-	if got := u.out.take(); got != nil {
-		t.Fatalf("a read of the test decoy outside a test: %q", got)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("a decoy bound at the test path: %q", got)
 	}
+	u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, "cat"))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("a read of the test path outside a test, on no decoy's inode: %q", got)
+	}
+	u.clock.add(spacing)
 	u.onExec = func(nonce string) error {
-		u.record(t, inParent(nonce))
+		u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, nonce))
+		if got := u.out.take(); got != nil {
+			t.Errorf("the test's own record: %q", got)
+		}
+		u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, nonce))
 		return nil
 	}
 	u.startTest(t)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
-		t.Fatalf("the test's record with a decoy's parent inode: %q", got)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("a decoy bound at the test path during the test: %q", got)
 	}
 }
 
@@ -409,6 +413,10 @@ func TestDailyTestFails(t *testing.T) {
 			u.s.c.State.Decoys[0] = statDecoy(t, 1, filepath.Join(u.f.dir, "home"))
 		}},
 		{"a decoy of another device", "decoy 1 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[0].Dev++ }},
+		// The test decoy's directory, on another subvolume, on a decoy's inode: decoy 1 is that directory here.
+		{"the test directory on a decoy's inode", "decoy 1 changed, test directory collides", func(t *testing.T, u *unit) {
+			u.s.c.State.Decoys[0].Ino = statDecoy(t, 1, filepath.Dir(u.f.st.TestPath)).Ino
+		}},
 		{"a decoy of another owner", "decoy 2 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[1].UID++ }},
 		{"a gap before the test", "gap: overlong line", func(t *testing.T, u *unit) { u.gap(t, gapOverlong, true) }},
 		{"a gap during the test", "gap: skipped generation", func(_ *testing.T, u *unit) {
@@ -688,6 +696,7 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
+	u.s.c.State.Decoys[1].UID++ // decoy 2 of another owner for the first test only
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
 	u.record(t, rec(auditKey, "x", 99, superDev, "cat"))
 	u.out.fail = true
@@ -695,12 +704,13 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 	u.out.fail = false
 	u.startTest(t)
 	u.tick(t)
+	u.s.c.State.Decoys[1].UID--
 	u.clock.set(at(2, 11, 0, 0))
 	u.tick(t)
 	u.tick(t)
 	want := map[string]bool{"decoy: touched": false, "decoy: a record of the decoy rules names no decoy": false,
 		"decoy: gap in laurel's file": false, "decoy: message not sent": false, "decoy: test failed": false,
-		"decoy: test passed": false}
+		"decoy: test passed": false, "decoy: changed": false}
 	sent := map[string]bool{}
 	for line := range strings.Lines(logs.String()) {
 		var raw map[string]any
@@ -713,6 +723,9 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 		}
 		if _, ok := want[msg]; ok {
 			want[msg] = true
+		}
+		if msg == "decoy: a read of the test decoy outside its test" {
+			t.Errorf("the test's own record logged as outside it")
 		}
 		if msg == "decoy: message sent" {
 			text, _ := raw["text"].(string)
