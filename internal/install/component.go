@@ -28,6 +28,8 @@ type component struct {
 	tmpfiles []string
 	// late are table names written only after the units are enabled: a stop before them leaves the next boot as it was.
 	late []string
+	// tmpRoot is the directory its tmpfiles may make and make directories under; empty is stateDir.
+	tmpRoot string
 }
 
 // components are the ones balistid-install installs, by the name a MANIFEST gives.
