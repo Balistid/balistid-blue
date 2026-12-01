@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -128,6 +129,42 @@ func TestFollowerAcrossRotation(t *testing.T) {
 	appendTo(t, f.log, "d\n")
 	if s := pollOnce(t, fl); !same(s.lines, []string{"d"}) || s.gaps != nil {
 		t.Fatalf("after: %+v", s)
+	}
+}
+
+// A second rotation during the handoff, at each of its steps: generation B is read, or its loss is a gap.
+func TestFollowerSecondRotationDuringTheHandoff(t *testing.T) {
+	for _, step := range []string{"opened", "checked"} {
+		t.Run(step, func(t *testing.T) {
+			f := newFixture(t)
+			fl := openAt(t, f.log)
+			appendTo(t, f.log, "a\n")
+			rename(t, f.log, f.log+".1")
+			appendTo(t, f.log, "b\n")
+			fl.step = func(at string) {
+				if at != step {
+					return
+				}
+				fl.step = nil
+				rename(t, f.log+".1", f.log+".2")
+				rename(t, f.log, f.log+".1")
+				appendTo(t, f.log, "c\n")
+			}
+			var all seen
+			for range 3 {
+				s := pollOnce(t, fl)
+				all.lines, all.gaps = append(all.lines, s.lines...), append(all.gaps, s.gaps...)
+			}
+			if fl.step != nil {
+				t.Fatalf("the handoff has no step %q", step)
+			}
+			if !slices.Contains(all.lines, "b") && !slices.Contains(all.gaps, gapSkipped) {
+				t.Fatalf("generation B lost without a gap: lines %q, gaps %q", all.lines, all.gaps)
+			}
+			if !slices.Contains(all.lines, "a") || !slices.Contains(all.lines, "c") {
+				t.Fatalf("lines %q", all.lines)
+			}
+		})
 	}
 }
 
