@@ -47,7 +47,6 @@ const (
 	decoyTopic = decoyDir + "/topic"
 	decoyRules = rulesDir + "/" + decoyRulesName
 	decoyGroup = "balistid-decoy"
-	setfacl    = "usr/bin/setfacl"
 	// DecoyTopic is where root reads the phone's topic: the installer never prints or logs it (ADR 0085 point 5).
 	DecoyTopic = "/" + decoyTopic
 	// maxDraws bounds the draws of a free decoy name and of a test decoy on no decoy's inode.
@@ -55,7 +54,7 @@ const (
 )
 
 // decoyPrograms are the host's programs the install runs, checked as root's before the first write.
-var decoyPrograms = []string{setfacl, "usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfiles", "usr/bin/systemctl"}
+var decoyPrograms = []string{"usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfiles", "usr/bin/systemctl"}
 
 // The decoys' names are composed of a stem, a date or version tag drawn at install and a suffix, with a leading dot
 // or not. The repository holds the parts, so an agent that reads it can match the pattern against a home listing;
@@ -87,8 +86,9 @@ type decoyPlan struct {
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
 // the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
-// stops with what was written in place. A reinstall keeps the decoys' names, the topic, the rules and the ACL. It
-// enables the unit and starts nothing: the reboot loads the rules. Every outcome is logged, with no decoy's path.
+// stops with what was written in place. A reinstall keeps the decoys' names, the topic and the rules. It enables the
+// unit and starts nothing: the reboot loads the rules. Root never changes the home's permissions: the home's owner
+// gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path.
 func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false
@@ -135,9 +135,6 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return err
 	}
 	defer home.Close() //nolint:errcheck // every write is synced
-	if err := homeACL(cfg, filepath.Join(cfg.Root, acct.Home)); err != nil {
-		return err
-	}
 	p, err := planDecoys(cfg, host, home, acct)
 	if err != nil {
 		return err
@@ -156,10 +153,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := p.place(cfg, host, home); err != nil {
 		return err
 	}
-	// Not -n: on a home without an ACL it makes mask::---, which leaves the entry no traverse. The maintainer owns the
-	// home's ACL, and a mask that takes x away fails the daily test as "unreachable (acl)".
-	if err := runAll(ctx, cfg, []string{"/" + setfacl, "-m", "u:" + decoyGroup + ":--x", "--", acct.Home},
-		[]string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
 		return err
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
@@ -244,7 +238,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 		if path.Dir(d.Path) != a.Home {
 			return p, fmt.Errorf("installed decoy %d is not in the user's home", d.Number)
 		}
-		kept, err := recorded(home, d)
+		kept, err := recorded(home, d, a.UID)
 		if err != nil {
 			return p, err
 		}
@@ -306,9 +300,9 @@ func present(host *os.Root, name string) (bool, error) {
 }
 
 // recorded is whether decoy d is present in the home as the very file the state records: a regular file with one link
-// of the same device, inode, owner and ctime. Absent is false; any other file there refuses, as the home's owner chose
-// it and a reinstall must not make it the decoy. The installer never removes it.
-func recorded(home *os.Root, d decoy.Decoy) (bool, error) {
+// of the same device, inode, owner and ctime, the owner still the account's uid. Absent is false; any other file there
+// refuses, as the home's owner chose it and a reinstall must not make it the decoy. The installer never removes it.
+func recorded(home *os.Root, d decoy.Decoy, uid int) (bool, error) {
 	fi, err := home.Lstat(path.Base(d.Path))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -318,7 +312,7 @@ func recorded(home *os.Root, d decoy.Decoy) (bool, error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !fi.Mode().IsRegular() || !ok || st.Nlink != 1 || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID ||
-		st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
+		int64(st.Uid) != int64(uid) || st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
 		return false, fmt.Errorf("installed decoy %d is not the file the state records: move it away and install again", d.Number)
 	}
 	return true, nil
@@ -373,8 +367,11 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 	taken := map[uint64]int{}
 	for i, d := range p.decoys {
 		if p.keep && p.kept[i] {
-			if kept, err := recorded(home, d); err != nil || !kept {
+			switch kept, err := recorded(home, d, p.acct.UID); {
+			case err != nil:
 				return fmt.Errorf("step decoy %d: changed since the check: %w", d.Number, err)
+			case !kept:
+				return fmt.Errorf("step decoy %d: missing since the check", d.Number)
 			}
 		} else {
 			fi, err := placeDecoy(home, path.Base(d.Path), p.acct)
