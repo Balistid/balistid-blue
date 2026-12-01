@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -205,6 +206,23 @@ func TestDecoyFirstInstall(t *testing.T) {
 	if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=installed component=decoy") ||
 		strings.Contains(s.logs[0], strings.TrimSpace(string(topic))) || strings.Contains(s.logs[0], fakeHome) {
 		t.Errorf("logged %q", s.logs)
+	}
+}
+
+// augenrules merges rules.d in `sort -zV` order, and the kernel lets the rule loaded first win: the decoys' file must
+// come before balistid.rules, whose never rules for the ledger, relay and runner would otherwise hide their reads.
+func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
+	sorter := "/usr/bin/sort"
+	if _, err := os.Stat(sorter); err != nil {
+		t.Skip("no sort(1) to order the names as augenrules does")
+	}
+	cmd := exec.CommandContext(t.Context(), sorter, "-zV") //nolint:gosec // a fixed program
+	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Stdin = strings.NewReader("balistid.rules\x00" + decoyRulesName + "\x0010-base-config.rules\x00")
+	out, err := cmd.Output()
+	must(t, err)
+	if names := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); names[0] != decoyRulesName {
+		t.Fatalf("augenrules' order: %q", names)
 	}
 }
 
