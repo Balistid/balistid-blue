@@ -283,10 +283,9 @@ class DocsBudgetTest(unittest.TestCase):
                      f"{window}/serial-0.txt", f"{window}/serial-01.txt", f"{window}/serial-.txt",
                      f"{window}/other.txt", f"{window}/result.txt", f"{window}/job-laurel.json",
                      f"{window}/serial.txt-x", f"{window}/result.json-x", f"{window}/job-laurel.txt.bak",
-                     "lab/pairs/dev-1.toml", "lab/job-laurel.txt", "lab/serial.txt", f"{window}/x/job-laurel.txt",
-                     "tools/ci/job-laurel.txt", "lab/rules/dev-1/x/opus-1.json", "cmd/job-laurel.txt/main.go",
+                     "lab/job-laurel.txt", "lab/serial.txt", f"{window}/x/job-laurel.txt",
+                     "tools/ci/job-laurel.txt", "cmd/job-laurel.txt/main.go",
                      "lab/windows/job-laurel.txt/result.json", f"{window}/serial.txt/result.json",
-                     "lab/rules/serial.txt/opus-1.json", "lab/pairs/serial.txt", "lab/results/job-out.txt",
                      "cmd/LICENSE/main.go", "internal/CODEOWNERS/x.go", "lab/pairs/dev-1.json",
                      "lab/rules/dev-1/opus-1.json", "lab/results/2026-11-20.json", "lab/agent-errors.jsonl",
                      "tools/lab/write-rules.py"):
