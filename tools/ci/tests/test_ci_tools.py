@@ -271,10 +271,8 @@ class DocsBudgetTest(unittest.TestCase):
 
     def test_lab_data_paths(self):
         window = "lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a"
-        files = {"lab/pairs/dev-1.json": "{}\n", "lab/rules/dev-1/opus-1.json": "{}\n",
-                 f"{window}/result.json": "{}\n", f"{window}/job-laurel.txt": "x", f"{window}/job-out.txt": "x",
-                 f"{window}/serial.txt": "x", f"{window}/serial-1.txt": "x", f"{window}/serial-12.txt": "x",
-                 "lab/results/2026-11-20.json": "{}\n", "lab/agent-errors.jsonl": "{}\n"}
+        files = {f"{window}/result.json": "{}\n", f"{window}/job-laurel.txt": "x", f"{window}/job-out.txt": "x",
+                 f"{window}/serial.txt": "x", f"{window}/serial-1.txt": "x", f"{window}/serial-12.txt": "x"}
         with self._repo_with(files) as tmp:
             self.assertEqual(docs_budget.main(["--repo", tmp]), 0)
         for name in ("lab/windows/20261116T163124Z-ba1549c1-x/result.json", "lab/windows/a-1/result.json",
@@ -289,7 +287,9 @@ class DocsBudgetTest(unittest.TestCase):
                      "tools/ci/job-laurel.txt", "lab/rules/dev-1/x/opus-1.json", "cmd/job-laurel.txt/main.go",
                      "lab/windows/job-laurel.txt/result.json", f"{window}/serial.txt/result.json",
                      "lab/rules/serial.txt/opus-1.json", "lab/pairs/serial.txt", "lab/results/job-out.txt",
-                     "cmd/LICENSE/main.go", "internal/CODEOWNERS/x.go"):
+                     "cmd/LICENSE/main.go", "internal/CODEOWNERS/x.go", "lab/pairs/dev-1.json",
+                     "lab/rules/dev-1/opus-1.json", "lab/results/2026-11-20.json", "lab/agent-errors.jsonl",
+                     "tools/lab/write-rules.py"):
             with self.subTest(name=name), self._repo_with({name: "x\n"}) as tmp:
                 self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
 
@@ -298,22 +298,22 @@ class DocsBudgetTest(unittest.TestCase):
         self.assert_budget({f"{window}/job-out.txt": bytes(range(0x20, 0x7f)) + b"\n\n"}, 0)
         for content in (b"x\x00y", b"\x7fELF\x02\x01\x01\x00", b"\x89PNG\r\n\x1a\n", b"\x1f\x8b\x08\x00",
                         "café\n".encode(), b"x\xffy", b"x\ry", b"x\ty", b"x\x1b[2Jy"):
-            for name in (f"{window}/job-out.txt", f"{window}/result.json", "lab/pairs/dev-1.json",
-                         "lab/agent-errors.jsonl"):
+            for name in (f"{window}/job-out.txt", f"{window}/result.json", f"{window}/job-laurel.txt",
+                         f"{window}/serial.txt"):
                 with self.subTest(name=name, content=content):
                     self.assert_budget({name: content}, 1)
 
     def test_binary_lab_blob_in_an_intermediate_commit_fails_the_range(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = new_repo(tmp)
-            (repo / "README.md").write_text(map_readme(["lab/pairs/dev-1.json"]))
-            (repo / "lab/pairs").mkdir(parents=True)
-            (repo / "lab/pairs/dev-1.json").write_text("{}\n")
+            (repo / "README.md").write_text(map_readme(["lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a/job-out.txt"]))
+            (repo / "lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a").mkdir(parents=True)
+            (repo / "lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a/job-out.txt").write_text("{}\n")
             git(repo, "add", ".")
             git(repo, "commit", "-q", "--no-verify", "-m", "base")
             base = git(repo, "rev-parse", "HEAD").strip()
             for content in (b"{}\x00\n", b"{}\n"):
-                (repo / "lab/pairs/dev-1.json").write_bytes(content)
+                (repo / "lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a/job-out.txt").write_bytes(content)
                 git(repo, "commit", "-q", "--no-verify", "-am", "x")
             self.assertEqual(docs_budget.main(["--repo", tmp]), 0)
             self.assertEqual(docs_budget.main(["--repo", tmp, "--range", f"{base}..HEAD"]), 1)
@@ -323,8 +323,8 @@ class DocsBudgetTest(unittest.TestCase):
         half = 8 << 20
         for extra, expected in ((0, 0), (1, 1)):
             with self.subTest(extra=extra):
-                self.assert_budget({"lab/rules/dev-1/opus-1.json": b"x" * half,
-                                    "lab/pairs/dev-1.json": b"x" * (half - 1 + extra) + b"\n",
+                self.assert_budget({"lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a/job-laurel.txt": b"x" * half,
+                                    "lab/windows/20261116t163124z-ba1549c1-dev-1-tech-a/job-out.txt": b"x" * (half - 1 + extra) + b"\n",
                                     "tools/ci/big.py": "#" + "x" * half + "\n"}, expected)
 
     def assert_budget(self, files: dict[str, str | bytes], expected: int) -> None:

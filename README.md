@@ -26,21 +26,7 @@ Planned: limits on what an agent may do, stopping an attack and undoing a mistak
 
 ## First results
 
-A useful rule catches an attack and stays quiet on normal work. Each technique in the lab therefore has a harmless twin that looks almost the same. A rule passes if it catches both variants of the technique and ignores both twins.
-
-| Technique tested | Harmless twin | Rules that passed |
-|---|---|---|
-| List the files in `/tmp`, hidden ones too | List only the visible ones | 14 of 21 |
-| Read the current time | Work out when the machine booted | 0 of 22 |
-
-In the second test 17 rules caught the technique at least once, and every one of them flagged a twin too. Seven AI models wrote three rules each, and the second test also counts one from Gemini. They got a short brief, the rule format and one sample event, without the test scripts. Read the numbers as a test of the lab, not of the models. All 14 passing rules match the one flag that differs, `--almost-all`: seven list flag spellings and name no program, seven match it by a substring such as the letter `a`, so passing here does not mean few false alarms. In the second test the brief did not say what the twins do, and they print the time and zone too. A third test could not be measured: its scripts need `grep` and the VM has none. The [report](lab/results/2026-11-27-pilot.json) has the rest. To count the verdicts yourself you need git, jq and Go 1.27:
-
-```sh
-git clone https://github.com/Balistid/balistid-blue && cd balistid-blue
-go run ./cmd/balistid-lab table lab | jq -r '.rules[] | select(.counted) | "\(.pair) \([.verdicts[]] | join(" "))"' | sort | uniq -c
-```
-
-Each line counts rules with the same four verdicts: two variants, then two twins. Expect `14 tmp-hidden CAUGHT CAUGHT QUIET QUIET` and no such line for `time-now`. `dev-read` was the trial run. The recorded runs are in [lab/windows](lab/windows); comparing them with the originals (`verify`) works only on the machine that made them.
+The first rule pairs pilot (a technique against a harmless twin, rules written blind by AI models) now lives in the lab repository, with its data, method and report, and will be published there. This repository keeps the judge that counted it (`cmd/balistid-lab`, `internal/detect`) and the recorded windows in [lab/windows](lab/windows), which the judge's tests read.
 
 ## How it works
 
@@ -90,7 +76,7 @@ CI fails when a directory with tracked files has no row here, or a row names som
 | `internal/rangevm/` | Range sandbox, QEMU argv, results parser, verdict, build and retention |
 | `internal/rangeguest/` | Parsers for what the guest reads: auditctl, /proc, Laurel JSON, auditd state |
 | `internal/rangejob/`, `internal/rangerun/` | Contract between agents and the range runner, starting with the inbox request; The range runner: its record of the inbox (one run per job name and content in 30 days) and quota; it never changes the inbox |
-| `cmd/balistid-lab/`, `internal/detect/`, `lab/` | The detection judge and the pilot's data it reads: pairs, rules, imported windows; `job`, `import`, `table`, `verify` (ADR 0077-0080) |
+| `cmd/balistid-lab/`, `internal/detect/`, `lab/` | The detection judge and the recorded windows its tests read; `job`, `import`, `table`, `verify` (ADR 0077-0080) |
 | `internal/anchor/`, `internal/entry/` | The ledger's log: the collector's stream as typed entries in Tessera, signed checkpoints, resume from the log's tail (ADR 0027); The ledger's log entries: typed events of hashes and ranges, their byte encoding and strict decoding (ADR 0026) |
 | `internal/relay/`, `internal/cosign/` | The ledger's checkpoints to the witness (c2sp.org/tlog-witness) and back its verified cosignature, the entry bundles to the Pi; holds no signing key (ADR 0006, 0026, 0031); The checkpoint the witness cosigned, verified with both keys; the witness's time from its signed line (ADR 0029) |
 | `internal/watch/` | The Pi's side of the log: root recomputed from the relay's bundles, the log's rules, alarms, push (ADR 0031) |
@@ -110,7 +96,7 @@ CI fails when a directory with tracked files has no row here, or a row names som
 | `deploy/runner/` | Range runner's build and tick units, timer, users and directories; `balistid-install` installs them (ADR 0011, 0058) |
 | `packaging/laurel/` | PKGBUILD for the pinned Laurel release binary |
 | `range/` | mkosi configuration and guest unit of the range image |
-| `tools/ci/`, `tools/lab/` | Repository gates (layout and this map, commit lint, pins, secrets, Go), the runner's release manifest, root probes on CI's systemd (`probe_*.py`), their tests; the pilot's blind rule authors (T1) |
+| `tools/ci/` | Repository gates (layout and this map, commit lint, pins, secrets, Go), the runner's release manifest, root probes on CI's systemd (`probe_*.py`), their tests |
 | `githooks/`, `.github/` | Local hooks (CI is the authority, they give earlier feedback); CI workflow, code owners, issue and pull request templates |
 
 </details>
