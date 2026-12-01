@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -95,8 +96,8 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: decoy %d: number not 1 to %d or repeated", i, maxDecoys)
 		case !plainPath(d.Path) || paths[d.Path]:
 			return State{}, fmt.Errorf("decoy: state: decoy %d: path not clean and absolute, or repeated", d.Number)
-		case d.Ino == 0:
-			return State{}, fmt.Errorf("decoy: state: decoy %d: no inode", d.Number)
+		case d.Ino == 0 || d.Ino > math.MaxInt64:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: no inode, or one past int64 (a rule's integer)", d.Number)
 		}
 		numbers[d.Number], paths[d.Path] = true, true
 	}
