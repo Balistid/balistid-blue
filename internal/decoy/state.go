@@ -117,8 +117,8 @@ func plainPath(p string) bool {
 	return true
 }
 
-// readOwned reads the regular file at path, of owner, at most allowedPerm and limit bytes, not through a symlink
-// and without waiting on a FIFO.
+// readOwned reads the regular file at path, of owner and of a group groupOK takes, at most allowedPerm and limit
+// bytes, not through a symlink and without waiting on a FIFO.
 func readOwned(path string, limit int64, owner int) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // main's fixed paths
 	if err != nil {
@@ -135,6 +135,8 @@ func readOwned(path string, limit int64, owner int) ([]byte, error) {
 		return nil, errors.New("not a regular file")
 	case !ok || int64(st.Uid) != int64(owner):
 		return nil, fmt.Errorf("not of uid %d", owner)
+	case !groupOK(st.Gid):
+		return nil, fmt.Errorf("group %d, not root's or the service's", st.Gid)
 	case fi.Mode().Perm()&^allowedPerm != 0:
 		return nil, fmt.Errorf("mode %v, more than %v", fi.Mode().Perm(), allowedPerm)
 	}
@@ -147,6 +149,9 @@ func readOwned(path string, limit int64, owner int) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// groupOK reports whether gid may own the installer's files: root's group, or the service's own.
+func groupOK(gid uint32) bool { return gid == 0 || gid == uint32(os.Getgid()) } //nolint:gosec // a gid fits uint32
 
 // bare drops the path an os error names and the URL an HTTP error names: the service logs neither a decoy's path
 // nor the topic.
