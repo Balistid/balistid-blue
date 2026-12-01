@@ -37,8 +37,9 @@ func testHost(t *testing.T) (host, *bytes.Buffer) {
 	h := host{state: filepath.Join(dir, "state.json"), topic: filepath.Join(dir, "topic"), log: filepath.Join(dir, "audit.log"),
 		bin: "/usr/bin/balistid-decoy", base: "https://127.0.0.1:9/", owner: decoy.Owner{UID: os.Getuid(), GID: os.Getgid()}}
 	test := filepath.Join(dir, "test-decoy")
-	st := fmt.Sprintf(`{"schema_version":1,"decoys":[{"number":1,"path":"/h/a","dev":1,"ino":11,"uid":1000},`+
-		`{"number":2,"path":"/h/b","dev":1,"ino":12,"uid":1000},{"number":3,"path":"/h/c","dev":1,"ino":13,"uid":1000}],`+
+	st := fmt.Sprintf(`{"schema_version":1,"decoys":[{"number":1,"path":"/h/a","dev":1,"ino":11,"uid":1000,"ctime_sec":1,"ctime_nsec":0},`+
+		`{"number":2,"path":"/h/b","dev":1,"ino":12,"uid":1000,"ctime_sec":1,"ctime_nsec":0},`+
+		`{"number":3,"path":"/h/c","dev":1,"ino":13,"uid":1000,"ctime_sec":1,"ctime_nsec":0}],`+
 		`"test_path":%q,"test_ino":14}`, test)
 	for path, data := range map[string]string{h.state: st, h.topic: testTopic + "\n", h.log: "", test: "key"} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {

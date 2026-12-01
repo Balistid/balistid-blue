@@ -1176,7 +1176,7 @@ func TestRunStopsWithItsContextAndClosesLaurelsFile(t *testing.T) {
 	f := newFixture(t)
 	p := newPhone(t)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: time.Hour, Silence: time.Hour, Send: p.sender(t),
-		Exec: func(context.Context, string, string) error { return nil }}
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
@@ -1205,7 +1205,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 	f := newFixture(t)
 	p := newPhone(t)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
-		Exec: func(context.Context, string, string) error { return nil }}
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
@@ -1233,7 +1233,7 @@ func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
 	f := newFixture(t)
 	p := newPhone(t)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: time.Hour, Send: p.sender(t),
-		Exec: func(context.Context, string, string) error { return nil }}
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	done := make(chan error, 1)
 	go func() { done <- Run(t.Context(), c) }()
 	if m := <-p.ch; m != "shadow: started" {
