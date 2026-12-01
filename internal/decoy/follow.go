@@ -27,6 +27,8 @@ const (
 	gapCut      = "cut line"
 	gapSkipped  = "skipped generation"
 	gapDecode   = "undecodable line"
+	gapUnread   = "record unreadable"
+	gapSilent   = "record silent"
 )
 
 // follower reads Laurel's file from its end when opened, across Laurel's rotation: audit.log becomes audit.log.1
@@ -73,49 +75,55 @@ func openLog(path string) (*os.File, uint64, error) {
 
 func (fl *follower) close() { _ = fl.f.Close() }
 
-// poll hands each new line to line and each gap's cause to gap. When audit.log is another file, the old one is
-// read to its end first; audit.log.1 that is not the old file means a whole generation went unread.
-func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string)) error {
-	if err := fl.drain(ctx, line, gap); err != nil {
-		return err
+// poll hands each new line to line and each gap's cause to gap, and returns the bytes it read. When audit.log is
+// another file, the old one is read to its end first; audit.log.1 that is not the old file means a whole generation
+// went unread.
+func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string)) (int, error) {
+	n, err := fl.drain(ctx, line, gap)
+	if err != nil {
+		return n, err
 	}
 	fi, err := os.Lstat(fl.path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil // between Laurel's rename and its new file
+		return n, nil // between Laurel's rename and its new file
 	case err != nil:
-		return fmt.Errorf("decoy: laurel's file: %w", bare(err))
+		return n, fmt.Errorf("decoy: laurel's file: %w", bare(err))
 	case inode(fi) == fl.ino:
-		return nil
+		return n, nil
 	}
 	if old, err := os.Lstat(fl.path + ".1"); err != nil || inode(old) != fl.ino {
 		gap(gapSkipped)
 	}
-	if err := fl.drain(ctx, line, gap); err != nil {
-		return err
+	m, err := fl.drain(ctx, line, gap)
+	if n += m; err != nil {
+		return n, err
 	}
 	fl.lines.cut(gap)
 	f, ino, err := openLog(fl.path)
 	if err != nil {
-		return err
+		return n, err
 	}
 	fl.close()
 	fl.f, fl.ino = f, ino
-	return fl.drain(ctx, line, gap)
+	m, err = fl.drain(ctx, line, gap)
+	return n + m, err
 }
 
-func (fl *follower) drain(ctx context.Context, line func([]byte), gap func(string)) error {
+func (fl *follower) drain(ctx context.Context, line func([]byte), gap func(string)) (int, error) {
+	total := 0
 	for ctx.Err() == nil {
 		n, err := fl.f.Read(fl.buf)
+		total += n
 		fl.lines.feed(fl.buf[:n], line, gap)
 		switch {
 		case errors.Is(err, io.EOF) || (err == nil && n == 0):
-			return nil
+			return total, nil
 		case err != nil:
-			return fmt.Errorf("decoy: laurel's file: %w", bare(err))
+			return total, fmt.Errorf("decoy: laurel's file: %w", bare(err))
 		}
 	}
-	return fmt.Errorf("decoy: %w", ctx.Err())
+	return total, fmt.Errorf("decoy: %w", ctx.Err())
 }
 
 func inode(fi fs.FileInfo) uint64 {

@@ -9,12 +9,14 @@ import (
 // seen collects what one poll handed out.
 type seen struct {
 	lines, gaps []string
+	n           int
 }
 
 func pollOnce(t *testing.T, fl *follower) seen {
 	t.Helper()
 	var s seen
-	err := fl.poll(t.Context(), func(l []byte) { s.lines = append(s.lines, string(l)) }, func(c string) { s.gaps = append(s.gaps, c) })
+	n, err := fl.poll(t.Context(), func(l []byte) { s.lines = append(s.lines, string(l)) }, func(c string) { s.gaps = append(s.gaps, c) })
+	s.n = n
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +58,11 @@ func TestFollowerStartsAtTheEnd(t *testing.T) {
 	f := newFixture(t)
 	appendTo(t, f.log, "old balistid-decoy\nhalf of a balis")
 	fl := openAt(t, f.log)
-	if s := pollOnce(t, fl); len(s.lines)+len(s.gaps) != 0 {
+	if s := pollOnce(t, fl); len(s.lines)+len(s.gaps)+s.n != 0 {
 		t.Fatalf("read before the start: %+v", s)
 	}
 	appendTo(t, f.log, "tid-decoy line\nnew one\nhalf")
-	if s := pollOnce(t, fl); !same(s.lines, []string{"new one"}) || s.gaps != nil {
+	if s := pollOnce(t, fl); !same(s.lines, []string{"new one"}) || s.gaps != nil || s.n != 27 {
 		t.Fatalf("got %+v", s)
 	}
 	appendTo(t, f.log, " two\n\n")
@@ -120,7 +122,7 @@ func TestFollowerAcrossRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendTo(t, f.log, "c\n")
-	if s := pollOnce(t, fl); !same(s.lines, []string{"b", "c"}) || s.gaps != nil {
+	if s := pollOnce(t, fl); !same(s.lines, []string{"b", "c"}) || s.gaps != nil || s.n != 4 { // both files' bytes
 		t.Fatalf("across the rename: %+v", s)
 	}
 	appendTo(t, f.log, "d\n")
@@ -176,7 +178,7 @@ func TestFollowerRefuses(t *testing.T) {
 	if err := os.Mkdir(f.log, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := fl.poll(t.Context(), func([]byte) {}, func(string) {})
+	_, err := fl.poll(t.Context(), func([]byte) {}, func(string) {})
 	if err == nil || strings.Contains(err.Error(), f.dir) {
 		t.Fatalf("a directory in Laurel's place: %v", err)
 	}

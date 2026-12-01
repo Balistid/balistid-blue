@@ -73,7 +73,7 @@ func serve(ctx context.Context) error {
 	if err != nil || !filepath.IsAbs(bin) {
 		return errors.New("decoy: no absolute path of its own binary")
 	}
-	return decoy.Run(ctx, decoy.Config{State: st, Log: laurelLog, Bin: bin, Now: time.Now, Poll: poll, Send: send, //nolint:wrapcheck // as above
+	return decoy.Run(ctx, decoy.Config{State: st, Log: laurelLog, Bin: bin, Now: time.Now, Poll: poll, Silence: decoy.SilenceLimit, Send: send, //nolint:wrapcheck // as above
 		Exec: decoy.RunProbe})
 }
 
