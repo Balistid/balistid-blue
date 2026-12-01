@@ -46,7 +46,8 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
 	if install.DecoyTopic != "/var/lib/balistid-decoy/topic" || !strings.Contains(decoyDone, " "+install.DecoyTopic) ||
 		!strings.Contains(decoyDone, "nothing started") ||
-		!strings.Contains(decoyDone, "check that the phone is subscribed to the topic in this file") {
+		!strings.Contains(decoyDone, "check that the phone is subscribed to the topic in this file") ||
+		!strings.HasSuffix(decoyDone, "\nreboot now: the decoys are readable without an alert until the rules load") {
 		t.Fatalf("%q", decoyDone)
 	}
 }

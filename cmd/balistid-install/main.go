@@ -18,9 +18,11 @@ const usage = "usage: balistid-install verify recorder|judge|runner|decoy <dir> 
 	"balistid-install runner <dir> <maintainer> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
-// asks the same after every install, as a run that stopped may have drawn a topic it never announced.
+// asks the same after every install, as a run that stopped may have drawn a topic it never announced. The decoys are
+// the user's from the install on, and no rule sees a read of them before the reboot loads the rules.
 const decoyDone = "installed and enabled, nothing started. Reboot to load the decoys' audit rules. The topic is in " +
-	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file."
+	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file." +
+	"\nreboot now: the decoys are readable without an alert until the rules load"
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
