@@ -135,6 +135,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return err
 	}
 	defer home.Close() //nolint:errcheck // every write is synced
+	if err := homeACL(cfg, filepath.Join(cfg.Root, acct.Home)); err != nil {
+		return err
+	}
 	p, err := planDecoys(cfg, host, home, acct)
 	if err != nil {
 		return err
