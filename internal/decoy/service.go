@@ -45,7 +45,8 @@ type Config struct {
 	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
 	Silence time.Duration
 	Send    Sender
-	Exec    func(ctx context.Context, bin, nonce string) error // RunProbe on the host
+	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
+	Exec func(ctx context.Context, bin, nonce string) (readable []int, err error)
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -75,6 +76,7 @@ type service struct {
 	unmatched watched
 	gapWins   []watched // one per cause seen, of the four a gap has
 	keyOnly   detect.Rule
+	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
 	next      time.Time   // the next test, wall clock
 	restarted bool        // no test finished since the service started
@@ -134,6 +136,7 @@ func Run(ctx context.Context, c Config) error {
 
 func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}},
+		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
@@ -144,6 +147,10 @@ func newService(c Config) *service {
 
 func keyLeaf() detect.Leaf {
 	return detect.Leaf{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: auditKey}
+}
+
+func uidLeaf(uid int) detect.Leaf {
+	return detect.Leaf{Field: []string{"SYSCALL", "uid"}, Op: detect.OpEq, Value: json.Number(strconv.Itoa(uid))}
 }
 
 func nameLeaf(path string) detect.Leaf {
@@ -181,19 +188,28 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if seen {
 		s.test.seen = true
 	}
+	// Only the probe runs as the service's uid: its records are proof during a test and never an alert, so one that
+	// Laurel delivers after the test's wait is logged and dropped.
+	if s.own.Holds(ev) {
+		proven := false
+		for i := range s.decoys {
+			if s.test != nil && s.test.proofs[i].Holds(ev) {
+				slog.InfoContext(ctx, "decoy: rule seen", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
+				s.test.proven[i], proven = true, true
+			}
+		}
+		if !seen && !proven {
+			slog.InfoContext(ctx, "decoy: a record of the service's own uid outside its test", "rule_version", ruleVersion)
+		}
+		return
+	}
 	matched := false
 	for i := range s.decoys {
-		if !s.decoys[i].rule.Holds(ev) {
-			continue
+		if s.decoys[i].rule.Holds(ev) {
+			matched = true
+			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
+			s.touched(ctx, &s.decoys[i])
 		}
-		matched = true
-		if s.test != nil && s.test.proofs[i].Holds(ev) {
-			slog.InfoContext(ctx, "decoy: rule seen", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.test.proven[i] = true
-			continue
-		}
-		slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-		s.touched(ctx, &s.decoys[i])
 	}
 	switch {
 	case matched || seen:
@@ -304,11 +320,12 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	nonce := hex.EncodeToString(b)
 	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now,
 		proven: make([]bool, len(s.decoys))}
-	// Only a process of the service's uid with this nonce in its title makes the proof: the probe's child.
+	// Only a process of the service's uid with this nonce in its title makes the proof: the probe's child, whose open
+	// the decoy's mode refuses. An open that succeeded proves the rule but not the decoy.
 	for _, d := range s.decoys {
 		r := d.rule
 		r.Leaves = append(slices.Clone(r.Leaves), detect.Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce},
-			detect.Leaf{Field: []string{"SYSCALL", "uid"}, Op: detect.OpEq, Value: json.Number(strconv.Itoa(s.c.UID))})
+			uidLeaf(s.c.UID), detect.Leaf{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"})
 		t.proofs = append(t.proofs, r)
 	}
 	s.test = t
@@ -328,9 +345,14 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	if err := s.c.Exec(pctx, s.c.Bin, t.nonce); err != nil {
+	readable, err := s.c.Exec(pctx, s.c.Bin, t.nonce)
+	if err != nil {
 		slog.WarnContext(ctx, "decoy: probe failed", "rule_version", ruleVersion, "nonce", t.nonce, "err", err)
 		t.causes = append(t.causes, "probe failed")
+	}
+	for _, n := range readable {
+		slog.WarnContext(ctx, "decoy: readable by the service", "rule_version", ruleVersion, "decoy", n)
+		t.causes = append(t.causes, fmt.Sprintf("decoy %d readable", n))
 	}
 }
 
