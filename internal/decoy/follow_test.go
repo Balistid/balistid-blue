@@ -168,6 +168,41 @@ func TestFollowerSecondRotationDuringTheHandoff(t *testing.T) {
 	}
 }
 
+// A second rotation caught between Laurel's rename and its create: audit.log is absent when the handoff opens it.
+// The old file stays followed and the handoff is retried; generation B is read, or its loss is a gap.
+func TestFollowerRenameIntervalDuringTheHandoff(t *testing.T) {
+	f := newFixture(t)
+	fl := openAt(t, f.log)
+	appendTo(t, f.log, "a\n")
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "b\n")
+	fl.step = func(at string) {
+		if at == "seen" {
+			fl.step = nil
+			rename(t, f.log+".1", f.log+".2")
+			rename(t, f.log, f.log+".1")
+		}
+	}
+	var all seen
+	collect := func() {
+		s := pollOnce(t, fl)
+		all.lines, all.gaps = append(all.lines, s.lines...), append(all.gaps, s.gaps...)
+	}
+	collect()
+	if fl.step != nil {
+		t.Fatal("the handoff has no step \"seen\"")
+	}
+	appendTo(t, f.log, "c\n")
+	collect()
+	collect()
+	if !slices.Contains(all.lines, "b") && !slices.Contains(all.gaps, gapSkipped) {
+		t.Fatalf("generation B lost without a gap: lines %q, gaps %q", all.lines, all.gaps)
+	}
+	if !slices.Contains(all.lines, "a") || !slices.Contains(all.lines, "c") {
+		t.Fatalf("lines %q", all.lines)
+	}
+}
+
 func TestFollowerSkippedGeneration(t *testing.T) {
 	f := newFixture(t)
 	fl := openAt(t, f.log)

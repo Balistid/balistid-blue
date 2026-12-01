@@ -99,7 +99,11 @@ func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string
 	case inode(fi) == fl.ino:
 		return n, nil
 	}
+	fl.at("seen")
 	f, ino, err := openLog(fl.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return n, nil // renamed again, not yet created: keep the old file, and resolve the chain once one opens
+	}
 	if err != nil {
 		return n, err
 	}
