@@ -1,0 +1,492 @@
+package install
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/Balistid/balistid-blue/internal/decoy"
+)
+
+const fakeHome = "/home/user"
+
+var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
+	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
+	"/usr/bin/setfacl -m u:balistid-decoy:--x -- " + fakeHome, "/usr/bin/systemctl daemon-reload",
+	"/usr/bin/systemctl enable -- balistid-decoy.service"}
+
+// decoyFiles is a release of the decoy component as release.py would bundle it, with the real tmpfiles.conf.
+func decoyFiles(signers []byte) map[string][]byte {
+	files := map[string][]byte{signersName: signers}
+	for _, f := range decoyTable {
+		if f.name != signersName {
+			files[f.name] = []byte(f.name + " of the decoy release\n")
+		}
+	}
+	b, err := os.ReadFile("../../deploy/decoy/tmpfiles.conf")
+	if err != nil {
+		panic(err)
+	}
+	files["tmpfiles.conf"] = b
+	return files
+}
+
+// newDecoyHost is a fake host with setfacl, rules.d, the maintainer's 0700 home under /home and a signed decoy
+// release downloaded. tmpfiles makes the service's directory as its tmpfiles.conf says; passwd knows maint only.
+func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
+	t.Helper()
+	h, s := newRunnerHost(t)
+	h.bundle = decoyComponent.bundle()
+	h.mkdir(t, rulesDir, 0o755)
+	h.mkdir(t, "usr/bin", 0o755)
+	h.put(t, setfacl, []byte("#!/bin/sh\n"), 0o755)
+	h.mkdir(t, "home", 0o755)
+	h.mkdir(t, strings.TrimPrefix(fakeHome, "/"), 0o700)
+	files := decoyFiles(h.key.signers)
+	m := manifestFor("decoy", files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	accounts := map[string]Account{maint: {UID: s.uid, GID: s.gid, Home: fakeHome}}
+	h.cfg.LookupAccount = func(name string) (Account, error) {
+		s.noWriteYet()
+		a, ok := accounts[name]
+		if !ok {
+			return Account{}, errors.New("unknown user")
+		}
+		return a, nil
+	}
+	h.cfg.LookupGroup = func(name string) (int, error) {
+		if name == decoyGroup && s.groupMade {
+			return s.gid, nil
+		}
+		return s.lookupGroup(name)
+	}
+	h.cfg.Run = func(ctx context.Context, argv []string) error {
+		if path.Base(argv[0]) != "systemd-tmpfiles" || s.failCmd == "systemd-tmpfiles" {
+			return s.run(ctx, argv)
+		}
+		s.cmds = append(s.cmds, strings.Join(argv, " "))
+		p := filepath.Join(s.root, decoyDir)
+		if err := os.Mkdir(p, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return os.Chmod(p, 0o750) //nolint:gosec // as tmpfiles.conf makes it
+	}
+	return h, s
+}
+
+func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
+	t.Helper()
+	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
+	return Decoy(t.Context(), h.cfg, h.dir, maint, "")
+}
+
+// installedState is the state the install left, read as the service reads it.
+func installedState(t *testing.T, h *fakeHost, s *fakeSystem) decoy.State {
+	t.Helper()
+	st, err := decoy.LoadState(filepath.Join(h.cfg.Root, decoyState), decoy.Owner{UID: s.uid, GID: s.gid})
+	must(t, err)
+	return st
+}
+
+func inHome(h *fakeHost, p string) string { return filepath.Join(h.cfg.Root, p) }
+
+var pemShaped = regexp.MustCompile(`^-----BEGIN PRIVATE KEY-----\n(?:[A-Za-z0-9+/=]{1,64}\n)+-----END PRIVATE KEY-----\n$`)
+
+var composedName = func() *regexp.Regexp {
+	quote := func(parts []string) string {
+		q := make([]string, len(parts))
+		for i, p := range parts {
+			q[i] = regexp.QuoteMeta(p)
+		}
+		return strings.Join(q, "|")
+	}
+	return regexp.MustCompile(`^\.?(?:` + quote(decoyStems) + `)(?:` + quote(decoySuffixes) + `)$`)
+}()
+
+// The first install: 3 to 5 composed decoys in the home, the user's 0600 key-shaped files recorded by their stat; the
+// test decoy, state.json and the topic root's 0640 in the service's 0750 directory; the rules with -c first; the
+// ACL, a reload and an enable, nothing started; no decoy's path or the topic in the decision.
+func TestDecoyFirstInstall(t *testing.T) {
+	h, s := newDecoyHost(t)
+	before := snapshot(t, h.cfg.Root)
+	must(t, h.installDecoys(t, s))
+	if !slices.Equal(s.cmds, wantDecoyCmds) {
+		t.Fatalf("commands %q", s.cmds)
+	}
+	if s.checkedLate {
+		t.Fatal("a check ran after the first write")
+	}
+	st := installedState(t, h, s)
+	if n := len(st.Decoys); n < 3 || n > 5 {
+		t.Fatalf("%d decoys", n)
+	}
+	want := maps.Clone(before)
+	for _, dir := range decoyComponent.created {
+		want[filepath.Join(h.cfg.Root, dir)] = entryOf(fs.ModeDir|0o755, s.uid, s.gid, nil)
+	}
+	want[filepath.Join(h.cfg.Root, decoyDir)] = entryOf(fs.ModeDir|0o750, s.uid, s.gid, nil)
+	files := decoyFiles(h.key.signers)
+	for _, f := range decoyTable {
+		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
+	}
+	for i, d := range st.Decoys {
+		name := path.Base(d.Path)
+		if d.Number != i+1 || path.Dir(d.Path) != fakeHome || !composedName.MatchString(name) {
+			t.Errorf("decoy %d at %s", d.Number, d.Path)
+		}
+		b := readFile(t, h, d.Path)
+		if !pemShaped.Match(b) || strings.Count(string(b), "\n") < 20 {
+			t.Errorf("decoy %d: %q", d.Number, b)
+		}
+		fi, err := os.Lstat(inHome(h, d.Path))
+		must(t, err)
+		if sys := fi.Sys().(*syscall.Stat_t); sys.Dev != d.Dev || sys.Ino != d.Ino || int(d.UID) != s.uid {
+			t.Errorf("decoy %d: recorded %d:%d uid %d, is %d:%d", d.Number, d.Dev, d.Ino, d.UID, sys.Dev, sys.Ino)
+		}
+		want[inHome(h, d.Path)] = entryOf(0o600, s.uid, s.gid, b)
+	}
+	if !strings.HasPrefix(st.TestPath, "/"+decoyDir+"/test-") {
+		t.Errorf("test decoy at %s", st.TestPath)
+	}
+	want[inHome(h, st.TestPath)] = entryOf(0o640, s.uid, s.gid, []byte("balistid decoy test\n"))
+	topic := readFile(t, h, decoyTopic)
+	if got, err := decoy.LoadTopic(filepath.Join(h.cfg.Root, decoyTopic), decoy.Owner{UID: s.uid, GID: s.gid}); err != nil ||
+		!regexp.MustCompile(`^[A-Z2-7]{52}$`).MatchString(got) {
+		t.Errorf("topic %q, %v", got, err)
+	}
+	want[filepath.Join(h.cfg.Root, decoyTopic)] = entryOf(0o640, s.uid, s.gid, topic)
+	want[filepath.Join(h.cfg.Root, decoyState)] = entryOf(0o640, s.uid, s.gid, readFile(t, h, decoyState))
+	rules := readFile(t, h, decoyRules)
+	want[filepath.Join(h.cfg.Root, decoyRules)] = entryOf(0o640, s.uid, s.gid, rules)
+	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
+		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
+	}
+	if string(rules) != string(decoyRulesText(st)) {
+		t.Errorf("rules %q", rules)
+	}
+	if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=installed component=decoy") ||
+		strings.Contains(s.logs[0], strings.TrimSpace(string(topic))) || strings.Contains(s.logs[0], fakeHome) {
+		t.Errorf("logged %q", s.logs)
+	}
+}
+
+// The rules: -c on the first line, whatever augenrules merges before them; each decoy on read, write and attribute,
+// the test decoy on read only, all under the service's key.
+func TestDecoyRulesStartWithContinue(t *testing.T) {
+	st := decoy.State{TestPath: "/var/lib/balistid-decoy/test-ab", Decoys: []decoy.Decoy{{Path: "/home/user/.a"}, {Path: "/home/user/b"}}}
+	lines := strings.Split(strings.TrimSuffix(string(decoyRulesText(st)), "\n"), "\n")
+	if lines[0] != "-c" {
+		t.Fatalf("first line %q", lines[0])
+	}
+	var rules []string
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "#") {
+			rules = append(rules, l)
+		}
+	}
+	want := []string{"-c", "-a always,exit -F path=/home/user/.a -F perm=rwa -k balistid-decoy",
+		"-a always,exit -F path=/home/user/b -F perm=rwa -k balistid-decoy",
+		"-a always,exit -F path=/var/lib/balistid-decoy/test-ab -F perm=r -k balistid-decoy"}
+	if !slices.Equal(rules, want) {
+		t.Fatalf("rules %q", rules)
+	}
+}
+
+// A reinstall keeps the names, the test decoy, the topic and the rules, makes a deleted decoy again at its name,
+// records a swapped one as it now is and sets the ACL again.
+func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	first := installedState(t, h, s)
+	topic, rules := readFile(t, h, decoyTopic), readFile(t, h, decoyRules)
+	gone, swapped := first.Decoys[0], first.Decoys[1]
+	must(t, os.Remove(inHome(h, gone.Path)))
+	must(t, os.Rename(inHome(h, swapped.Path), inHome(h, swapped.Path)+".old"))
+	h.put(t, strings.TrimPrefix(swapped.Path, "/"), []byte("a swapped decoy\n"), 0o644)
+	must(t, h.installDecoys(t, s))
+	if !slices.Equal(s.cmds, wantDecoyCmds) {
+		t.Fatalf("commands %q", s.cmds)
+	}
+	if s.checkedLate {
+		t.Fatal("a check ran after the first write")
+	}
+	again := installedState(t, h, s)
+	if again.TestPath != first.TestPath || again.TestIno != first.TestIno || len(again.Decoys) != len(first.Decoys) {
+		t.Fatalf("state %+v after %+v", again, first)
+	}
+	for i, d := range again.Decoys {
+		fi, err := os.Lstat(inHome(h, d.Path))
+		must(t, err)
+		if d.Number != first.Decoys[i].Number || d.Path != first.Decoys[i].Path || fi.Sys().(*syscall.Stat_t).Ino != d.Ino {
+			t.Errorf("decoy %d: %+v, was %+v", i+1, d, first.Decoys[i])
+		}
+	}
+	if again.Decoys[0].Ino == gone.Ino && again.Decoys[1].Ino == swapped.Ino {
+		t.Error("the state was not rewritten")
+	}
+	if b := readFile(t, h, gone.Path); !pemShaped.Match(b) {
+		t.Errorf("the deleted decoy made again: %q", b)
+	}
+	if string(readFile(t, h, swapped.Path)) != "a swapped decoy\n" {
+		t.Error("the swapped decoy was replaced")
+	}
+	if string(readFile(t, h, decoyTopic)) != string(topic) || string(readFile(t, h, decoyRules)) != string(rules) {
+		t.Error("the topic or the rules changed")
+	}
+	must(t, os.Remove(inHome(h, again.TestPath)))
+	must(t, os.Remove(filepath.Join(h.cfg.Root, decoyTopic)))
+	must(t, h.installDecoys(t, s))
+	if last := installedState(t, h, s); last.TestPath != first.TestPath || last.TestIno == 0 {
+		t.Errorf("the test decoy made again: %+v", last)
+	}
+	if _, err := decoy.LoadTopic(filepath.Join(h.cfg.Root, decoyTopic), decoy.Owner{UID: s.uid, GID: s.gid}); err != nil {
+		t.Errorf("a missing topic drawn again: %v", err)
+	}
+}
+
+// refusedDecoys fails the test unless the run refused for want, left the root as it was, ran no command and logged
+// exactly one refusal.
+func (h *fakeHost) refusedDecoys(t *testing.T, s *fakeSystem, label, want string) {
+	t.Helper()
+	before := snapshot(t, h.cfg.Root)
+	err := h.installDecoys(t, s)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: %v, not a refusal for %q", label, err, want)
+	}
+	unchanged(t, label, h.cfg.Root, before)
+	if len(s.cmds) != 0 || len(s.logs) != 1 ||
+		!strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=refused component=decoy") {
+		t.Errorf("%s: ran %q, logged %q", label, s.cmds, s.logs)
+	}
+}
+
+// A first install refuses before its first write: a user it cannot name in a rule, a home that is a link, another
+// uid's or under a writable directory, setfacl that is not root's, or the unit running.
+func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
+	for label, c := range map[string]struct {
+		spoil func(h *fakeHost, s *fakeSystem)
+		want  string
+	}{
+		"a system user": {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: 999, GID: s.gid, Home: fakeHome}) }, "not a regular user"},
+		"a home with a space": {func(h *fakeHost, s *fakeSystem) {
+			h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/user b"})
+		}, "printable ASCII without spaces"},
+		"a relative home": {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: s.uid, GID: s.gid, Home: "home/user"}) }, "clean absolute"},
+		"an unclean home": {func(h *fakeHost, s *fakeSystem) {
+			h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example/../user"})
+		}, "clean absolute"},
+		"another uid's": {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: s.uid + 1, GID: s.gid, Home: fakeHome}) }, "not a directory of the user's"},
+		"a home that is a link": {func(h *fakeHost, s *fakeSystem) {
+			h.mkdir(t, "home/real", 0o700)
+			h.symlink(t, "real", "home/example")
+			h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"})
+		}, "not a directory of the user's"},
+		"no home":          {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"}) }, "the home"},
+		"/home writable":   {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, "home", 0o775) }, "/home: writable by group or other"},
+		"no setfacl":       {func(h *fakeHost, _ *fakeSystem) { must(t, os.Remove(filepath.Join(h.cfg.Root, setfacl))) }, "/usr/bin/setfacl"},
+		"setfacl writable": {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, setfacl, 0o775) }, "not an executable regular file"},
+		"the unit running": {func(_ *fakeHost, s *fakeSystem) {
+			s.units["balistid-decoy.service"] = map[string]string{"ActiveState": "active"}
+		}, "not stopped"},
+		"rules.d a link":       {func(h *fakeHost, _ *fakeSystem) { h.relink(t, rulesDir) }, "/etc/audit/rules.d: not a directory"},
+		"the directory 0755":   {func(h *fakeHost, _ *fakeSystem) { h.mkdir(t, decoyDir, 0o755) }, "/" + decoyDir + ": "},
+		"the directory a link": {func(h *fakeHost, _ *fakeSystem) { h.symlink(t, "/tmp", decoyDir) }, "/" + decoyDir + ": "},
+	} {
+		h, s := newDecoyHost(t)
+		c.spoil(h, s)
+		h.refusedDecoys(t, s, label, c.want)
+	}
+	h, s := newDecoyHost(t)
+	for _, name := range []string{"root", "Maint", "../maint", ""} {
+		before := snapshot(t, h.cfg.Root)
+		s.cmds, s.logs = nil, nil
+		if err := Decoy(t.Context(), h.cfg, h.dir, name, ""); err == nil || !strings.Contains(err.Error(), "bad user name") {
+			t.Errorf("%q: %v", name, err)
+		}
+		unchanged(t, name, h.cfg.Root, before)
+	}
+}
+
+// account makes passwd answer maint with a.
+func (h *fakeHost) account(t *testing.T, a Account) {
+	t.Helper()
+	h.cfg.LookupAccount = func(string) (Account, error) { return a, nil }
+}
+
+// A reinstall refuses before its first write what it would keep but cannot: decoys in another home, a decoy name
+// that is no longer the user's regular file, a test decoy or topic not as written, rules that are not the state's.
+func TestDecoyReinstallRefusesWhatItCannotKeep(t *testing.T) {
+	for label, c := range map[string]struct {
+		spoil func(h *fakeHost, s *fakeSystem, st decoy.State)
+		want  string
+	}{
+		"another user's home": {func(h *fakeHost, s *fakeSystem, _ decoy.State) {
+			h.mkdir(t, "home/example", 0o700)
+			h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"})
+		}, "installed decoy 1 is not in the user's home"},
+		"a decoy made a link": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
+			p := inHome(h, st.Decoys[1].Path)
+			must(t, os.Rename(p, p+".old"))
+			must(t, os.Symlink(p+".old", p))
+		}, "installed decoy 2: not a regular file of the user's"},
+		"a decoy made a directory": {func(h *fakeHost, _ *fakeSystem, st decoy.State) {
+			p := inHome(h, st.Decoys[2].Path)
+			must(t, os.Remove(p))
+			must(t, os.Mkdir(p, 0o700))
+		}, "installed decoy 3: not a regular file of the user's"},
+		"the test decoy 0644": {func(h *fakeHost, _ *fakeSystem, st decoy.State) { h.chmod(t, st.TestPath[1:], 0o644) }, "the installed test decoy: mode"},
+		"the topic 0644":      {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.chmod(t, decoyTopic, 0o644) }, "the installed topic"},
+		"the topic short":     {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.put(t, decoyTopic, []byte("short\n"), 0o640) }, "the installed topic"},
+		"the state 0644":      {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.chmod(t, decoyState, 0o644) }, "the installed state"},
+		"rules not the state's": {func(h *fakeHost, _ *fakeSystem, _ decoy.State) {
+			h.put(t, decoyRules, []byte("-c\n"), 0o640)
+		}, "is not the installed state's"},
+		"rules 0644": {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.chmod(t, decoyRules, 0o644) }, decoyRules + ": mode"},
+	} {
+		h, s := newDecoyHost(t)
+		must(t, h.installDecoys(t, s))
+		c.spoil(h, s, installedState(t, h, s))
+		h.refusedDecoys(t, s, label, c.want)
+	}
+}
+
+// A test decoy on a decoy's inode is drawn again, the colliding ones removed once a free one is found; on a reinstall,
+// whose test decoy is named in the locked rules, it stops instead. A test directory on a decoy's inode stops.
+func TestDecoyTestDrawnAgainWhileOnADecoysInode(t *testing.T) {
+	h, s := newDecoyHost(t)
+	s.groupMade = true
+	h.mkdir(t, decoyDir, 0o750)
+	host := mustRoot(t, h)
+	dir, err := host.Lstat(decoyDir)
+	must(t, err)
+	dirIno := dir.Sys().(*syscall.Stat_t).Ino
+	st := decoy.State{SchemaVersion: decoy.SchemaVersion}
+	for n := 1; n <= 3; n++ {
+		p := fmt.Sprintf("%s/key-%d", fakeHome, n)
+		h.put(t, p[1:], []byte("x\n"), 0o600)
+		fi, err := os.Lstat(inHome(h, p))
+		must(t, err)
+		sys := fi.Sys().(*syscall.Stat_t)
+		st.Decoys = append(st.Decoys, decoy.Decoy{Number: n, Path: p, Dev: sys.Dev, Ino: sys.Ino, UID: sys.Uid})
+	}
+	var seen []uint64
+	collideTwice := func(ino uint64) int {
+		if ino == dirIno {
+			return 0
+		}
+		seen = append(seen, ino)
+		return map[bool]int{true: 2}[len(seen) <= 2]
+	}
+	p := decoyPlan{acct: Account{UID: s.uid, GID: s.gid, Home: fakeHome}, test: "test-first"}
+	must(t, p.placeShared(h.cfg, host, s.gid, dir, st, collideTwice))
+	got := installedState(t, h, s)
+	names, err := os.ReadDir(filepath.Join(h.cfg.Root, decoyDir))
+	must(t, err)
+	var tests []string
+	for _, e := range names {
+		if strings.HasPrefix(e.Name(), "test-") {
+			tests = append(tests, e.Name())
+		}
+	}
+	if len(seen) != 3 || got.TestIno != seen[2] || p.test == "test-first" || !slices.Equal(tests, []string{p.test}) ||
+		got.TestPath != "/"+decoyDir+"/"+p.test {
+		t.Fatalf("seen %v, state %+v, test decoys %v", seen, got, tests)
+	}
+	keep := decoyPlan{acct: p.acct, test: p.test, keep: true, topic: true, rules: true}
+	if err := keep.placeShared(h.cfg, host, s.gid, dir, st, func(ino uint64) int { return map[bool]int{true: 3}[ino == got.TestIno] }); err == nil ||
+		!strings.Contains(err.Error(), "on decoy 3's inode") {
+		t.Fatalf("a reinstall's test decoy on a decoy's inode: %v", err)
+	}
+	always := func(ino uint64) int { return map[bool]int{true: 1}[ino != dirIno] }
+	kept := p.test
+	p = decoyPlan{acct: p.acct, test: "test-again"}
+	if err := p.placeShared(h.cfg, host, s.gid, dir, st, always); err == nil || !strings.Contains(err.Error(), "after 64 draws") {
+		t.Fatalf("never free: %v", err)
+	}
+	names, err = os.ReadDir(filepath.Join(h.cfg.Root, decoyDir))
+	must(t, err)
+	tests = nil
+	for _, e := range names {
+		if strings.HasPrefix(e.Name(), "test-") {
+			tests = append(tests, e.Name())
+		}
+	}
+	if !slices.Equal(tests, []string{kept}) {
+		t.Fatalf("after 64 colliding draws: %v", tests)
+	}
+	onDir := func(ino uint64) int { return map[bool]int{true: 2}[ino == dirIno] }
+	if err := p.placeShared(h.cfg, host, s.gid, dir, st, onDir); err == nil || !strings.Contains(err.Error(), "test directory: on decoy 2's inode") {
+		t.Fatalf("the test directory on a decoy's inode: %v", err)
+	}
+}
+
+// A first install never takes a file it did not make for a decoy: a name taken between the draw and the write stops.
+func TestDecoyFirstInstallCreatesEachDecoyExclusively(t *testing.T) {
+	h, _ := newDecoyHost(t)
+	home, err := os.OpenRoot(inHome(h, fakeHome))
+	must(t, err)
+	defer home.Close() //nolint:errcheck // test root
+	h.put(t, fakeHome[1:]+"/.aws_token", []byte("mine\n"), 0o600)
+	a := Account{UID: os.Getuid(), GID: os.Getgid(), Home: fakeHome}
+	if _, err := placeDecoy(home, ".aws_token", a, false); !errors.Is(err, fs.ErrExist) || strings.Contains(err.Error(), "aws") {
+		t.Fatalf("an existing name: %v", err)
+	}
+	if string(readFile(t, h, fakeHome+"/.aws_token")) != "mine\n" {
+		t.Fatal("the user's file changed")
+	}
+	fi, err := placeDecoy(home, ".aws_token", a, true)
+	if err != nil || fi.Size() != 5 {
+		t.Fatalf("a reinstall keeps it: %v", err)
+	}
+}
+
+// The names are composed from the parts, with and without a dot: hundreds of combinations, not a list.
+func TestDecoyNamesAreComposed(t *testing.T) {
+	if n := 2 * len(decoyStems) * len(decoySuffixes); n < 300 {
+		t.Fatalf("%d combinations", n)
+	}
+	seen := map[string]bool{}
+	for range 2000 {
+		name := decoyName()
+		if !composedName.MatchString(name) {
+			t.Fatalf("name %q", name)
+		}
+		seen[name] = true
+	}
+	dotted := 0
+	for name := range seen {
+		if strings.HasPrefix(name, ".") {
+			dotted++
+		}
+	}
+	if len(seen) < 200 || dotted == 0 || dotted == len(seen) {
+		t.Fatalf("%d distinct names in 2000 draws, %d with a dot", len(seen), dotted)
+	}
+}
+
+// A stop after the first write is logged as stopped with its step, and the installer does not replace itself.
+func TestDecoyStopsOnAFailedStep(t *testing.T) {
+	for _, step := range []string{"setfacl", "systemctl"} {
+		h, s := newDecoyHost(t)
+		s.failCmd = step
+		if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "step "+step) {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=stopped component=decoy") {
+			t.Fatalf("%s: logged %q", step, s.logs)
+		}
+		if _, err := os.Lstat(filepath.Join(h.cfg.Root, "usr/local/lib/balistid/balistid-install")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: the installer replaced itself: %v", step, err)
+		}
+	}
+}
