@@ -39,6 +39,7 @@ type follower struct {
 	ino   uint64
 	lines lineSplitter
 	buf   []byte
+	step  func(at string) // a test's hook between the handoff's steps; nil on the host
 }
 
 func openFollower(path string) (*follower, error) {
@@ -75,9 +76,15 @@ func openLog(path string) (*os.File, uint64, error) {
 
 func (fl *follower) close() { _ = fl.f.Close() }
 
+func (fl *follower) at(step string) {
+	if fl.step != nil {
+		fl.step(step)
+	}
+}
+
 // poll hands each new line to line and each gap's cause to gap, and returns the bytes it read. When audit.log is
-// another file, the old one is read to its end first; audit.log.1 that is not the old file means a whole generation
-// went unread.
+// another file, the new one is opened and kept first; then audit.log.1 must be the old one, or a generation went
+// unread; then the old one is read to its end and the kept one is read next, whatever rotates after it was opened.
 func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string)) (int, error) {
 	n, err := fl.drain(ctx, line, gap)
 	if err != nil {
@@ -92,18 +99,25 @@ func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string
 	case inode(fi) == fl.ino:
 		return n, nil
 	}
-	if old, err := os.Lstat(fl.path + ".1"); err != nil || inode(old) != fl.ino {
-		gap(gapSkipped)
-	}
-	m, err := fl.drain(ctx, line, gap)
-	if n += m; err != nil {
-		return n, err
-	}
-	fl.lines.cut(gap)
 	f, ino, err := openLog(fl.path)
 	if err != nil {
 		return n, err
 	}
+	if ino == fl.ino { // audit.log is the old file again: stay on the fd that has read it
+		_ = f.Close()
+		return n, nil
+	}
+	fl.at("opened")
+	if old, err := os.Lstat(fl.path + ".1"); err != nil || inode(old) != fl.ino {
+		gap(gapSkipped)
+	}
+	fl.at("checked")
+	m, err := fl.drain(ctx, line, gap)
+	if n += m; err != nil {
+		_ = f.Close()
+		return n, err
+	}
+	fl.lines.cut(gap)
 	fl.close()
 	fl.f, fl.ino = f, ino
 	m, err = fl.drain(ctx, line, gap)
