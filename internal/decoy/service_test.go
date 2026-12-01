@@ -218,6 +218,9 @@ func TestDailyTestFails(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"a decoy that is a directory", "decoy 1 changed", func(t *testing.T, u *unit) {
+			u.s.c.State.Decoys[0] = statDecoy(t, 1, filepath.Join(u.f.dir, "home"))
+		}},
 		{"a decoy of another device", "decoy 1 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[0].Dev++ }},
 		{"a decoy of another owner", "decoy 2 changed", func(_ *testing.T, u *unit) { u.s.c.State.Decoys[1].UID++ }},
 		{"a gap before the test", "gap: overlong line", func(_ *testing.T, u *unit) { u.s.gap(gapOverlong) }},
