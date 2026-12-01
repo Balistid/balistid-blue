@@ -77,7 +77,7 @@ func serve(ctx context.Context) error {
 		Exec: decoy.RunProbe})
 }
 
-// owner of the state and the topic: the installer, as root, with root's group or the service's own.
+// owner of the state and the topic: the installer, as root, with the service's own group.
 func owner() decoy.Owner { return decoy.Owner{UID: 0, GID: os.Getgid()} }
 
 // newClient reaches ntfy directly: no proxy from the environment, no redirect.

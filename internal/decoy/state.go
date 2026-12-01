@@ -49,8 +49,7 @@ type State struct {
 	TestIno       uint64  `json:"test_ino"`
 }
 
-// Owner is who may own the installer's files: the uid, root on the host, and the group besides root's, the
-// service's own.
+// Owner is who may own the installer's files: the uid, root on the host, and the group, the service's own.
 type Owner struct{ UID, GID int }
 
 // LoadState reads state.json at path, which must be a regular file of owner, at most 0640 and small.
@@ -145,7 +144,7 @@ func readOwned(path string, limit int64, owner Owner) ([]byte, error) {
 	case !ok || int64(st.Uid) != int64(owner.UID):
 		return nil, fmt.Errorf("not of uid %d", owner.UID)
 	case !groupOK(st.Gid, owner.GID):
-		return nil, fmt.Errorf("group %d, not root's or the service's", st.Gid)
+		return nil, fmt.Errorf("group %d, not the service's", st.Gid)
 	case fi.Mode().Perm()&^allowedPerm != 0:
 		return nil, fmt.Errorf("mode %v, more than %v", fi.Mode().Perm(), allowedPerm)
 	}
@@ -159,8 +158,9 @@ func readOwned(path string, limit int64, owner Owner) ([]byte, error) {
 	return b, nil
 }
 
-// groupOK reports whether gid may own the installer's files: root's group, or own, the service's.
-func groupOK(gid uint32, own int) bool { return gid == 0 || int64(gid) == int64(own) }
+// groupOK reports whether gid may own the installer's files: only the service's own, so no other group, root's
+// included, holds a reader that is not the service.
+func groupOK(gid uint32, own int) bool { return int64(gid) == int64(own) }
 
 // bare drops the path an os error names and the URL an HTTP error names: the service logs neither a decoy's path
 // nor the topic.

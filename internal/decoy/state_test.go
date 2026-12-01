@@ -169,8 +169,8 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 	if _, err := LoadState(f.state, Owner{UID: os.Getuid() + 1, GID: os.Getgid()}); err == nil {
 		t.Error("a file of another uid loaded")
 	}
-	if _, err := LoadState(f.state, Owner{UID: os.Getuid(), GID: os.Getgid() + 1}); err == nil && os.Getgid() != 0 {
-		t.Error("a file of a group neither root's nor the service's loaded")
+	if _, err := LoadState(f.state, Owner{UID: os.Getuid(), GID: os.Getgid() + 1}); err == nil {
+		t.Error("a file of another group than the service's loaded")
 	}
 	link := filepath.Join(f.dir, "link")
 	if err := os.Symlink(f.state, link); err != nil {
@@ -190,9 +190,9 @@ func TestLoadStateChecksTheFile(t *testing.T) {
 	}
 }
 
-func TestGroupIsRootOrTheService(t *testing.T) {
+func TestGroupIsTheServicesOnly(t *testing.T) {
 	mine := uint32(os.Getgid()) //nolint:gosec // a gid fits uint32
-	for gid, want := range map[uint32]bool{0: true, mine: true, mine + 1: false, 65534: mine == 65534} {
+	for gid, want := range map[uint32]bool{0: mine == 0, mine: true, mine + 1: false, 65534: mine == 65534} {
 		if got := groupOK(gid, int(mine)); got != want {
 			t.Errorf("groupOK(%d) = %v, want %v", gid, got, want)
 		}
