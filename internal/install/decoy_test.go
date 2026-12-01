@@ -226,8 +226,8 @@ func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
 	}
 }
 
-// The rules: -c on the first line, whatever augenrules merges before them; each decoy on read, write and attribute,
-// the test decoy on read only, all under the service's key.
+// The rules: -c on the first line; each decoy on an open of either ABI, and on write and attribute change, so a stat,
+// a listing or an xattr read is no record; the test decoy on an open only; all under the service's key.
 func TestDecoyRulesStartWithContinue(t *testing.T) {
 	st := decoy.State{TestPath: "/var/lib/balistid-decoy/test-ab", Decoys: []decoy.Decoy{{Path: "/home/user/.a"}, {Path: "/home/user/b"}}}
 	lines := strings.Split(strings.TrimSuffix(string(decoyRulesText(st)), "\n"), "\n")
@@ -240,9 +240,14 @@ func TestDecoyRulesStartWithContinue(t *testing.T) {
 			rules = append(rules, l)
 		}
 	}
-	want := []string{"-c", "-a always,exit -F path=/home/user/.a -F perm=rwa -k balistid-decoy",
-		"-a always,exit -F path=/home/user/b -F perm=rwa -k balistid-decoy",
-		"-a always,exit -F path=/var/lib/balistid-decoy/test-ab -F perm=r -k balistid-decoy"}
+	open := func(arch, p string) string {
+		return "-a always,exit -F arch=" + arch + " -S open,openat,openat2 -F path=" + p + " -k balistid-decoy"
+	}
+	want := []string{"-c"}
+	for _, p := range []string{"/home/user/.a", "/home/user/b"} {
+		want = append(want, open("b64", p), open("b32", p), "-a always,exit -F path="+p+" -F perm=wa -k balistid-decoy")
+	}
+	want = append(want, open("b64", st.TestPath), open("b32", st.TestPath))
 	if !slices.Equal(rules, want) {
 		t.Fatalf("rules %q", rules)
 	}
