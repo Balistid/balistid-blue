@@ -22,8 +22,6 @@ const (
 	stateFile = "/var/lib/balistid-decoy/state.json"
 	topicFile = "/var/lib/balistid-decoy/topic"
 	laurelLog = "/var/log/laurel/audit.log"
-	// owner of the state and the topic: the installer, as root.
-	owner = 0
 	// memLimit keeps the heap under the unit's MemoryMax.
 	memLimit    = 48 << 20
 	httpTimeout = 10 * time.Second
@@ -46,7 +44,7 @@ func run(args []string) int {
 	case len(args) == 0:
 		err = serve(ctx)
 	case len(args) == 2 && args[0] == "probe":
-		err = decoy.Probe(ctx, stateFile, owner, args[1])
+		err = decoy.Probe(ctx, stateFile, owner(), args[1]) //nolint:gosec // G602: this case holds only when len(args) == 2
 	default:
 		log.Error("usage: balistid-decoy [probe <nonce>]")
 		return 2
@@ -59,11 +57,11 @@ func run(args []string) int {
 }
 
 func serve(ctx context.Context) error {
-	st, err := decoy.LoadState(stateFile, owner)
+	st, err := decoy.LoadState(stateFile, owner())
 	if err != nil {
 		return err //nolint:wrapcheck // decoy errors carry their context
 	}
-	topic, err := decoy.LoadTopic(topicFile, owner)
+	topic, err := decoy.LoadTopic(topicFile, owner())
 	if err != nil {
 		return err //nolint:wrapcheck // as above
 	}
@@ -78,6 +76,9 @@ func serve(ctx context.Context) error {
 	return decoy.Run(ctx, decoy.Config{State: st, Log: laurelLog, Bin: bin, Now: time.Now, Poll: poll, Send: send, //nolint:wrapcheck // as above
 		Exec: decoy.RunProbe})
 }
+
+// owner of the state and the topic: the installer, as root, with root's group or the service's own.
+func owner() decoy.Owner { return decoy.Owner{UID: 0, GID: os.Getgid()} }
 
 // newClient reaches ntfy directly: no proxy from the environment, no redirect.
 func newClient() *http.Client {

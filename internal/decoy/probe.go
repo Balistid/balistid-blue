@@ -33,7 +33,7 @@ func RunProbe(ctx context.Context, bin, nonce string) error {
 }
 
 // Probe is the child's side: it reads the test decoy named in the state at statePath, of owner.
-func Probe(ctx context.Context, statePath string, owner int, nonce string) error {
+func Probe(ctx context.Context, statePath string, owner Owner, nonce string) error {
 	if !nonceGrammar.MatchString(nonce) {
 		return errors.New("decoy: probe: the nonce is not 32 lower-case hex digits")
 	}

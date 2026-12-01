@@ -49,8 +49,12 @@ type State struct {
 	TestIno       uint64  `json:"test_ino"`
 }
 
+// Owner is who may own the installer's files: the uid, root on the host, and the group besides root's, the
+// service's own.
+type Owner struct{ UID, GID int }
+
 // LoadState reads state.json at path, which must be a regular file of owner, at most 0640 and small.
-func LoadState(path string, owner int) (State, error) {
+func LoadState(path string, owner Owner) (State, error) {
 	b, err := readOwned(path, maxStateBytes, owner)
 	if err != nil {
 		return State{}, fmt.Errorf("decoy: state: %w", err)
@@ -59,7 +63,7 @@ func LoadState(path string, owner int) (State, error) {
 }
 
 // LoadTopic reads the ntfy topic at path, checked as LoadState checks the state; one final newline is allowed.
-func LoadTopic(path string, owner int) (string, error) {
+func LoadTopic(path string, owner Owner) (string, error) {
 	b, err := readOwned(path, maxTopicBytes, owner)
 	if err != nil {
 		return "", fmt.Errorf("decoy: topic: %w", err)
@@ -122,9 +126,9 @@ func plainPath(p string) bool {
 	return true
 }
 
-// readOwned reads the regular file at path, of owner and of a group groupOK takes, at most allowedPerm and limit
+// readOwned reads the regular file at path, of owner's uid and of a group groupOK takes, at most allowedPerm and limit
 // bytes, not through a symlink and without waiting on a FIFO.
-func readOwned(path string, limit int64, owner int) ([]byte, error) {
+func readOwned(path string, limit int64, owner Owner) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // main's fixed paths
 	if err != nil {
 		return nil, bare(err)
@@ -138,9 +142,9 @@ func readOwned(path string, limit int64, owner int) ([]byte, error) {
 	switch {
 	case !fi.Mode().IsRegular():
 		return nil, errors.New("not a regular file")
-	case !ok || int64(st.Uid) != int64(owner):
-		return nil, fmt.Errorf("not of uid %d", owner)
-	case !groupOK(st.Gid):
+	case !ok || int64(st.Uid) != int64(owner.UID):
+		return nil, fmt.Errorf("not of uid %d", owner.UID)
+	case !groupOK(st.Gid, owner.GID):
 		return nil, fmt.Errorf("group %d, not root's or the service's", st.Gid)
 	case fi.Mode().Perm()&^allowedPerm != 0:
 		return nil, fmt.Errorf("mode %v, more than %v", fi.Mode().Perm(), allowedPerm)
@@ -155,8 +159,8 @@ func readOwned(path string, limit int64, owner int) ([]byte, error) {
 	return b, nil
 }
 
-// groupOK reports whether gid may own the installer's files: root's group, or the service's own.
-func groupOK(gid uint32) bool { return gid == 0 || gid == uint32(os.Getgid()) } //nolint:gosec // a gid fits uint32
+// groupOK reports whether gid may own the installer's files: root's group, or own, the service's.
+func groupOK(gid uint32, own int) bool { return gid == 0 || int64(gid) == int64(own) }
 
 // bare drops the path an os error names and the URL an HTTP error names: the service logs neither a decoy's path
 // nor the topic.
