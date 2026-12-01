@@ -1,0 +1,39 @@
+# 0087 — The decoy service reaches the decoys by traverse only and matches them by inode
+
+- Status: proposed (accepted when merged with the maintainer's approval)
+- Date: 2026-12-01
+- Decided-by: jvc0n (2026-12-01 in session: a traverse-only ACL on the home and rules on read, write and attribute;
+  this change by approving it)
+- Agent: claude/opus-5.5
+- Amends ADR 0085 points 1 to 3.
+
+## Context
+
+ADR 0085 has the service check each decoy without following links, but the home is 0700, so a service under its own
+uid cannot reach a file in it. A rule that names a decoy by its absolute path sees a relative open (`cd ~; cat .x`)
+with a relative name. On btrfs the device number `stat` gives a file is the subvolume's, not the one in an audit
+record. And a read rule alone misses a decoy deleted, renamed over or changed in place.
+
+## Decision
+
+1. The install gives the home one ACL entry, traverse only, for the service's user (`u:balistid-decoy:--x`): it can
+   reach a name it knows and list nothing. The decoys sit directly in the home. A removed entry fails the daily test.
+2. Each decoy's rule is `-F perm=rwa`: a read, a write, an attribute change, a rename over it or its removal is a
+   record. The test decoy's rule stays `perm=r`.
+3. A decoy is matched by the record's key and the inode the install recorded, never by name or device. The test
+   record is matched by its absolute path and the test's unique number; no record of the test path counts as a decoy,
+   one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
+4. The daily test runs at 11:00 UTC. Every message after a start says so ("started", and "(restarted)" on the next
+   test), so a restart, whose gap the service does not read, is visible. Reads held back are sent when the window ends.
+
+## Alternatives considered
+
+- Search permission for the service by a capability (`CAP_DAC_READ_SEARCH`): privilege against R13.
+- Matching by path and device: misses relative opens and, on btrfs, every record.
+- No file check, only the rules: a change while the service or the record is down would pass the next test.
+
+## Consequences
+
+- The maintainer's home carries one ACL entry the service needs; the maintainer can remove it, and the test fails.
+- A decoy recreated at its path has a new inode: its records arrive as unmatched until the next install records it.
+- Revert: drop the ACL entry and return to ADR 0085's points with the previous bundle.
