@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,15 +180,11 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.gap(ctx, gapDecode)
 		return
 	}
-	// The test decoy's directory is on another subvolume, where an inode of its PATH items may be a decoy's; only root
-	// and the service's uid write beside it, so no watched user can rename a decoy onto its path.
-	if s.testPath.Holds(ev) {
-		if s.test != nil && s.test.rule.Holds(ev) {
-			s.test.seen = true
-			return
-		}
-		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test", "rule_version", ruleVersion)
-		return
+	// A decoy's inode alerts under any name, the test path's too (a user namespace can bind-mount a decoy there).
+	// The test's own record never hits a decoy rule: test_ino is no decoy's, and a read makes no PARENT item.
+	seen := s.test != nil && s.test.rule.Holds(ev)
+	if seen {
+		s.test.seen = true
 	}
 	matched := false
 	for i := range s.decoys {
@@ -198,7 +195,9 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 	}
 	switch {
-	case matched:
+	case matched || seen:
+	case s.testPath.Holds(ev):
+		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test", "rule_version", ruleVersion)
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		s.touched(ctx, &s.unmatched)
@@ -306,9 +305,16 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
 		if why := changed(d); why != "" {
-			slog.WarnContext(ctx, "decoy: ", "rule_version", ruleVersion+why, "decoy", d.Number)
+			slog.WarnContext(ctx, "decoy: "+why, "rule_version", ruleVersion, "decoy", d.Number)
 			t.causes = append(t.causes, fmt.Sprintf("decoy %d %s", d.Number, why))
 		}
+	}
+	// The test directory lies on another subvolume, where its inode could equal a decoy's; the installer keeps them
+	// apart, and a collision fails the test.
+	if dir, err := os.Lstat(filepath.Dir(s.c.State.TestPath)); err == nil && slices.ContainsFunc(s.c.State.Decoys,
+		func(d Decoy) bool { return d.Ino == inode(dir) }) {
+		slog.WarnContext(ctx, "decoy: test directory collides", "rule_version", ruleVersion)
+		t.causes = append(t.causes, "test directory collides")
 	}
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
