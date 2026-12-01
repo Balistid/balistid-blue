@@ -51,3 +51,10 @@ func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
 		t.Fatalf("%q", decoyDone)
 	}
 }
+
+// Root never changes the home's permissions: the install names the home's owner's command with the home's path.
+func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
+	if got := decoyTraverse("/home/user"); got != "as the home's owner, without root: setfacl -m u:balistid-decoy:--x /home/user" {
+		t.Fatalf("%q", got)
+	}
+}

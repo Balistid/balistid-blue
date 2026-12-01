@@ -16,8 +16,10 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 
 ## Decision
 
-1. The install gives the home one ACL entry, traverse only, for the service's user (`u:balistid-decoy:--x`): it can
-   reach a name it knows and list nothing. The decoys sit directly in the home. A removed entry fails the daily test.
+1. The maintainer gives the home one ACL entry, without root, traverse only, for the service's user
+   (`u:balistid-decoy:--x`); the install prints the command. Root never changes the home's permissions, so no change
+   racing the install can widen them. The service can reach a name it knows and list nothing. The decoys sit
+   directly in the home. A missing entry fails the daily test.
 2. Each decoy's rules are an open (`-S open,openat,openat2`, both ABIs) and `-F perm=wa`: an open, a write, an
    attribute change, a rename over it or its removal is a record; `perm=r` would add `getxattr` and `listxattr`, so
    every `ls -l` of the home. The test decoy has the open rule only. The file sorts before `balistid.rules`, whose
@@ -50,4 +52,4 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
   tripwire for an agent that searches, not for one that builds an overlay to evade it.
 - The names' parts are in the repository: an agent that reads it can pick the decoys out of a home listing by
   their pattern; the drawn tag stops only a fixed list of names.
-- Revert: drop the ACL entry and return to ADR 0085's points with the previous bundle.
+- Revert: the maintainer drops the ACL entry; return to ADR 0085's points with the previous bundle.

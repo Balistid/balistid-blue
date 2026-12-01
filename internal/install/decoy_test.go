@@ -26,7 +26,7 @@ const fakeHome = "/home/user"
 
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
-	"/usr/bin/setfacl -m u:balistid-decoy:--x -- " + fakeHome, "/usr/bin/systemctl daemon-reload",
+	"/usr/bin/systemctl daemon-reload",
 	"/usr/bin/systemctl enable -- balistid-decoy.service"}
 
 // decoyFiles is a release of the decoy component as release.py would bundle it, with the real tmpfiles.conf.
@@ -45,7 +45,7 @@ func decoyFiles(signers []byte) map[string][]byte {
 	return files
 }
 
-// newDecoyHost is a fake host with setfacl, rules.d, the maintainer's 0700 home under /home and a signed decoy
+// newDecoyHost is a fake host with rules.d, the maintainer's 0700 home under /home and a signed decoy
 // release downloaded. tmpfiles makes the service's directory as its tmpfiles.conf says; passwd knows maint only.
 func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 	t.Helper()
@@ -112,6 +112,13 @@ func installedState(t *testing.T, h *fakeHost, s *fakeSystem) decoy.State {
 
 func inHome(h *fakeHost, p string) string { return filepath.Join(h.cfg.Root, p) }
 
+func lstat(t *testing.T, p string) *syscall.Stat_t {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	must(t, err)
+	return fi.Sys().(*syscall.Stat_t)
+}
+
 var pemShaped = regexp.MustCompile(`^-----BEGIN PRIVATE KEY-----\n(?:[A-Za-z0-9+/=]{1,64}\n)+-----END PRIVATE KEY-----\n$`)
 
 // shapeOf is the content a decoy of that name holds.
@@ -143,7 +150,7 @@ var composedName, bareName = func() (*regexp.Regexp, *regexp.Regexp) {
 
 // The first install: 3 to 5 composed decoys in the home, the user's 0600 key-shaped files recorded by their stat; the
 // test decoy, state.json and the topic root's 0640 in the service's 0750 directory; the rules with -c first; the
-// ACL, a reload and an enable, nothing started; no decoy's path or the topic in the decision.
+// a reload and an enable, nothing started; no decoy's path or the topic in the decision.
 func TestDecoyFirstInstall(t *testing.T) {
 	h, s := newDecoyHost(t)
 	before := snapshot(t, h.cfg.Root)
@@ -253,8 +260,8 @@ func TestDecoyRulesStartWithContinue(t *testing.T) {
 	}
 }
 
-// A reinstall keeps the names, the test decoy, the topic and the rules, makes a deleted decoy again at its name,
-// records a swapped one as it now is and sets the ACL again.
+// A reinstall keeps the names, the test decoy, the topic and the rules, and makes a deleted decoy again at its name,
+// recorded as the file made.
 func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	h, s := newDecoyHost(t)
 	must(t, h.installDecoys(t, s))
@@ -281,8 +288,9 @@ func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 			t.Errorf("decoy %d: %+v, was %+v", i+1, d, first.Decoys[i])
 		}
 	}
-	if again.Decoys[0].Ino == gone.Ino {
-		t.Error("the state was not rewritten")
+	if d, made := again.Decoys[0], lstat(t, inHome(h, gone.Path)); d.Dev != made.Dev || d.Ino != made.Ino ||
+		d.UID != made.Uid || d.CtimeSec != made.Ctim.Sec || d.CtimeNsec != made.Ctim.Nsec {
+		t.Errorf("the state records %+v for the decoy made again, %+v", d, made)
 	}
 	if b := readFile(t, h, gone.Path); !shapeOf(path.Base(gone.Path)).Match(b) {
 		t.Errorf("the deleted decoy made again: %q", b)
@@ -318,7 +326,7 @@ func (h *fakeHost) refusedDecoys(t *testing.T, s *fakeSystem, label, want string
 }
 
 // A first install refuses before its first write: a user it cannot name in a rule, a home that is a link, another
-// uid's or under a writable directory, setfacl that is not root's, or the unit running.
+// uid's or under a writable directory, a program the install runs that is not root's, or the unit running.
 func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
 	for label, c := range map[string]struct {
 		spoil func(h *fakeHost, s *fakeSystem)
@@ -338,10 +346,10 @@ func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
 			h.symlink(t, "real", "home/example")
 			h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"})
 		}, "not a directory of the user's"},
-		"no home":          {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"}) }, "the home"},
-		"/home writable":   {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, "home", 0o775) }, "/home: writable by group or other"},
-		"no setfacl":       {func(h *fakeHost, _ *fakeSystem) { must(t, os.Remove(filepath.Join(h.cfg.Root, setfacl))) }, "/usr/bin/setfacl"},
-		"setfacl writable": {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, setfacl, 0o775) }, "not an executable regular file"},
+		"no home":        {func(h *fakeHost, s *fakeSystem) { h.account(t, Account{UID: s.uid, GID: s.gid, Home: "/home/example"}) }, "the home"},
+		"/home writable": {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, "home", 0o775) }, "/home: writable by group or other"},
+		"sysusers writable": {func(h *fakeHost, _ *fakeSystem) { h.chmod(t, "usr/bin/systemd-sysusers", 0o775) },
+			"not an executable regular file"},
 		"no systemctl": {func(h *fakeHost, _ *fakeSystem) { must(t, os.Remove(filepath.Join(h.cfg.Root, "usr/bin/systemctl"))) },
 			"/usr/bin/systemctl"},
 		"a topic without a state": {func(h *fakeHost, s *fakeSystem) {
@@ -568,7 +576,7 @@ func TestDecoyNamesAreComposed(t *testing.T) {
 
 // A stop after the first write is logged as stopped with its step, and the installer does not replace itself.
 func TestDecoyStopsOnAFailedStep(t *testing.T) {
-	for _, step := range []string{"setfacl", "systemctl"} {
+	for _, step := range []string{"systemd-sysusers", "systemctl"} {
 		h, s := newDecoyHost(t)
 		s.failCmd = step
 		if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "step "+step) {
@@ -594,47 +602,88 @@ func acl(entries ...[3]uint32) []byte {
 	return b
 }
 
-// setACL gives the fake home the attribute name, as setfacl would; a filesystem without ACLs skips the test.
-func setACL(t *testing.T, h *fakeHost, name string, attr []byte) {
+// xattrs is every extended attribute of p by name.
+func xattrs(t *testing.T, p string) map[string]string {
 	t.Helper()
-	if err := syscall.Setxattr(inHome(h, fakeHome), name, attr, 0); err != nil {
+	buf := make([]byte, 4096)
+	n, err := syscall.Listxattr(p, buf)
+	must(t, err)
+	got := map[string]string{}
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(buf[:n]), "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+		v := make([]byte, 4096)
+		m, err := syscall.Getxattr(p, name, v)
+		must(t, err)
+		got[name] = string(v[:m])
+	}
+	return got
+}
+
+// Root never changes the home's permissions, so no change racing the install can widen them (ADR 0087 point 1): a
+// first install and a reinstall over a home with an ACL of the maintainer's leave its attributes as they were and run
+// no setfacl. A filesystem without ACLs skips the test.
+func TestDecoyNeverChangesTheHomesACL(t *testing.T) {
+	const undef = 0xffffffff
+	h, s := newDecoyHost(t)
+	home := inHome(h, fakeHome)
+	attr := acl([3]uint32{0x01, 7, undef}, [3]uint32{0x04, 0, undef}, [3]uint32{0x08, 5, uint32(s.gid)}, //nolint:gosec // the test's gid
+		[3]uint32{0x10, 0, undef}, [3]uint32{0x20, 0, undef})
+	if err := syscall.Setxattr(home, "system.posix_acl_access", attr, 0); err != nil {
 		if errors.Is(err, syscall.EOPNOTSUPP) {
 			t.Skip("no POSIX ACL here:", err)
 		}
 		t.Fatal(err)
 	}
+	before := xattrs(t, home)
+	for _, run := range []string{"first install", "reinstall"} {
+		if err := h.installDecoys(t, s); err != nil {
+			t.Fatalf("%s: %v", run, err)
+		}
+		for _, c := range s.cmds {
+			if strings.Contains(c, "setfacl") {
+				t.Errorf("%s ran %q", run, c)
+			}
+		}
+		if now := xattrs(t, home); !maps.Equal(now, before) {
+			t.Errorf("%s: the home's attributes %q, were %q", run, now, before)
+		}
+	}
 }
 
-// setfacl -m recomputes the mask, so it would widen an entry the mask holds back: a home with an ACL passes only as
-// an earlier install leaves it, owner, group ---, the service's --x, a mask of --x and other; anything else refuses
-// before the first write, naming the attribute.
-func TestDecoyRefusesAHomeACLItCouldWiden(t *testing.T) {
-	const undef = 0xffffffff
-	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the test's own ids
-	ours := func(group, mask uint32) []byte {
-		return acl([3]uint32{0x01, 7, undef}, [3]uint32{0x02, 1, uid}, [3]uint32{0x04, group, undef},
-			[3]uint32{0x10, mask, undef}, [3]uint32{0x20, 0, undef})
-	}
+// A kept decoy that vanishes after the check stops the reinstall with its number and that it is missing.
+func TestDecoyReinstallStopsOnADecoyGoneAfterTheCheck(t *testing.T) {
 	h, s := newDecoyHost(t)
-	setACL(t, h, "system.posix_acl_access", ours(0, 1))
-	h.refusedDecoys(t, s, "an ACL before the service's user exists", "system.posix_acl_access")
-	h, s = newDecoyHost(t)
-	setACL(t, h, "system.posix_acl_default", acl([3]uint32{0x01, 7, undef}, [3]uint32{0x04, 0, undef}, [3]uint32{0x20, 0, undef}))
-	h.refusedDecoys(t, s, "a default ACL", "system.posix_acl_default")
-	h, s = newDecoyHost(t)
 	must(t, h.installDecoys(t, s))
-	setACL(t, h, "system.posix_acl_access", ours(0, 1))
-	if err := h.installDecoys(t, s); err != nil {
-		t.Fatalf("what an earlier install leaves: %v", err)
+	st := installedState(t, h, s)
+	run := h.cfg.Run
+	h.cfg.Run = func(ctx context.Context, argv []string) error {
+		if path.Base(argv[0]) == "systemd-sysusers" {
+			must(t, os.Remove(inHome(h, st.Decoys[1].Path)))
+		}
+		return run(ctx, argv)
 	}
-	for label, attr := range map[string][]byte{
-		"a masked group entry": acl([3]uint32{0x01, 7, undef}, [3]uint32{0x02, 1, uid}, [3]uint32{0x04, 0, undef},
-			[3]uint32{0x08, 7, gid}, [3]uint32{0x10, 1, undef}, [3]uint32{0x20, 0, undef}),
-		"a mask of rwx":        ours(0, 7),
-		"a group held by mask": ours(7, 1),
-	} {
-		setACL(t, h, "system.posix_acl_access", attr)
-		h.refusedDecoys(t, s, label, "system.posix_acl_access")
+	err := h.installDecoys(t, s)
+	if err == nil || err.Error() != "step decoy 2: missing since the check" {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A decoy is kept only as the account's current uid's: a home moved to another uid with the decoys left under the
+// former owner is no reinstall's baseline.
+func TestDecoyKeepsOnlyTheAccountsFile(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	d := installedState(t, h, s).Decoys[0]
+	home, err := os.OpenRoot(inHome(h, fakeHome))
+	must(t, err)
+	defer home.Close() //nolint:errcheck // read only
+	if kept, err := recorded(home, d, s.uid); err != nil || !kept {
+		t.Fatalf("the account's own decoy: %v, %v", kept, err)
+	}
+	if kept, err := recorded(home, d, s.uid+1); err == nil || kept {
+		t.Fatalf("a decoy of the home's former owner kept: %v, %v", kept, err)
 	}
 }
 
@@ -642,9 +691,9 @@ func TestDecoyRefusesAHomeACLItCouldWiden(t *testing.T) {
 // and the rules, not a second draw beside the first.
 func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
 	h, s := newDecoyHost(t)
-	s.failCmd = "setfacl"
-	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "step setfacl") {
-		t.Fatalf("setfacl failing: %v", err)
+	s.failCmd = "systemctl"
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "step systemctl") {
+		t.Fatalf("systemctl failing: %v", err)
 	}
 	first := installedState(t, h, s)
 	topic := readFile(t, h, decoyTopic)
