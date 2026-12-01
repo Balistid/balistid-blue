@@ -67,7 +67,7 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	keyOnly   detect.Rule
-	testPath  detect.Rule // a record of the test decoy's path, which is never a decoy's
+	testPath  detect.Rule // a record of the test decoy's path
 	next      time.Time   // the next test, wall clock
 	restarted bool        // no test finished since the service started
 	test      *pending
@@ -127,11 +127,12 @@ func decoyRule(ino uint64) detect.Rule {
 		{Field: []string{"PATH", "inode"}, Op: detect.OpEq, Value: json.Number(strconv.FormatUint(ino, 10))}}}
 }
 
-// testRule holds on the test decoy's record, opened by its absolute path, whose process title carries nonce: only
-// the test's child reads it so.
-func testRule(path, nonce string) detect.Rule {
-	return detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(path),
-		{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}}}
+// testRule holds on the test decoy's record, opened by its absolute path, of its inode, whose process title carries
+// nonce: only the test's child reads it so.
+func testRule(path string, ino uint64, nonce string) detect.Rule {
+	r := decoyRule(ino)
+	r.Leaves = append(r.Leaves, nameLeaf(path), detect.Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce})
+	return r
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
@@ -143,14 +144,9 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.gap(gapDecode)
 		return
 	}
-	// The test decoy's inode may be a decoy's on its other subvolume.
-	if s.test != nil && s.test.rule.Holds(ev) {
+	seen := s.test != nil && s.test.rule.Holds(ev)
+	if seen {
 		s.test.seen = true
-		return
-	}
-	if s.testPath.Holds(ev) {
-		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
-		return
 	}
 	matched := false
 	for i := range s.decoys {
@@ -159,7 +155,11 @@ func (s *service) record(ctx context.Context, line []byte) {
 			s.touched(ctx, &s.decoys[i])
 		}
 	}
-	if !matched && s.keyOnly.Holds(ev) {
+	switch {
+	case matched || seen:
+	case s.testPath.Holds(ev):
+		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
+	case s.keyOnly.Holds(ev):
 		s.touched(ctx, &s.unmatched)
 	}
 }
@@ -248,7 +248,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
-	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, nonce), start: now}
+	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now}
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {

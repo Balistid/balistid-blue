@@ -30,6 +30,7 @@ func newFixture(t *testing.T) *fixture {
 	writeFile(t, f.log, "", 0o640)
 	f.st = State{SchemaVersion: 1, TestPath: filepath.Join(f.dir, "lib", "test-key")}
 	writeFile(t, f.st.TestPath, "test decoy\n", 0o640)
+	f.st.TestIno = statDecoy(t, 0, f.st.TestPath).Ino
 	for n := 1; n <= 3; n++ {
 		p := filepath.Join(f.dir, "home", "key-"+string(rune('0'+n)))
 		writeFile(t, p, "not a key\n", 0o600)
@@ -82,7 +83,7 @@ func TestLoadState(t *testing.T) {
 		t.Fatalf("loaded %+v", st)
 	}
 	five := append(append([]Decoy{}, f.st.Decoys...), Decoy{4, "/d/4", 1, 4, 0}, Decoy{5, "/d/5", 1, 5, 0})
-	if _, err := decodeState(mustJSON(t, State{1, five, "/t"})); err != nil {
+	if _, err := decodeState(mustJSON(t, State{1, five, "/t", 9})); err != nil {
 		t.Errorf("five decoys: %v", err)
 	}
 	if _, err := decodeState(append(mustJSON(t, f.st), " \n"...)); err != nil {
@@ -101,36 +102,39 @@ func TestLoadStateRefuses(t *testing.T) {
 	}
 	d := func(i int, fn func(d *Decoy)) string { return edit(func(s *State) { fn(&s.Decoys[i]) }) }
 	for name, data := range map[string]string{
-		"an unknown key":         strings.Replace(good, `"test_path"`, `"extra":1,"test_path"`, 1),
-		"an unknown decoy key":   strings.Replace(good, `"number":1,`, `"number":1,"mode":1,`, 1),
-		"data after the object":  good + "{}",
-		"a list":                 "[" + good + "]",
-		"schema 2":               edit(func(s *State) { s.SchemaVersion = 2 }),
-		"no schema":              strings.Replace(good, `"schema_version":1,`, "", 1),
-		"two decoys":             edit(func(s *State) { s.Decoys = s.Decoys[:2] }),
-		"six decoys":             edit(func(s *State) { s.Decoys = append(s.Decoys, s.Decoys...) }),
-		"a number repeated":      d(1, func(d *Decoy) { d.Number = 1 }),
-		"number 0":               d(0, func(d *Decoy) { d.Number = 0 }),
-		"number 6":               d(0, func(d *Decoy) { d.Number = 6 }),
-		"a relative path":        d(0, func(d *Decoy) { d.Path = "home/key" }),
-		"a path with ..":         d(0, func(d *Decoy) { d.Path = "/h/../key" }),
-		"a path ending in /":     d(0, func(d *Decoy) { d.Path = "/h/key/" }),
-		"a path with a space":    d(0, func(d *Decoy) { d.Path = "/h/a key" }),
-		"a path with a newline":  d(0, func(d *Decoy) { d.Path = "/h/a\nkey" }),
-		"a path not ASCII":       d(0, func(d *Decoy) { d.Path = "/h/klíč" }),
-		"a path too long":        d(0, func(d *Decoy) { d.Path = "/" + strings.Repeat("a", maxPath) }),
-		"a path repeated":        d(1, func(d *Decoy) { d.Path = f.st.Decoys[0].Path }),
-		"the test path a decoy":  d(2, func(d *Decoy) { d.Path = f.st.TestPath }),
-		"no inode":               d(2, func(d *Decoy) { d.Ino = 0 }),
-		"an inode past int64":    d(2, func(d *Decoy) { d.Ino = math.MaxInt64 + 1 }),
-		"an inode repeated":      d(2, func(d *Decoy) { d.Ino = f.st.Decoys[0].Ino }),
-		"a negative uid":         strings.Replace(good, `"uid":`, `"uid":-`, 1),
-		"a relative test path":   edit(func(s *State) { s.TestPath = "lib/test-key" }),
-		"no test path":           strings.Replace(good, `"test_path"`, `"test_paths"`, 1),
-		"over the cap":           good + strings.Repeat(" ", maxStateBytes),
-		"not JSON":               "schema_version=1",
-		"a string for a number":  strings.Replace(good, `"number":1,`, `"number":"1",`, 1),
-		"a decoy that is a list": strings.Replace(good, `"decoys":[`, `"decoys":[[],`, 1),
+		"an unknown key":           strings.Replace(good, `"test_path"`, `"extra":1,"test_path"`, 1),
+		"an unknown decoy key":     strings.Replace(good, `"number":1,`, `"number":1,"mode":1,`, 1),
+		"data after the object":    good + "{}",
+		"a list":                   "[" + good + "]",
+		"schema 2":                 edit(func(s *State) { s.SchemaVersion = 2 }),
+		"no schema":                strings.Replace(good, `"schema_version":1,`, "", 1),
+		"two decoys":               edit(func(s *State) { s.Decoys = s.Decoys[:2] }),
+		"six decoys":               edit(func(s *State) { s.Decoys = append(s.Decoys, s.Decoys...) }),
+		"a number repeated":        d(1, func(d *Decoy) { d.Number = 1 }),
+		"number 0":                 d(0, func(d *Decoy) { d.Number = 0 }),
+		"number 6":                 d(0, func(d *Decoy) { d.Number = 6 }),
+		"a relative path":          d(0, func(d *Decoy) { d.Path = "home/key" }),
+		"a path with ..":           d(0, func(d *Decoy) { d.Path = "/h/../key" }),
+		"a path ending in /":       d(0, func(d *Decoy) { d.Path = "/h/key/" }),
+		"a path with a space":      d(0, func(d *Decoy) { d.Path = "/h/a key" }),
+		"a path with a newline":    d(0, func(d *Decoy) { d.Path = "/h/a\nkey" }),
+		"a path not ASCII":         d(0, func(d *Decoy) { d.Path = "/h/klíč" }),
+		"a path too long":          d(0, func(d *Decoy) { d.Path = "/" + strings.Repeat("a", maxPath) }),
+		"a path repeated":          d(1, func(d *Decoy) { d.Path = f.st.Decoys[0].Path }),
+		"the test path a decoy":    d(2, func(d *Decoy) { d.Path = f.st.TestPath }),
+		"no inode":                 d(2, func(d *Decoy) { d.Ino = 0 }),
+		"an inode past int64":      d(2, func(d *Decoy) { d.Ino = math.MaxInt64 + 1 }),
+		"an inode repeated":        d(2, func(d *Decoy) { d.Ino = f.st.Decoys[0].Ino }),
+		"the test inode a decoy's": edit(func(s *State) { s.TestIno = s.Decoys[1].Ino }),
+		"no test inode":            edit(func(s *State) { s.TestIno = 0 }),
+		"a test inode past int64":  edit(func(s *State) { s.TestIno = math.MaxInt64 + 1 }),
+		"a negative uid":           strings.Replace(good, `"uid":`, `"uid":-`, 1),
+		"a relative test path":     edit(func(s *State) { s.TestPath = "lib/test-key" }),
+		"no test path":             strings.Replace(good, `"test_path"`, `"test_paths"`, 1),
+		"over the cap":             good + strings.Repeat(" ", maxStateBytes),
+		"not JSON":                 "schema_version=1",
+		"a string for a number":    strings.Replace(good, `"number":1,`, `"number":"1",`, 1),
+		"a decoy that is a list":   strings.Replace(good, `"decoys":[`, `"decoys":[[],`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeFile(t, f.state, data, 0o640)
@@ -242,19 +246,20 @@ func TestLoadTopic(t *testing.T) {
 
 func FuzzDecodeState(f *testing.F) {
 	f.Add([]byte(`{"schema_version":1,"decoys":[{"number":1,"path":"/a","dev":1,"ino":2,"uid":3},` +
-		`{"number":2,"path":"/b","dev":1,"ino":3,"uid":3},{"number":3,"path":"/c","dev":1,"ino":4,"uid":3}],"test_path":"/t"}`))
+		`{"number":2,"path":"/b","dev":1,"ino":3,"uid":3},{"number":3,"path":"/c","dev":1,"ino":4,"uid":3}],"test_path":"/t","test_ino":5}`))
 	f.Add([]byte(`{"schema_version":1,"decoys":[],"test_path":"/t"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := decodeState(data)
 		if err != nil {
 			return
 		}
-		if len(s.Decoys) < minDecoys || len(s.Decoys) > maxDecoys || s.SchemaVersion != SchemaVersion || !plainPath(s.TestPath) {
+		if len(s.Decoys) < minDecoys || len(s.Decoys) > maxDecoys || s.SchemaVersion != SchemaVersion || !plainPath(s.TestPath) ||
+			s.TestIno == 0 || s.TestIno > math.MaxInt64 {
 			t.Fatalf("decoded %+v", s)
 		}
 		seen := map[string]bool{s.TestPath: true}
 		for _, d := range s.Decoys {
-			if !plainPath(d.Path) || seen[d.Path] || d.Ino == 0 || d.Ino > math.MaxInt64 || d.Number < 1 || d.Number > maxDecoys {
+			if !plainPath(d.Path) || seen[d.Path] || d.Ino == s.TestIno || d.Ino == 0 || d.Ino > math.MaxInt64 || d.Number < 1 || d.Number > maxDecoys {
 				t.Fatalf("decoded decoy %+v", d)
 			}
 			seen[d.Path] = true
