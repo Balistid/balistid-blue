@@ -48,4 +48,6 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 - An agent that mounts an overlay of the home in an unprivileged user namespace reads another inode and is not seen;
   disabling those namespaces would break bwrap, Claude Code's own sandbox, and the lab's walls, and the decoy is a
   tripwire for an agent that searches, not for one that builds an overlay to evade it.
+- The names' parts are in the repository: an agent that reads it can pick the decoys out of a home listing by
+  their pattern; the drawn tag stops only a fixed list of names.
 - Revert: drop the ACL entry and return to ADR 0085's points with the previous bundle.
