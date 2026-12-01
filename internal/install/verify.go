@@ -31,13 +31,15 @@ type Config struct {
 	Show          func(ctx context.Context, names, props []string) ([]map[string]string, error) // systemctl show
 	LookupUser    func(name string) (uid int, err error)
 	LookupGroup   func(name string) (gid int, err error)
+	LookupAccount func(name string) (Account, error)    // passwd's uid, gid and home
 	Log           func(ctx context.Context, d Decision) // the decision of a run
 }
 
 // DefaultConfig is the configuration of a real host: root's paths and the real commands.
 func DefaultConfig() Config {
 	return Config{Root: "/", SSHKeygen: "/usr/bin/ssh-keygen", VerifyTimeout: 10 * time.Second,
-		Run: runCommand, Show: status.Show, LookupUser: lookupUID, LookupGroup: lookupGID, Log: logDecision}
+		Run: runCommand, Show: status.Show, LookupUser: lookupUID, LookupGroup: lookupGID, LookupAccount: lookupAccount,
+		Log: logDecision}
 }
 
 const (

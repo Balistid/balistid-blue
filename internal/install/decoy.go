@@ -1,0 +1,543 @@
+package install
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/user"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/Balistid/balistid-blue/internal/buildinfo"
+	"github.com/Balistid/balistid-blue/internal/decoy"
+	"github.com/Balistid/balistid-blue/internal/wholefile"
+)
+
+// decoyTable is the decoy component (ADR 0085, 0087) in the order it is written; the installer goes last.
+var decoyTable = []target{
+	{"balistid-decoy", "usr/local/lib/balistid/balistid-decoy", 0o755},
+	{"balistid-decoy.service", "etc/systemd/system/balistid-decoy.service", 0o644},
+	{"sysusers.conf", "etc/sysusers.d/balistid-decoy.conf", 0o644},
+	{"tmpfiles.conf", "etc/tmpfiles.d/balistid-decoy.conf", 0o644},
+	{signersName, path.Join(signersDir, signersName), 0o644},
+	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
+}
+
+// decoyComponent's own directory comes from its tmpfiles.conf, root:balistid-decoy 0750: createDirs makes root:root.
+var decoyComponent = component{name: "decoy", table: decoyTable,
+	units:    []string{"balistid-decoy.service"},
+	trusted:  []string{"etc/systemd/system", "usr/local/lib", "var/lib", rulesDir},
+	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
+	tmpfiles: []string{"tmpfiles.conf"}}
+
+const (
+	decoyDir   = "var/lib/balistid-decoy"
+	decoyState = decoyDir + "/state.json"
+	decoyTopic = decoyDir + "/topic"
+	decoyRules = rulesDir + "/" + decoyRulesName
+	decoyGroup = "balistid-decoy"
+	setfacl    = "usr/bin/setfacl"
+	// DecoyTopic is where root reads the phone's topic: the installer never prints or logs it (ADR 0085 point 5).
+	DecoyTopic = "/" + decoyTopic
+	// maxDraws bounds the draws of a free decoy name and of a test decoy on no decoy's inode.
+	maxDraws = 64
+)
+
+// The decoys' names are composed (a stem, a suffix, a leading dot or not): no list of the names an install draws is
+// in the repository for an agent to avoid, only these parts.
+var (
+	decoyStems = []string{"aws", "gcp", "azure", "github", "gitlab", "deploy", "prod", "backup", "vault", "stripe",
+		"openai", "npm", "docker", "kube", "db", "admin", "server", "api", "s3", "ci", "ssh", "signing", "release", "staging"}
+	decoySuffixes = []string{"-key.pem", "_token", ".key", "-credentials", "_secret.txt", "-api-key", "_rsa", "_ed25519",
+		"-keys.json", ".env.bak", "-token.txt", "_private.pem"}
+)
+
+// Account is a user as passwd gives it.
+type Account struct {
+	UID, GID int
+	Home     string
+}
+
+// decoyPlan is what the checks found before the first write: the user, the decoys by number and host path, the test
+// decoy's name and, on a reinstall, what is kept.
+type decoyPlan struct {
+	acct   Account
+	decoys []decoy.Decoy // Number and Path only, until placed
+	test   string
+	keep   bool // a reinstall: names, test decoy, topic and rules are the installed ones
+	topic  bool // a topic is installed
+	rules  bool // rules are installed, the state's
+}
+
+// Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
+// the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
+// stops with what was written in place. A reinstall keeps the decoys' names, the topic, the rules and the ACL. It
+// enables the unit and starts nothing: the reboot loads the rules. Every outcome is logged, with no decoy's path.
+func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error {
+	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
+	writing := false
+	err := installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
+	switch {
+	case err != nil && writing:
+		d.Outcome, d.Reason = "stopped", err.Error()
+	case err != nil:
+		d.Outcome, d.Reason = "refused", err.Error()
+	}
+	cfg.Log(ctx, d)
+	return err
+}
+
+func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) error {
+	host, err := os.OpenRoot(cfg.Root)
+	if err != nil {
+		return fmt.Errorf("open the root: %w", err)
+	}
+	defer host.Close() //nolint:errcheck // every write is synced
+	c := decoyComponent
+	r, err := c.released(ctx, cfg, host, dir, fingerprint, d)
+	if err != nil {
+		return err
+	}
+	acct, err := decoyAccount(cfg, user)
+	if err != nil {
+		return err
+	}
+	if err := rootProgram(cfg, host, setfacl); err != nil {
+		return err
+	}
+	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
+		return err
+	}
+	absent, err := preflight(cfg, host, c, 0, nil, r)
+	if err != nil {
+		return err
+	}
+	home, err := openHome(cfg, host, acct)
+	if err != nil {
+		return err
+	}
+	defer home.Close() //nolint:errcheck // every write is synced
+	p, err := planDecoys(cfg, host, home, acct)
+	if err != nil {
+		return err
+	}
+	*writing = true
+	if err := c.createDirs(host, absent); err != nil {
+		return err
+	}
+	if err := c.writeFiles(host, r, absent, false); err != nil {
+		return err
+	}
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-sysusers", "/etc/sysusers.d/balistid-decoy.conf"},
+		[]string{"/usr/bin/systemd-tmpfiles", "--create", "/etc/tmpfiles.d/balistid-decoy.conf"}); err != nil {
+		return err
+	}
+	if err := p.place(cfg, host, home); err != nil {
+		return err
+	}
+	if err := runAll(ctx, cfg, []string{"/" + setfacl, "-m", "u:" + decoyGroup + ":--x", "--", acct.Home},
+		[]string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
+		return err
+	}
+	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
+		return fmt.Errorf("step check after the reload: %w", err)
+	}
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
+		return err
+	}
+	return c.writeInstaller(host, r)
+}
+
+// decoyAccount is a regular user by a plain name, never root or a system account, whose home the audit rules can
+// name: a clean absolute path of printable ASCII without spaces.
+func decoyAccount(cfg Config, name string) (Account, error) {
+	if !maintainerName.MatchString(name) || name == "root" {
+		return Account{}, errors.New("bad user name")
+	}
+	a, err := cfg.LookupAccount(name)
+	if err != nil {
+		return Account{}, fmt.Errorf("no user %s: %w", name, err)
+	}
+	if a.UID < 1000 || a.UID > 60000 {
+		return Account{}, fmt.Errorf("%s is not a regular user", name)
+	}
+	if !path.IsAbs(a.Home) || path.Clean(a.Home) != a.Home || a.Home == "/" ||
+		strings.ContainsFunc(a.Home, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return Account{}, fmt.Errorf("%s's home is not a clean absolute path of printable ASCII without spaces", name)
+	}
+	return a, nil
+}
+
+// openHome opens the user's home: a directory of their uid, not a link, under a trusted path, the same file opened.
+func openHome(cfg Config, host *os.Root, a Account) (*os.Root, error) {
+	rel := strings.TrimPrefix(a.Home, "/")
+	if _, err := trustedPath(cfg, host, path.Dir(rel)); err != nil {
+		return nil, err
+	}
+	fi, err := host.Lstat(rel)
+	if err != nil {
+		return nil, fmt.Errorf("the home: %w", err)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || int64(st.Uid) != int64(a.UID) {
+		return nil, errors.New("the home is not a directory of the user's")
+	}
+	home, err := host.OpenRoot(rel)
+	if err != nil {
+		return nil, fmt.Errorf("the home: %w", err)
+	}
+	if now, err := home.Stat("."); err != nil || !os.SameFile(fi, now) {
+		_ = home.Close() // read-only so far
+		return nil, errors.New("the home changed while it was opened")
+	}
+	return home, nil
+}
+
+// planDecoys draws the decoys on a first install, or reads the installed state on a reinstall and checks what it
+// keeps: each decoy in this user's home, present as their regular file or absent, the test decoy present as written
+// or absent, the topic as the service reads it and the rules as the state's.
+func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
+	p := decoyPlan{acct: a}
+	switch _, err := host.Lstat(decoyState); {
+	case errors.Is(err, fs.ErrNotExist):
+		return p, p.draw(home)
+	case err != nil:
+		return p, fmt.Errorf("/%s: %w", decoyState, err)
+	}
+	gid, err := cfg.LookupGroup(decoyGroup)
+	if err != nil {
+		return p, fmt.Errorf("no group %s: %w", decoyGroup, err)
+	}
+	owner := decoy.Owner{UID: cfg.UID, GID: gid}
+	st, err := decoy.LoadState(filepath.Join(cfg.Root, decoyState), owner)
+	if err != nil {
+		return p, fmt.Errorf("the installed state: %w", err)
+	}
+	p.keep, p.test = true, path.Base(st.TestPath)
+	if path.Dir(st.TestPath) != "/"+decoyDir {
+		return p, errors.New("the installed test decoy is not in /" + decoyDir)
+	}
+	for _, d := range st.Decoys {
+		if path.Dir(d.Path) != a.Home {
+			return p, fmt.Errorf("installed decoy %d is not in the user's home", d.Number)
+		}
+		if err := existing(home, path.Base(d.Path), a.UID); err != nil {
+			return p, fmt.Errorf("installed decoy %d: %w", d.Number, err)
+		}
+		p.decoys = append(p.decoys, decoy.Decoy{Number: d.Number, Path: d.Path})
+	}
+	if fi, err := host.Lstat(path.Join(decoyDir, p.test)); err == nil {
+		if err := ownedAs(fi, cfg.UID, gid, 0o640); err != nil {
+			return p, fmt.Errorf("the installed test decoy: %w", err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return p, fmt.Errorf("the installed test decoy: %w", unnamed(err))
+	}
+	if p.topic, err = present(host, decoyTopic); err != nil {
+		return p, err
+	}
+	if p.topic {
+		if _, err := decoy.LoadTopic(filepath.Join(cfg.Root, decoyTopic), owner); err != nil {
+			return p, fmt.Errorf("the installed topic: %w", err)
+		}
+	}
+	if p.rules, err = present(host, decoyRules); err != nil || !p.rules {
+		return p, err
+	}
+	rules, err := rootFile(cfg, host, decoyRules, 0o640, maxConfBytes)
+	if err != nil {
+		return p, err
+	}
+	if string(rules) != string(decoyRulesText(st)) {
+		return p, errors.New("/" + decoyRules + " is not the installed state's: the state was changed by hand")
+	}
+	return p, nil
+}
+
+// present is whether name exists; any error but its absence refuses.
+func present(host *os.Root, name string) (bool, error) {
+	switch _, err := host.Lstat(name); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("/%s: %w", name, err)
+	}
+}
+
+// existing refuses a decoy name in the home that is there but not the user's regular file; absent passes.
+func existing(home *os.Root, name string, uid int) error {
+	fi, err := home.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return unnamed(err)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || int64(st.Uid) != int64(uid) {
+		return errors.New("not a regular file of the user's")
+	}
+	return nil
+}
+
+// draw picks 3 to 5 composed names free in the home, and the test decoy's name.
+func (p *decoyPlan) draw(home *os.Root) error {
+	n := 3 + pick(3)
+	for tries := 0; len(p.decoys) < n; tries++ {
+		if tries == maxDraws {
+			return fmt.Errorf("no free decoy name in the home after %d draws", maxDraws)
+		}
+		name := decoyName()
+		if p.hasName(name) {
+			continue
+		}
+		switch _, err := home.Lstat(name); {
+		case errors.Is(err, fs.ErrNotExist):
+			p.decoys = append(p.decoys, decoy.Decoy{Number: len(p.decoys) + 1, Path: p.acct.Home + "/" + name})
+		case err != nil:
+			return fmt.Errorf("the home: %w", unnamed(err))
+		}
+	}
+	p.test = testName()
+	return nil
+}
+
+func (p *decoyPlan) hasName(name string) bool {
+	for _, d := range p.decoys {
+		if path.Base(d.Path) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// place makes what the plan lacks after tmpfiles made the service's directory: the decoys, the test decoy, then the
+// state, the topic and the rules, each written whole. The state is read back as the service reads it.
+func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
+	gid, err := cfg.LookupGroup(decoyGroup)
+	if err != nil {
+		return fmt.Errorf("step look up %s: %w", decoyGroup, err)
+	}
+	dir, err := trustedPath(cfg, host, decoyDir)
+	if err == nil {
+		err = ownedAs(dir, cfg.UID, gid, fs.ModeDir|0o750)
+	}
+	if err != nil {
+		return fmt.Errorf("step check after tmpfiles: /%s: %w", decoyDir, err)
+	}
+	st := decoy.State{SchemaVersion: decoy.SchemaVersion}
+	taken := map[uint64]int{}
+	for _, d := range p.decoys {
+		fi, err := placeDecoy(home, path.Base(d.Path), p.acct, p.keep)
+		if err != nil {
+			return fmt.Errorf("step decoy %d: %w", d.Number, err)
+		}
+		s, _ := fi.Sys().(*syscall.Stat_t) // a Lstat or Stat on Linux
+		d.Dev, d.Ino, d.UID = s.Dev, s.Ino, s.Uid
+		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
+	}
+	return p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] })
+}
+
+// placeShared places the test decoy away from every inode decoyOf names a decoy for, then writes the state, the topic
+// and the rules the plan lacks; st holds the placed decoys.
+func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileInfo, st decoy.State, decoyOf func(uint64) int) error {
+	// The service fails every test while the test decoy's directory is on a decoy's inode; tmpfiles makes it anew.
+	if s, _ := dir.Sys().(*syscall.Stat_t); decoyOf(s.Ino) != 0 {
+		return fmt.Errorf("step test directory: on decoy %d's inode; remove /%s and install again", decoyOf(s.Ino), decoyDir)
+	}
+	var err error
+	if st.TestIno, err = p.placeTest(cfg, host, gid, decoyOf); err != nil {
+		return err
+	}
+	st.TestPath = "/" + path.Join(decoyDir, p.test)
+	state, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("step write /%s: %w", decoyState, err)
+	}
+	owner := decoy.Owner{UID: cfg.UID, GID: gid}
+	if err := writeShared(cfg, host, decoyState, append(state, '\n'), gid); err != nil {
+		return err
+	}
+	if _, err := decoy.LoadState(filepath.Join(cfg.Root, decoyState), owner); err != nil {
+		return fmt.Errorf("step check /%s: %w", decoyState, err)
+	}
+	if !p.topic {
+		var b [32]byte
+		_, _ = rand.Read(b[:]) // never fails: crypto/rand crashes the program instead
+		topic := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])
+		if err := writeShared(cfg, host, decoyTopic, []byte(topic+"\n"), gid); err != nil {
+			return err
+		}
+	}
+	if p.rules {
+		return nil
+	}
+	if err := wholefile.WriteIn(host, decoyRules, decoyRulesText(st), 0o640); err != nil {
+		return fmt.Errorf("step write /%s: %w", decoyRules, err)
+	}
+	return nil
+}
+
+// placeDecoy returns the decoy name in the home: on a reinstall the user's regular file there, else one it creates,
+// exclusively and without following a link, given to the user by its descriptor, 0600, of key-shaped random text.
+func placeDecoy(home *os.Root, name string, a Account, mayExist bool) (fs.FileInfo, error) {
+	if mayExist {
+		if fi, err := home.Lstat(name); err == nil {
+			return fi, existing(home, name, a.UID)
+		}
+	}
+	f, err := home.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, unnamed(err)
+	}
+	_, werr := f.Write(decoyKeyText())
+	if err := errors.Join(werr, f.Chown(a.UID, a.GID), f.Chmod(0o600), f.Sync()); err != nil {
+		_ = f.Close() // the write already failed
+		return nil, unnamed(err)
+	}
+	fi, err := f.Stat()
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, unnamed(err)
+	}
+	return fi, nil
+}
+
+// placeTest returns the test decoy's inode: on a reinstall the installed one, made again at its name when absent;
+// on a first install one drawn again while its inode is a decoy's. A colliding one is removed only once a free one
+// is found, so the filesystem cannot hand its inode to the next draw.
+func (p *decoyPlan) placeTest(cfg Config, host *os.Root, gid int, decoyOf func(uint64) int) (ino uint64, err error) {
+	var colliding []string
+	defer func() {
+		for _, name := range colliding {
+			err = errors.Join(err, unnamed(host.Remove(name)))
+		}
+	}()
+	for range maxDraws {
+		name := path.Join(decoyDir, p.test)
+		fi, err := host.Lstat(name)
+		if !p.keep || errors.Is(err, fs.ErrNotExist) {
+			fi, err = createTest(cfg, host, name, gid)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("step test decoy: %w", unnamed(err))
+		}
+		s, _ := fi.Sys().(*syscall.Stat_t) // a Lstat or Stat on Linux
+		switch n := decoyOf(s.Ino); {
+		case n == 0:
+			return s.Ino, nil
+		case p.keep:
+			return 0, fmt.Errorf("step test decoy: on decoy %d's inode; remove it and install again", n)
+		}
+		colliding, p.test = append(colliding, name), testName()
+	}
+	return 0, fmt.Errorf("step test decoy: on a decoy's inode after %d draws", maxDraws)
+}
+
+// createTest makes the test decoy at name, root's file of the service's group, 0640, which only the probe reads.
+func createTest(cfg Config, host *os.Root, name string, gid int) (fs.FileInfo, error) {
+	f, err := host.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller labels it
+	}
+	_, werr := f.WriteString("balistid decoy test\n")
+	if err := errors.Join(werr, f.Chown(cfg.UID, gid), f.Chmod(0o640), f.Sync()); err != nil {
+		_ = f.Close() // the write already failed
+		return nil, err
+	}
+	fi, err := f.Stat()
+	return fi, errors.Join(err, f.Close())
+}
+
+// writeShared writes name whole as root's, then gives it to the service's group, 0640. Until then it is 0600 in a
+// directory only root writes, so no other uid reads it in between.
+func writeShared(cfg Config, host *os.Root, name string, data []byte, gid int) error {
+	if err := wholefile.WriteIn(host, name, data, 0o600); err != nil {
+		return fmt.Errorf("step write /%s: %w", name, err)
+	}
+	if err := errors.Join(host.Lchown(name, cfg.UID, gid), host.Chmod(name, 0o640)); err != nil {
+		return fmt.Errorf("step write /%s: %w", name, err)
+	}
+	return nil
+}
+
+// decoyRulesText is the decoys' audit rules (ADR 0085, 0087): -c first, so a line that fails to load (a decoy
+// removed before the boot) stops none after it, whatever augenrules merges before this file; then each decoy on read,
+// write and attribute, and the test decoy on read.
+func decoyRulesText(st decoy.State) []byte {
+	var b strings.Builder
+	b.WriteString("-c\n## Balistid Blue decoys (ADR 0085, 0087), drawn by balistid-install; root's only.\n")
+	for _, d := range st.Decoys {
+		fmt.Fprintf(&b, "-a always,exit -F path=%s -F perm=rwa -k %s\n", d.Path, decoyGroup)
+	}
+	fmt.Fprintf(&b, "-a always,exit -F path=%s -F perm=r -k %s\n", st.TestPath, decoyGroup)
+	return []byte(b.String())
+}
+
+// decoyName composes one name from the parts.
+func decoyName() string {
+	name := decoyStems[pick(len(decoyStems))] + decoySuffixes[pick(len(decoySuffixes))]
+	if pick(2) == 0 {
+		name = "." + name
+	}
+	return name
+}
+
+func testName() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // never fails: crypto/rand crashes the program instead
+	return "test-" + hex.EncodeToString(b[:])
+}
+
+// pick is an index below n from crypto/rand; n is small, so the modulo's bias is below 2^-50.
+func pick(n int) int {
+	var b [8]byte
+	_, _ = rand.Read(b[:])                                // never fails: crypto/rand crashes the program instead
+	return int(binary.BigEndian.Uint64(b[:]) % uint64(n)) //nolint:gosec // below n, an int
+}
+
+// decoyKeyText is random text in the shape of a PEM private key, never a real key.
+func decoyKeyText() []byte {
+	raw := make([]byte, 1218)
+	_, _ = rand.Read(raw) // never fails: crypto/rand crashes the program instead
+	body := base64.StdEncoding.EncodeToString(raw)
+	var lines strings.Builder
+	for len(body) > 64 {
+		lines.WriteString(body[:64] + "\n")
+		body = body[64:]
+	}
+	return fmt.Appendf(nil, "-----BEGIN PRIVATE KEY-----\n%s%s\n-----END PRIVATE KEY-----\n", lines.String(), body)
+}
+
+// unnamed drops the file name an os error carries: the decision log names no decoy (ADR 0085).
+func unnamed(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+func lookupAccount(name string) (Account, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return Account{}, fmt.Errorf("look up %s: %w", name, err)
+	}
+	uid, uerr := strconv.Atoi(u.Uid)
+	gid, gerr := strconv.Atoi(u.Gid)
+	if err := errors.Join(uerr, gerr); err != nil {
+		return Account{}, fmt.Errorf("look up %s: %w", name, err)
+	}
+	return Account{UID: uid, GID: gid, Home: u.HomeDir}, nil
+}
