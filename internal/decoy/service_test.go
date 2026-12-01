@@ -3,6 +3,7 @@ package decoy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -678,6 +679,56 @@ func TestAnUndeliveredMessageFailsTheTestUntilItGoesOut(t *testing.T) {
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[1]}) {
 		t.Fatalf("the next day: %q", got)
+	}
+}
+
+func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
+	u.record(t, rec(auditKey, "x", 99, superDev, "cat"))
+	u.out.fail = true
+	u.s.gap(t.Context(), gapCut)
+	u.out.fail = false
+	u.startTest(t)
+	u.tick(t)
+	u.clock.set(at(2, 11, 0, 0))
+	u.tick(t)
+	u.tick(t)
+	want := map[string]bool{"decoy: touched": false, "decoy: a record of the decoy rules names no decoy": false,
+		"decoy: gap in laurel's file": false, "decoy: message not sent": false, "decoy: test failed": false,
+		"decoy: test passed": false}
+	sent := map[string]bool{}
+	for line := range strings.Lines(logs.String()) {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+		msg, _ := raw["msg"].(string)
+		if rule, _ := raw["rule_version"].(string); rule != ruleVersion {
+			t.Errorf("%q has rule_version %q", msg, rule)
+		}
+		if _, ok := want[msg]; ok {
+			want[msg] = true
+		}
+		if msg == "decoy: message sent" {
+			text, _ := raw["text"].(string)
+			sent[text] = true
+		}
+	}
+	for msg, seen := range want {
+		if !seen {
+			t.Errorf("no %q line", msg)
+		}
+	}
+	for _, text := range []string{"shadow: decoy 1 touched", "shadow: decoy record unmatched",
+		"shadow: gap in laurel's file cut line", "shadow: test passed " + u.execs[1]} {
+		if !sent[text] {
+			t.Errorf("no sent line for %q", text)
+		}
 	}
 }
 
