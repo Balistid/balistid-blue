@@ -196,23 +196,29 @@ func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	}
 }
 
-// The test decoy lies on another subvolume, where its inode may be a decoy's: a record of its path is never a touch.
-func TestTheTestDecoyIsNeverATouch(t *testing.T) {
+// The installer draws the test decoy until its inode is no decoy's (test_ino), so a record of its path still goes
+// through the decoy rules: one on a decoy's inode is that decoy's.
+func TestTheTestDecoysPathOnADecoysInode(t *testing.T) {
 	u := newUnit(t)
 	one := u.f.st.Decoys[0]
 	u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, "cat"))
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("the test path on a decoy's inode: %q", got)
+	}
+	u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, "cat"))
 	u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, "cat"))
 	if got := u.out.take(); got != nil {
 		t.Fatalf("a read of the test decoy outside a test: %q", got)
 	}
 	u.onExec = func(nonce string) error {
 		u.record(t, rec(auditKey, u.f.st.TestPath, one.Ino, superDev, nonce))
+		u.record(t, rec(auditKey, u.f.st.TestPath, u.f.st.TestIno, superDev, nonce))
 		return nil
 	}
 	u.startTest(t)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
-		t.Fatalf("the test's record on a decoy's inode: %q", got)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("a test whose path was also read on a decoy's inode: %q", got)
 	}
 }
 
@@ -338,6 +344,9 @@ func TestDailyTestFails(t *testing.T) {
 		{"no record", "no record", func(_ *testing.T, u *unit) { u.onExec = func(string) error { return nil } }},
 		{"a record of another nonce", "no record", func(t *testing.T, u *unit) {
 			u.onExec = func(string) error { u.record(t, opened(t, u.f.st.TestPath, strings.Repeat("0", 32))); return nil }
+		}},
+		{"the test's path and nonce on another inode", "no record", func(t *testing.T, u *unit) {
+			u.onExec = func(n string) error { u.record(t, rec(auditKey, u.f.st.TestPath, 99, superDev, n)); return nil }
 		}},
 		{"the nonce on a real decoy", "no record", func(t *testing.T, u *unit) {
 			u.onExec = func(n string) error {

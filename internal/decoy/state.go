@@ -41,11 +41,12 @@ type Decoy struct {
 	UID    uint32 `json:"uid"`
 }
 
-// State is what the installer leaves the service in state.json: the decoys and the test decoy's path.
+// State is what the installer leaves the service in state.json: the decoys, the test decoy's path and inode.
 type State struct {
 	SchemaVersion int     `json:"schema_version"`
 	Decoys        []Decoy `json:"decoys"`
 	TestPath      string  `json:"test_path"`
+	TestIno       uint64  `json:"test_ino"`
 }
 
 // LoadState reads state.json at path, which must be a regular file of owner, at most 0640 and small.
@@ -89,7 +90,11 @@ func decodeState(b []byte) (State, error) {
 	if !plainPath(s.TestPath) {
 		return State{}, errors.New("decoy: state: the test path is not a clean absolute path")
 	}
-	numbers, paths, inodes := map[int]bool{}, map[string]bool{s.TestPath: true}, map[uint64]bool{}
+	if s.TestIno == 0 || s.TestIno > math.MaxInt64 {
+		return State{}, errors.New("decoy: state: test_ino 0 or past int64 (a rule's integer)")
+	}
+	// The installer draws the test decoy again until its inode is no decoy's, so its record never names one.
+	numbers, paths, inodes := map[int]bool{}, map[string]bool{s.TestPath: true}, map[uint64]bool{s.TestIno: true}
 	for i, d := range s.Decoys {
 		switch {
 		case d.Number < 1 || d.Number > maxDecoys || numbers[d.Number]:
@@ -97,7 +102,7 @@ func decodeState(b []byte) (State, error) {
 		case !plainPath(d.Path) || paths[d.Path]:
 			return State{}, fmt.Errorf("decoy: state: decoy %d: path not clean and absolute, or repeated", d.Number)
 		case d.Ino == 0 || d.Ino > math.MaxInt64 || inodes[d.Ino]:
-			return State{}, fmt.Errorf("decoy: state: decoy %d: inode 0, past int64 (a rule's integer) or repeated", d.Number)
+			return State{}, fmt.Errorf("decoy: state: decoy %d: inode 0, past int64 (a rule's integer), repeated or the test decoy's", d.Number)
 		}
 		numbers[d.Number], paths[d.Path], inodes[d.Ino] = true, true, true
 	}
