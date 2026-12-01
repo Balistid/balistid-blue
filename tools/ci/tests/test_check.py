@@ -550,7 +550,7 @@ class ReadCiTest(unittest.TestCase):
             "./internal/anchor/", "./internal/unixsock/", "./internal/cosign/", "./internal/link/", "./internal/collector/",
             "./internal/rangevm/", "./internal/relay/", "./internal/entry/", "./internal/shard/", "./internal/store/",
             "./internal/watch/", "./internal/detect/", "./internal/decoy/", "./internal/wholefile/",
-            "./cmd/balistid-ledger/", "./cmd/balistid-lab/"])
+            "./cmd/balistid-ledger/", "./cmd/balistid-lab/", "./cmd/balistid-decoy/"])
 
     def test_missing_value_fails_closed(self):
         for needle in ('  GOLANGCI_VERSION: "', "      GOTOOLCHAIN: local"):
