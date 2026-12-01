@@ -26,7 +26,9 @@ const auditKey = "balistid-decoy"
 const (
 	// spacing is the least time between two messages for one decoy; the next carries the reads held back.
 	spacing = 10 * time.Minute
-	// day is the wall-clock time between daily tests: wall clock, so a suspend counts.
+	// testHour is the daily test's hour, UTC, on the wall clock, so a suspend over it is caught up on resume.
+	testHour = 11
+	// day is how far the wall clock may move back before the schedule follows it.
 	day          = 24 * time.Hour
 	testWait     = 60 * time.Second
 	probeTimeout = 10 * time.Second
@@ -66,7 +68,8 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	keyOnly   detect.Rule
-	lastTest  time.Time
+	next      time.Time // the next test, wall clock
+	restarted bool      // no test finished since the service started
 	test      *pending
 	gaps      []string // since the last test
 }
@@ -100,7 +103,7 @@ func Run(ctx context.Context, c Config) error {
 
 func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}},
-		unmatched: watched{label: "decoy record unmatched"}}
+		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Dev, d.Ino)})
 	}
@@ -180,7 +183,7 @@ func (s *service) gap(cause string) {
 	}
 }
 
-// tick ends a running test once its record came or its wait passed, or starts the next one when due.
+// tick ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
 	if s.test != nil {
@@ -189,14 +192,26 @@ func (s *service) tick(ctx context.Context) {
 		}
 		return
 	}
-	since := now.Round(0).Sub(s.lastTest.Round(0))
-	if s.lastTest.IsZero() || since >= day || since < 0 {
+	switch wall := now.Round(0); {
+	case s.next.Sub(wall) > day: // the wall clock went back: follow it, not wait for the old date
+		s.next = nextTest(now)
+	case !wall.Before(s.next):
+		s.next = nextTest(now)
 		s.start(ctx, now)
 	}
 }
 
+// nextTest is the first testHour:00 UTC strictly after t, on the wall clock.
+func nextTest(t time.Time) time.Time {
+	t = t.UTC().Round(0)
+	n := time.Date(t.Year(), t.Month(), t.Day(), testHour, 0, 0, 0, time.UTC)
+	if !n.After(t) {
+		n = n.AddDate(0, 0, 1)
+	}
+	return n
+}
+
 func (s *service) start(ctx context.Context, now time.Time) {
-	s.lastTest = now
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
@@ -253,14 +268,19 @@ func (s *service) finish(ctx context.Context) {
 		causes = append(causes, "gap: "+g)
 	}
 	s.gaps = nil
+	// Nothing before the start was read: the first test after it says so.
+	suffix := ""
+	if s.restarted {
+		suffix, s.restarted = " (restarted)", false
+	}
 	if len(causes) == 0 {
-		slog.InfoContext(ctx, "decoy: test passed", "nonce", t.nonce)
-		s.send(ctx, "shadow: test passed "+t.nonce)
+		slog.InfoContext(ctx, "decoy: test passed", "nonce", t.nonce, "restarted", suffix != "")
+		s.send(ctx, "shadow: test passed "+t.nonce+suffix)
 		return
 	}
 	cause := strings.Join(causes, ", ")
-	slog.WarnContext(ctx, "decoy: test failed", "nonce", t.nonce, "cause", cause)
-	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause)
+	slog.WarnContext(ctx, "decoy: test failed", "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
+	s.send(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
 }
 
 func (s *service) send(ctx context.Context, text string) {

@@ -32,6 +32,15 @@ func (c *clock) Now() time.Time {
 	return c.t
 }
 
+func (c *clock) set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
+// at is 2026-12-<day> h:m:s UTC; the units start at(1, 9, 0, 0).
+func at(day, h, m, s int) time.Time { return time.Date(2026, 12, day, h, m, s, 0, time.UTC) }
+
 func (c *clock) add(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -79,7 +88,7 @@ type unit struct {
 
 func newUnit(t *testing.T) *unit {
 	t.Helper()
-	u := &unit{f: newFixture(t), clock: &clock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}, out: &outbox{}}
+	u := &unit{f: newFixture(t), clock: &clock{t: at(1, 9, 0, 0)}, out: &outbox{}}
 	u.onExec = func(nonce string) error { // Laurel's record of the child's read
 		u.s.record(t.Context(), []byte(opened(t, u.f.st.TestPath, nonce)))
 		return nil
@@ -100,6 +109,13 @@ func newUnit(t *testing.T) *unit {
 
 func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)) }
 func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
+
+// startTest moves the clock to the first test's time and starts it.
+func (u *unit) startTest(t *testing.T) {
+	t.Helper()
+	u.clock.set(at(1, 11, 0, 0))
+	u.tick(t)
+}
 
 func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u := newUnit(t)
@@ -193,34 +209,66 @@ func TestOnlyADecoyRecordIsAMatch(t *testing.T) {
 	}
 }
 
-func TestDailyTestPasses(t *testing.T) {
+func TestDailyTestAtElevenUTC(t *testing.T) {
 	u := newUnit(t)
-	u.tick(t)
-	if len(u.execs) != 1 || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(u.execs[0]) || u.out.take() != nil {
-		t.Fatalf("the test due at start: execs %q", u.execs)
+	runs := func(n int, why string) {
+		t.Helper()
+		u.tick(t)
+		u.tick(t)
+		if len(u.execs) != n {
+			t.Fatalf("%s: %d tests, want %d", why, len(u.execs), n)
+		}
 	}
-	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0]}) {
-		t.Fatalf("got %q", got)
+	passed := func(suffix string) {
+		t.Helper()
+		if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[len(u.execs)-1] + suffix}) {
+			t.Fatalf("got %q", got)
+		}
 	}
-	u.clock.add(day - time.Second)
-	u.tick(t)
-	if len(u.execs) != 1 {
-		t.Fatal("a test before a day passed")
+	runs(0, "at start")
+	u.clock.set(at(1, 10, 59, 59))
+	runs(0, "before 11:00")
+	u.clock.set(at(1, 11, 0, 0))
+	runs(1, "at 11:00")
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(u.execs[0]) {
+		t.Fatalf("nonce %q", u.execs[0])
 	}
-	u.clock.add(time.Second)
-	u.tick(t)
-	u.tick(t)
-	if len(u.execs) != 2 || u.execs[1] == u.execs[0] {
-		t.Fatalf("the next day's test: %q", u.execs)
-	}
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[1]}) {
-		t.Fatalf("got %q", got)
-	}
-	u.clock.add(-time.Minute) // the wall clock set back
-	u.tick(t)
-	if len(u.execs) != 3 {
-		t.Fatal("no test after the wall clock went back")
+	passed(" (restarted)")
+	u.clock.set(at(2, 10, 59, 59))
+	runs(1, "before the next 11:00")
+	u.clock.set(at(2, 11, 0, 0))
+	runs(2, "the next day")
+	passed("")
+	u.clock.set(at(4, 15, 0, 0)) // a suspend over two 11:00s
+	runs(3, "on resume")
+	passed("")
+	u.clock.set(at(5, 10, 59, 59))
+	runs(3, "after the resume's test")
+	u.clock.set(at(5, 11, 0, 0))
+	runs(4, "at 11:00 after the resume")
+	passed("")
+	u.clock.set(at(1, 12, 0, 0)) // the wall clock set back by days
+	runs(4, "after the clock went back")
+	u.clock.set(at(2, 11, 0, 0))
+	runs(5, "at the set-back clock's next 11:00")
+	passed("")
+}
+
+func TestNextTest(t *testing.T) {
+	cet := time.FixedZone("CET", 3600)
+	for from, want := range map[time.Time]time.Time{
+		at(1, 9, 0, 0):                            at(1, 11, 0, 0),
+		at(1, 10, 59, 59):                         at(1, 11, 0, 0),
+		at(1, 11, 0, 0):                           at(2, 11, 0, 0),
+		at(1, 11, 0, 0).Add(time.Nanosecond):      at(2, 11, 0, 0),
+		at(1, 23, 59, 0):                          at(2, 11, 0, 0),
+		at(31, 12, 0, 0):                          time.Date(2027, 1, 1, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 1, 11, 30, 0, 0, cet): at(1, 11, 0, 0),
+		time.Date(2026, 12, 1, 12, 30, 0, 0, cet): at(2, 11, 0, 0),
+	} {
+		if got := nextTest(from); !got.Equal(want) || got.Location() != time.UTC {
+			t.Errorf("nextTest(%v) = %v, want %v", from, got, want)
+		}
 	}
 }
 
@@ -228,7 +276,7 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 	u := newUnit(t)
 	var late string
 	u.onExec = func(nonce string) error { late = nonce; return nil }
-	u.tick(t)
+	u.startTest(t)
 	u.clock.add(testWait - time.Second)
 	u.tick(t)
 	if got := u.out.take(); got != nil {
@@ -236,7 +284,7 @@ func TestDailyTestWaitsSixtySecondsForItsRecord(t *testing.T) {
 	}
 	u.record(t, opened(t, u.f.st.TestPath, late))
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + late}) {
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + late + " (restarted)"}) {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -306,10 +354,10 @@ func TestDailyTestFails(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			u := newUnit(t)
 			c.setup(t, u)
-			u.tick(t)
+			u.startTest(t)
 			u.clock.add(testWait)
 			u.tick(t)
-			if got := u.out.take(); !same(got, []string{"shadow: test failed " + u.execs[0] + " " + c.cause}) {
+			if got := u.out.take(); !same(got, []string{"shadow: test failed " + u.execs[0] + " " + c.cause + " (restarted)"}) {
 				t.Fatalf("got %q", got)
 			}
 		})
@@ -319,9 +367,9 @@ func TestDailyTestFails(t *testing.T) {
 func TestAGapCountsForOneTestOnly(t *testing.T) {
 	u := newUnit(t)
 	u.s.gap(gapOverlong)
+	u.startTest(t)
 	u.tick(t)
-	u.tick(t)
-	if got := u.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " gap: overlong line") {
+	if got := u.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " gap: overlong line (restarted)") {
 		t.Fatalf("got %q", got)
 	}
 	u.clock.add(day)
@@ -346,7 +394,7 @@ func TestRunEndToEnd(t *testing.T) {
 	defer slog.SetDefault(prev)
 	f := newFixture(t)
 	p := newPhone(t, 500) // the first message is tried again
-	clk := &clock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	clk := &clock{t: at(1, 9, 0, 0)}
 	nonces := make(chan string, 4)
 	td := statDecoy(t, 0, f.st.TestPath)
 	c := Config{State: f.st, Log: f.log, Bin: bin, Now: clk.Now, Poll: 2 * time.Millisecond, Send: p.sender(t),
@@ -381,7 +429,8 @@ func TestRunEndToEnd(t *testing.T) {
 		}
 	}
 	expect("shadow: started")
-	expect("shadow: test passed " + <-nonces)
+	clk.set(at(1, 11, 0, 0))
+	expect("shadow: test passed " + <-nonces + " (restarted)")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	expect("shadow: decoy 1 touched")
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
