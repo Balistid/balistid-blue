@@ -15,8 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/Balistid/balistid-blue/internal/detect"
 )
 
@@ -68,8 +66,9 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	keyOnly   detect.Rule
-	next      time.Time // the next test, wall clock
-	restarted bool      // no test finished since the service started
+	testPath  detect.Rule // a record of the test decoy's path, which is never a decoy's
+	next      time.Time   // the next test, wall clock
+	restarted bool        // no test finished since the service started
 	test      *pending
 	gaps      []string // since the last test
 }
@@ -103,9 +102,10 @@ func Run(ctx context.Context, c Config) error {
 
 func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf()}},
-		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true}
+		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true,
+		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
-		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Dev, d.Ino)})
+		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
 	}
 	return s
 }
@@ -114,23 +114,23 @@ func keyLeaf() detect.Leaf {
 	return detect.Leaf{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: auditKey}
 }
 
-// decoyRule holds on a record of the decoy audit rules for the file of device dev and inode ino, by whatever name
-// the process opened it: a relative name (`cd ~; cat .x`) is the kernel's record too.
-func decoyRule(dev, ino uint64) detect.Rule {
-	return detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(),
-		{Field: []string{"PATH", "inode"}, Op: detect.OpEq, Value: json.Number(strconv.FormatUint(ino, 10))},
-		{Field: []string{"PATH", "dev"}, Op: detect.OpEq, Value: devString(dev)}}}
+func nameLeaf(path string) detect.Leaf {
+	return detect.Leaf{Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}
 }
 
-// devString is dev as the kernel's PATH record spells it and Laurel keeps it: major and minor in lower-case hex,
-// two digits at least (kernel/audit.c, audit_log_name).
-func devString(dev uint64) string { return fmt.Sprintf("%02x:%02x", unix.Major(dev), unix.Minor(dev)) }
+// decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
+// relative name (`cd ~; cat .x`) is the kernel's record too. No device: on btrfs the record carries the
+// filesystem's, stat each subvolume's. The decoys share the home's subvolume, so their inodes differ.
+func decoyRule(ino uint64) detect.Rule {
+	return detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(),
+		{Field: []string{"PATH", "inode"}, Op: detect.OpEq, Value: json.Number(strconv.FormatUint(ino, 10))}}}
+}
 
-// testRule holds on the test decoy's record whose process title carries nonce: only the test's child reads it so.
-func testRule(dev, ino uint64, nonce string) detect.Rule {
-	r := decoyRule(dev, ino)
-	r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce})
-	return r
+// testRule holds on the test decoy's record, opened by its absolute path, whose process title carries nonce: only
+// the test's child reads it so.
+func testRule(path, nonce string) detect.Rule {
+	return detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(path),
+		{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}}}
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
@@ -142,15 +142,21 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.gap(gapDecode)
 		return
 	}
+	// The test decoy's inode may be a decoy's on its other subvolume.
+	if s.test != nil && s.test.rule.Holds(ev) {
+		s.test.seen = true
+		return
+	}
+	if s.testPath.Holds(ev) {
+		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test")
+		return
+	}
 	matched := false
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			s.touched(ctx, &s.decoys[i])
 		}
-	}
-	if s.test != nil && s.test.rule.Holds(ev) {
-		matched, s.test.seen = true, true
 	}
 	if !matched && s.keyOnly.Holds(ev) {
 		s.touched(ctx, &s.unmatched)
@@ -241,15 +247,9 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
-	t := &pending{nonce: nonce, rule: detect.ControlEmpty, start: now}
+	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, nonce), start: now}
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "nonce", t.nonce)
-	// The test decoy's own inode and device, so the test goes through the decoys' matching.
-	if dev, ino, _, ok := regular(s.c.State.TestPath); ok {
-		t.rule = testRule(dev, ino, nonce)
-	} else {
-		t.causes = append(t.causes, "no test decoy")
-	}
 	for _, d := range s.c.State.Decoys {
 		if changed(d) {
 			slog.WarnContext(ctx, "decoy: changed", "decoy", d.Number)
@@ -264,23 +264,15 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	}
 }
 
-// changed reports whether the decoy is no longer the regular file of the same device, inode and owner.
+// changed reports whether the decoy is no longer the regular file of the same device, inode and owner. Both devices
+// come from stat, so a btrfs subvolume's device compares with itself.
 func changed(d Decoy) bool {
-	dev, ino, uid, ok := regular(d.Path)
-	return !ok || dev != d.Dev || ino != d.Ino || uid != d.UID
-}
-
-// regular is the device, inode and owner of the regular file at path, not through a symlink.
-func regular(path string) (uint64, uint64, uint32, bool) {
-	fi, err := os.Lstat(path)
+	fi, err := os.Lstat(d.Path)
 	if err != nil {
-		return 0, 0, 0, false
+		return true
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.Mode().IsRegular() || !ok {
-		return 0, 0, 0, false
-	}
-	return st.Dev, st.Ino, st.Uid, true
+	return !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID
 }
 
 func (s *service) finish(ctx context.Context) {

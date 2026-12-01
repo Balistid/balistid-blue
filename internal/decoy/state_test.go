@@ -123,6 +123,7 @@ func TestLoadStateRefuses(t *testing.T) {
 		"the test path a decoy":  d(2, func(d *Decoy) { d.Path = f.st.TestPath }),
 		"no inode":               d(2, func(d *Decoy) { d.Ino = 0 }),
 		"an inode past int64":    d(2, func(d *Decoy) { d.Ino = math.MaxInt64 + 1 }),
+		"an inode repeated":      d(2, func(d *Decoy) { d.Ino = f.st.Decoys[0].Ino }),
 		"a negative uid":         strings.Replace(good, `"uid":`, `"uid":-`, 1),
 		"a relative test path":   edit(func(s *State) { s.TestPath = "lib/test-key" }),
 		"no test path":           strings.Replace(good, `"test_path"`, `"test_paths"`, 1),

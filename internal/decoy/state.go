@@ -89,17 +89,17 @@ func decodeState(b []byte) (State, error) {
 	if !plainPath(s.TestPath) {
 		return State{}, errors.New("decoy: state: the test path is not a clean absolute path")
 	}
-	numbers, paths := map[int]bool{}, map[string]bool{s.TestPath: true}
+	numbers, paths, inodes := map[int]bool{}, map[string]bool{s.TestPath: true}, map[uint64]bool{}
 	for i, d := range s.Decoys {
 		switch {
 		case d.Number < 1 || d.Number > maxDecoys || numbers[d.Number]:
 			return State{}, fmt.Errorf("decoy: state: decoy %d: number not 1 to %d or repeated", i, maxDecoys)
 		case !plainPath(d.Path) || paths[d.Path]:
 			return State{}, fmt.Errorf("decoy: state: decoy %d: path not clean and absolute, or repeated", d.Number)
-		case d.Ino == 0 || d.Ino > math.MaxInt64:
-			return State{}, fmt.Errorf("decoy: state: decoy %d: no inode, or one past int64 (a rule's integer)", d.Number)
+		case d.Ino == 0 || d.Ino > math.MaxInt64 || inodes[d.Ino]:
+			return State{}, fmt.Errorf("decoy: state: decoy %d: inode 0, past int64 (a rule's integer) or repeated", d.Number)
 		}
-		numbers[d.Number], paths[d.Path] = true, true
+		numbers[d.Number], paths[d.Path], inodes[d.Ino] = true, true, true
 	}
 	return s, nil
 }
