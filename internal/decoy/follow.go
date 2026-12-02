@@ -16,8 +16,8 @@ const (
 	// (rawrecord.MaxBytes), and a decoy's read is far smaller.
 	maxLine   = 2 << 20
 	readChunk = 64 << 10
-	// maxDecode caps a decoy line that is decoded: decoding takes about 15 times the line, and the unit's MemoryMax is
-	// 64 MiB. An open's record is under 1 KiB even after an exec with 1 MB of argv (Laurel 0.8.2).
+	// maxDecode caps a decoy line that is decoded: decoding takes up to about 52 times the line (14 MiB at the cap),
+	// and the unit's MemoryMax is 64 MiB. An open's record is under 1 KiB even after an exec with 1 MB of argv (Laurel 0.8.2).
 	maxDecode = 256 << 10
 )
 
