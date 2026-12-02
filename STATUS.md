@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-02 by claude/opus-5.5 (the decoy service's OOM was Go reading a 13 MB /etc/hosts; unit fixed in this PR)
+Updated: 2026-12-02 by claude/opus-5.5 (the decoy service's OOM was Go reading a 13 MB /etc/hosts; unit fix not yet installed)
 
 ## Where we are
 
@@ -18,11 +18,11 @@ OOM-killed at its first lookup and is stopped by hand until this pull request is
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle, judge 2026-11-28 |
 | Host judge (0074, 0082) | the recorder's state and the users' execs from the sealed store | on `main` (#322), ran once on the host |
-| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | installed 2026-12-02 from c7b36f8, stopped: OOM; fixed in this pull request, not installed |
+| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | installed 2026-12-02 from c7b36f8, stopped: OOM; fix in this pull request, unverified until installed |
 
 ## Done in the last sessions
 - This pull request: Go's own resolver read the host's 13 MB `/etc/hosts` blocklist at the first lookup, 93 MiB of
-  heap against MemoryMax 64M; the unit makes it unreadable, so the lookup goes to DNS (1 MiB). #336, installed and
+  heap against MemoryMax 64M (sandbox reproduction); the unit makes it unreadable, so DNS answers (1 MiB). #336, installed and
   not the cause: the service decodes only Laurel's decoy key field, at most 256 KiB.
 - Install day 2026-12-02: judge and decoy from c7b36f8, RC 0; after the reboot `s2-decoy-check` RC 3: rules 11 of 11,
   audit locked, ACL set, the service in an OOM loop.

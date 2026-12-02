@@ -25,7 +25,7 @@ Environment=GOMEMLIMIT=48MiB
 NoExecPaths=/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm
 ExecPaths=/usr/local/lib/balistid/balistid-decoy
 # Go's resolver reads all of /etc/hosts at the first lookup; a 13 MB blocklist took the service past MemoryMax.
-# Unreadable, it is skipped and the lookup goes to DNS.
+# Unreadable, it is skipped and the lookup goes to DNS: local overrides of the ntfy host are ignored on purpose.
 InaccessiblePaths=/var/log/audit -/etc/hosts
 PrivatePIDs=yes
 RestrictAddressFamilies=AF_INET AF_INET6
