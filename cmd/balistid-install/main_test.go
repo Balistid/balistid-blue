@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -56,5 +58,40 @@ func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
 func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
 	if got := decoyTraverse("/home/user"); got != "as the home's owner, without root: setfacl -m u:balistid-decoy:--x /home/user" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// output runs run with its stdout and stderr captured.
+func output(t *testing.T, args []string, euid int) (code int, stdout, stderr string) {
+	t.Helper()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevOut, prevErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	code = run(t.Context(), args, euid)
+	os.Stdout, os.Stderr = prevOut, prevErr
+	_ = outW.Close() // the test's own pipes
+	_ = errW.Close()
+	o, _ := io.ReadAll(outR)
+	e, _ := io.ReadAll(errR)
+	return code, string(o), string(e)
+}
+
+// Without root the decoys' install says so and nothing else, with or without a fingerprint, before it reads anything;
+// any euid but 0 is not root.
+func TestDecoyRefusesWithoutRootSayingSo(t *testing.T) {
+	dir := t.TempDir()
+	for _, euid := range []int{1000, 1, -1} {
+		for _, args := range [][]string{{"decoy", dir, "maint"}, {"decoy", dir, "maint", "SHA256:x"}} {
+			if code, out, errs := output(t, args, euid); code != 1 || out != "" || errs != "balistid-install: decoy installs as root only\n" {
+				t.Errorf("euid %d, %q: exit %d, stdout %q, stderr %q", euid, args, code, out, errs)
+			}
+		}
 	}
 }
