@@ -387,7 +387,7 @@ class DocsBudgetTest(unittest.TestCase):
     def test_adr_index_is_one_exact_path(self):
         self.assert_budget({"adr/README.md": "x\n" * 100}, 0)
         self.assert_budget({"adr/README.md": "x\n" * 101}, 1)
-        for name in ("adr/README2.md", "adr/x/README.md"):
+        for name in ("adr/README2.md", "adr/x/README.md", "lab/README.md", "cmd/README.md"):
             with self.subTest(name=name):
                 self.assert_budget({name: "x\n"}, 1)
 
