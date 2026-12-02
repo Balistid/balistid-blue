@@ -1,12 +1,12 @@
 # Status
 
-Updated: 2026-12-01 by claude/opus-5.5 (S2's decoys: the service merged, its install built, nothing on the host yet)
+Updated: 2026-12-02 by claude/opus-5.5 (S2's decoys merged and bundled; an index of what each ADR still decides)
 
 ## Where we are
 
 Floor 0 (recorder) is frozen unmet (ADR 0076). Step 1 of S2 (ADR 0083) runs on the host since 2026-11-29: Laurel
 writes one rotated file that no user can read, and 30 of 30 probes found their session. S2's decoys (ADR 0085, 0087,
-`acceptance/4.toml`): the service is on `main` (#333), its install is in this pull request; nothing runs on the host.
+`acceptance/4.toml`): the service (#333) and its install (#334) are on `main` and bundled at c7b36f8; not installed.
 `python3 tools/ci/status.py` shows this file. Its parts:
 | Part | Does | State |
 |---|---|---|
@@ -17,24 +17,20 @@ writes one rotated file that no user can read, and 30 of 30 probes found their s
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle, judge 2026-11-28 |
 | Host judge (0074, 0082) | the recorder's state and the users' execs from the sealed store | on `main` (#322), ran once on the host |
-| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | service on `main` (#333); `balistid-install decoy` in this pull request; not installed |
+| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | on `main` (#333, #334); not installed |
 
 ## Done in the last sessions
-- This pull request: `balistid-install decoy <dir> <user>` draws the decoys and the topic, writes the state and the
-  rules and enables the unit; a reinstall keeps them. It prints the maintainer's own `setfacl` for the home. The
-  daily test now proves each decoy's rule. CI bundles the decoy component; `internal/decoy` and `cmd/balistid-decoy` become code-owned.
-- #333: `balistid-decoy`, its unit and user, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
-- #331: ADR 0085, `acceptance/4.toml` and T42. #329: `balistid status record` (not installed yet).
+- This pull request: `adr/README.md`, one line per ADR of what still holds (none is fully replaced, so none moved).
+  A new ADR is only for a hard-to-reverse decision; amendments go into the pull request or this file.
+- #334: `balistid-install decoy`, the daily proof of each decoy's rule, the decoy bundle; root no longer touches the
+  home's ACL. #333: `balistid-decoy`, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
 
 ## Next step
-1. After the merge: `balistid-install verify decoy <dir>`, one signed install as root, its printed `setfacl` as the
-   maintainer, `getfacl -p ~` shows `user:balistid-decoy:--x`, a reboot, `auditctl -l` holds three rules per decoy and
-   two for the test decoy (the open rule with `-S` and `path=` is not loaded anywhere yet), "test passed" on the
-   phone; then seven days of shadow.
+1. Install day: the judge from c7b36f8 brings the installer that knows `decoy`, then `balistid-install decoy`, the
+   maintainer's `setfacl`, the topic to the phone, a reboot, the rule count checked as root; then seven days of shadow.
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
+3. After the shadow week: the installer's untested mutants (a fault seam, `run()` taking a config).
 
 ## Open decisions (maintainer)
-- Approve this pull request (owned: CODEOWNERS, the installer, the decoy service, `deploy/decoy`, gates, T42) and
-  ADR 0087 point 2, changed here: open and write rules instead of `perm=rwa`, so `ls -l` of the home is no record.
 - Run `verify` from a clean checkout and sign the results tag (ADR 0077 point 6).
 - #202 (default caps) and #240 (other rules files) wait with the frozen recorder (ADR 0076).
