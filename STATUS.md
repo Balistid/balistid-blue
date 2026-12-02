@@ -1,12 +1,13 @@
 # Status
 
-Updated: 2026-12-02 by claude/opus-5.5 (S2's decoys merged and bundled; an index of what each ADR still decides)
+Updated: 2026-12-02 by claude/opus-5.5 (decoys installed and rebooted; the service died of OOM, fixed in #336)
 
 ## Where we are
 
 Floor 0 (recorder) is frozen unmet (ADR 0076). Step 1 of S2 (ADR 0083) runs on the host since 2026-11-29: Laurel
 writes one rotated file that no user can read, and 30 of 30 probes found their session. S2's decoys (ADR 0085, 0087,
-`acceptance/4.toml`): the service (#333) and its install (#334) are on `main` and bundled at c7b36f8; not installed.
+`acceptance/4.toml`): installed from c7b36f8 on 2026-12-02, 11 rules loaded after the reboot; the service was
+OOM-killed every few seconds and is stopped by hand until #336 is installed.
 `python3 tools/ci/status.py` shows this file. Its parts:
 | Part | Does | State |
 |---|---|---|
@@ -17,17 +18,20 @@ writes one rotated file that no user can read, and 30 of 30 probes found their s
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle, judge 2026-11-28 |
 | Host judge (0074, 0082) | the recorder's state and the users' execs from the sealed store | on `main` (#322), ran once on the host |
-| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | on `main` (#333, #334); not installed |
+| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | installed 2026-12-02 from c7b36f8, stopped: OOM; fix in #336, not installed |
 
 ## Done in the last sessions
-- This pull request: `adr/README.md`, one line per ADR of what still holds (none is fully replaced, so none moved).
-  A new ADR is only for a hard-to-reverse decision; amendments go into the pull request or this file.
+- This pull request (#336): the decoy service decoded every Laurel line holding the word `balistid-decoy`, which
+  Laurel puts in every record of the unit's own processes; a near 2 MiB record cost 27 MiB against MemoryMax 64M.
+  It now decodes only the key field as Laurel 0.8.2 writes it, and a decoy line over 256 KiB is a gap.
+- Install day 2026-12-02: judge and decoy from c7b36f8, RC 0; after the reboot `s2-decoy-check` RC 3: rules 11 of 11,
+  audit locked, ACL set, the service in an OOM loop.
 - #334: `balistid-install decoy`, the daily proof of each decoy's rule, the decoy bundle; root no longer touches the
   home's ACL. #333: `balistid-decoy`, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
 
 ## Next step
-1. Install day: the judge from c7b36f8 brings the installer that knows `decoy`, then `balistid-install decoy`, the
-   maintainer's `setfacl`, the topic to the phone, a reboot, the rule count checked as root; then seven days of shadow.
+1. Install #336's decoy bundle (sign, then `balistid-install decoy`; the reinstall keeps the rules, no reboot), start
+   the service by hand, check it holds and that "shadow: started" reaches the phone; then seven days of shadow.
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
 3. After the shadow week: the installer's untested mutants (a fault seam, `run()` taking a config).
 
