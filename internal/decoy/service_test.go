@@ -110,11 +110,12 @@ func opening(d Decoy, nonce string, uid int, success string) string {
 // superDev is the device a btrfs kernel records for every file of the filesystem, which no stat returns.
 const superDev = "00:1f"
 
-// The service's timings, written here apart from its constants, so a changed constant fails a test.
+// The service's timings and its decode cap, written here apart from its constants, so a changed constant fails a test.
 const (
-	wantSpacing = 10 * time.Minute // between two messages of one decoy
-	wantWait    = 60 * time.Second // the daily test's wait for its record
-	wantSilence = 60 * time.Second // Laurel's longest silence
+	wantSpacing   = 10 * time.Minute // between two messages of one decoy
+	wantWait      = 60 * time.Second // the daily test's wait for its record
+	wantSilence   = 60 * time.Second // Laurel's longest silence
+	wantDecodeCap = 256 << 10        // the longest decoy line that is decoded
 )
 
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
@@ -330,15 +331,15 @@ func TestLaurelsRecordsHoldTheMarker(t *testing.T) {
 func TestADecoyRecordOverTheDecodeCapIsAGap(t *testing.T) {
 	u := newUnit(t)
 	two := u.f.st.Decoys[1]
-	line := rec(auditKey, two.Path, two.Ino, superDev, strings.Repeat("a", maxDecode))
-	if len(line) <= maxDecode || len(line) > maxLine {
+	line := rec(auditKey, two.Path, two.Ino, superDev, strings.Repeat("a", wantDecodeCap))
+	if len(line) <= wantDecodeCap || len(line) > wantDecodeCap+1024 {
 		t.Fatalf("the line is %d bytes", len(line))
 	}
 	u.record(t, line)
 	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file overlong line"}) || !same(u.s.gaps, []string{gapOverlong}) {
 		t.Fatalf("got %q, gaps %q", got, u.s.gaps)
 	}
-	u.record(t, line[:maxDecode]) // the cap's own length is decoded: cut short here, so undecodable
+	u.record(t, line[:wantDecodeCap]) // the cap's own length is decoded: cut short here, so undecodable
 	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file undecodable line"}) || !same(u.s.gaps, []string{gapOverlong, gapDecode}) {
 		t.Fatalf("a line of exactly the cap: %q, gaps %q", got, u.s.gaps)
 	}
