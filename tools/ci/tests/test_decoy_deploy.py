@@ -41,7 +41,7 @@ SERVICE = {
     "Environment": "GOMEMLIMIT=48MiB",
     "NoExecPaths": "/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm",
     "ExecPaths": BINARY,
-    # Go's resolver reads all of /etc/hosts at the first lookup: a 13 MB blocklist cost 93 MiB of heap.
+    # Go's resolver reads all of /etc/hosts at the first lookup: a 13 MB blocklist cost 93 MiB of heap (repro in #337).
     "InaccessiblePaths": "/var/log/audit -/etc/hosts",
     "PrivatePIDs": "yes",
     "RestrictAddressFamilies": "AF_INET AF_INET6",
