@@ -101,13 +101,13 @@ func TestFollowerOverlongLines(t *testing.T) {
 	if s := pollOnce(t, fl); !same(s.lines, []string{"short"}) || s.gaps != nil {
 		t.Fatalf("an overlong line without the marker: %+v", s.gaps)
 	}
-	appendTo(t, f.log, "balistid-decoy"+long+"\nafter\n")
+	appendTo(t, f.log, string(marker)+long+"\nafter\n")
 	if s := pollOnce(t, fl); !same(s.lines, []string{"after"}) || !same(s.gaps, []string{gapOverlong}) {
 		t.Fatalf("the marker at the head: %+v", s.gaps)
 	}
 	// Past the cap, the marker across a read's boundary: the line starts at a chunk's start.
 	at := maxLine + 3*readChunk - 5
-	appendTo(t, f.log, strings.Repeat("x", at)+"balistid-decoy"+strings.Repeat("x", readChunk)+"\n")
+	appendTo(t, f.log, strings.Repeat("x", at)+string(marker)+strings.Repeat("x", readChunk)+"\n")
 	if s := pollOnce(t, fl); s.lines != nil || !same(s.gaps, []string{gapOverlong}) {
 		t.Fatalf("the marker across two reads: %+v", s.gaps)
 	}
@@ -362,7 +362,7 @@ func TestFollowerHandoffCountsAndResumes(t *testing.T) {
 func TestFollowerCutOverlongLine(t *testing.T) {
 	f := newFixture(t)
 	fl := openAt(t, f.log)
-	appendTo(t, f.log, "balistid-decoy"+strings.Repeat("x", maxLine))
+	appendTo(t, f.log, string(marker)+strings.Repeat("x", maxLine))
 	rename(t, f.log, f.log+".1")
 	appendTo(t, f.log, "g\n")
 	if s := pollOnce(t, fl); !same(s.lines, []string{"g"}) || !same(s.gaps, []string{gapCut}) {
@@ -449,12 +449,12 @@ func TestFollowerOverlongLineKeepsOnlyItsTail(t *testing.T) {
 	f := newFixture(t)
 	fl := openAt(t, f.log)
 	at := maxLine + 3*readChunk - (len(marker) - 1)
-	appendTo(t, f.log, strings.Repeat("x", at)+auditKey+strings.Repeat("x", readChunk)+"\n")
+	appendTo(t, f.log, strings.Repeat("x", at)+string(marker)+strings.Repeat("x", readChunk)+"\n")
 	if s := pollOnce(t, fl); s.lines != nil || !same(s.gaps, []string{gapOverlong}) {
 		t.Fatalf("the marker with all but one byte in the first read: %+v", s.gaps)
 	}
-	tail := auditKey[1:]
-	appendTo(t, f.log, auditKey[:1]+strings.Repeat("x", maxLine+readChunk-1-len(tail))+tail+strings.Repeat("x", 100)+"\n")
+	tail := string(marker[1:])
+	appendTo(t, f.log, string(marker[:1])+strings.Repeat("x", maxLine+readChunk-1-len(tail))+tail+strings.Repeat("x", 100)+"\n")
 	if s := pollOnce(t, fl); s.lines != nil || s.gaps != nil {
 		t.Fatalf("the line's head joined to its tail: %+v", s.gaps)
 	}
