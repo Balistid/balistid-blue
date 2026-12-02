@@ -298,6 +298,34 @@ func TestOnlyTheDecoyKeyIsDecoded(t *testing.T) {
 	}
 }
 
+// laurelOpen and laurelTwoKeys are Laurel 0.8.2's records of a refused open under the decoy key, alone and with a
+// second key, from raw audit lines fed to the released binary; the name, inode and UID_GROUPS are replaced.
+const (
+	laurelOpen = `{"ID":"1764700000.001:1001","SYSCALL":{"arch":"0xc000003e","syscall":257,"success":"no","exit":-13,"items":1,` +
+		`"ppid":4200,"pid":4242,"auid":1000,"uid":1000,"gid":1000,"euid":1000,"suid":1000,"fsuid":1000,"egid":1000,"sgid":1000,` +
+		`"fsgid":1000,"tty":"pts0","ses":1,"comm":"cat","exe":"/usr/bin/cat","key":"balistid-decoy",` +
+		`"ARGV":["0xffffff9c","0x7ffd1","0x0","0x0"],"PID":{"EVENT_ID":"1764700000.001:1001"},"UID_GROUPS":["user"]},` +
+		`"CWD":{"cwd":"/home/user"},"PATH":[{"item":0,"name":"NAME","inode":INODE,"dev":"00:1f","mode":"0o100400","ouid":0,` +
+		`"ogid":0,"rdev":"00:00","nametype":"NORMAL","cap_fp":"0x0","cap_fi":"0x0","cap_fe":0,"cap_fver":"0x0",` +
+		`"cap_frootid":"0"}],"PROCTITLE":{"ARGV":["cat","NAME"]}}`
+	laurelTwoKeys = `"key":"balistid-decoy%01other",`
+)
+
+// The marker holds in Laurel's own records under one key and under two, and Laurel's record of a decoy's open
+// alerts that decoy.
+func TestLaurelsRecordsHoldTheMarker(t *testing.T) {
+	u := newUnit(t)
+	two := u.f.st.Decoys[1]
+	line := strings.NewReplacer("NAME", two.Path, "INODE", strconv.FormatUint(two.Ino, 10)).Replace(laurelOpen)
+	if !bytes.Contains([]byte(line), marker) || !bytes.Contains([]byte(laurelTwoKeys), marker) {
+		t.Fatalf("the marker %s misses Laurel's key field", marker)
+	}
+	u.record(t, line)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched"}) {
+		t.Fatalf("Laurel's record of an open: %q", got)
+	}
+}
+
 // A decoy's record too long to decode is never silent: its gap goes out at once and fails the next test.
 func TestADecoyRecordOverTheDecodeCapIsAGap(t *testing.T) {
 	u := newUnit(t)
