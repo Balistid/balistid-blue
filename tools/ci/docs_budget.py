@@ -31,6 +31,7 @@ DOCS: tuple[tuple[str, int], ...] = (
     ("AGENTS.md", 60),
     ("STATUS.md", 40),
     ("adr/[0-9][0-9][0-9][0-9]-*.md", 60),
+    ("adr/README.md", 100),  # the index of what each ADR still decides
     (".github/pull_request_template.md", 40),
 )
 BYTES_PER_LINE = 120

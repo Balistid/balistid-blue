@@ -62,7 +62,7 @@ CI fails when a directory with tracked files has no row here, or a row names som
 | `ENGINEERING.md` | Binding engineering rules (R1–R14) for humans and agents |
 | `CLAUDE.md`, `AGENTS.md`, `STATUS.md` | Working instructions for Claude Code and Codex; Current floor, next step, open decisions (overwritten, never appended) |
 | `THREAT_MODEL.md` | Threats per floor with their control, proof and honest status |
-| `adr/` | Architecture decision records, one page each |
+| `adr/` | Architecture decision records, one page each; [adr/README.md](adr/README.md) says what of each still holds |
 | `acceptance/` | Acceptance numbers per floor, committed before the floor's code |
 | `cmd/balistid/` | The unprivileged command-line client (`version` and `status`) |
 | `cmd/balistid-range/`, `cmd/balistid-range-guest/` | Range launcher: `build` an image, `run` it once (ADR 0009); Program inside the range VM that checks isolation and the sensor |
