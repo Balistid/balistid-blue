@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -262,6 +264,63 @@ func TestADecoyIsMatchedByItsInode(t *testing.T) {
 	}
 }
 
+// bigExec is Laurel's record of an exec by the service's unit with argc short arguments: the unit's name is in every
+// record of its processes (enrich.systemd), and an argument may be the word itself.
+func bigExec(argc int) string {
+	args := make([]string, argc)
+	for i := range args {
+		args[i] = strconv.Quote("a" + strconv.Itoa(i%1000))
+	}
+	args[argc/2] = strconv.Quote(auditKey)
+	return `{"ID":"1794933833.971:186","SYSCALL":{"syscall":59,"success":"yes","exe":"/usr/bin/xargs","key":"balistid-exec",` +
+		`"PID":{"EVENT_ID":"1794933833.971:186","systemd_service":["` + auditKey + `"]}},` +
+		`"EXECVE":{"argc":` + strconv.Itoa(argc) + `,"ARGV":[` + strings.Join(args, ",") + `]},"CWD":{"cwd":"/"}}`
+}
+
+// A record of another rule that carries the word balistid-decoy is never decoded: decoding a near 2 MiB exec record
+// took the service past its MemoryMax on the host, which killed it every few seconds.
+func TestOnlyTheDecoyKeyIsDecoded(t *testing.T) {
+	u := newUnit(t)
+	line := []byte(bigExec(250_000))
+	if len(line) > maxLine || len(line) < maxLine*3/4 {
+		t.Fatalf("the line is %d bytes, want just under maxLine", len(line))
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	u.s.record(t.Context(), line)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<10 {
+		t.Fatalf("a record of another rule allocated %d bytes", got)
+	}
+	if got := u.out.take(); got != nil || u.s.gaps != nil {
+		t.Fatalf("got %q, gaps %q", got, u.s.gaps)
+	}
+}
+
+// A decoy's record too long to decode is never silent: its gap goes out at once and fails the next test.
+func TestADecoyRecordOverTheDecodeCapIsAGap(t *testing.T) {
+	u := newUnit(t)
+	two := u.f.st.Decoys[1]
+	line := rec(auditKey, two.Path, two.Ino, superDev, strings.Repeat("a", maxDecode))
+	if len(line) <= maxDecode || len(line) > maxLine {
+		t.Fatalf("the line is %d bytes", len(line))
+	}
+	u.record(t, line)
+	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file overlong line"}) || !same(u.s.gaps, []string{gapOverlong}) {
+		t.Fatalf("got %q, gaps %q", got, u.s.gaps)
+	}
+	u.record(t, line[:maxDecode]) // the cap's own length is decoded: cut short here, so undecodable
+	if got := u.out.take(); !same(got, []string{"shadow: gap in laurel's file undecodable line"}) || !same(u.s.gaps, []string{gapOverlong, gapDecode}) {
+		t.Fatalf("a line of exactly the cap: %q, gaps %q", got, u.s.gaps)
+	}
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "test failed") || !strings.Contains(got[0], "gap: overlong line") {
+		t.Fatalf("the next test: %q", got)
+	}
+}
+
 // A decoy's inode alerts whatever name the record carries: a user namespace can bind-mount a decoy at the test
 // path. The test's own record cannot hit a decoy rule, as test_ino is no decoy's and a read makes no PARENT item.
 func TestADecoysInodeUnderTheTestPathAlerts(t *testing.T) {
@@ -318,7 +377,7 @@ func TestOnlyADecoyRecordIsAMatch(t *testing.T) {
 	u := newUnit(t)
 	two := u.f.st.Decoys[1].Path
 	u.record(t, strings.Replace(opened(t, two, "cat"), `"name":"/"`, `"name":"/","name":"/x"`, 1))
-	u.record(t, `{"balistid-decoy":`)
+	u.record(t, `{"SYSCALL":{"key":"balistid-decoy"`)
 	if !same(u.s.gaps, []string{gapDecode}) || !same(u.out.take(), []string{"shadow: gap in laurel's file undecodable line"}) {
 		t.Fatalf("an undecodable decoy line: gaps %q", u.s.gaps)
 	}
@@ -1300,7 +1359,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 			t.Fatalf("no %q", want)
 		}
 		if want == "shadow: started" {
-			appendTo(t, f.log, auditKey+strings.Repeat("x", maxLine)+"\n")
+			appendTo(t, f.log, string(marker)+strings.Repeat("x", maxLine)+"\n")
 		}
 	}
 	cancel()

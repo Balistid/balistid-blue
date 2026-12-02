@@ -16,10 +16,15 @@ const (
 	// (rawrecord.MaxBytes), and a decoy's read is far smaller.
 	maxLine   = 2 << 20
 	readChunk = 64 << 10
+	// maxDecode caps a decoy line that is decoded: decoding takes about 15 times the line, and the unit's MemoryMax is
+	// 64 MiB. An open's record is under 1 KiB even after an exec with 1 MB of argv (Laurel 0.8.2).
+	maxDecode = 256 << 10
 )
 
-// marker is the decoy rules' audit key (ADR 0085 point 1): only a line that holds it is decoded.
-var marker = []byte(auditKey)
+// marker is the decoy rules' audit key (ADR 0085 point 1) as Laurel writes the field: only a line that holds it is
+// decoded. The bare word is in every record of the service's own unit (enrich.systemd) and in any argv. No closing
+// quote: Laurel writes a second key as "%01other" after the first.
+var marker = []byte(`"key":"` + auditKey)
 
 // afterSeek is a test's hook between openFollower's seek to the end and its read of the last byte; nil on the host.
 var afterSeek func()

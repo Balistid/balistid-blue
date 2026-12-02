@@ -176,6 +176,10 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if !bytes.Contains(line, marker) {
 		return
 	}
+	if len(line) > maxDecode {
+		s.gap(ctx, gapOverlong)
+		return
+	}
 	ev, err := detect.DecodeRecord(line)
 	if err != nil {
 		s.gap(ctx, gapDecode)
