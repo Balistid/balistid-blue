@@ -93,13 +93,34 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 		}
 		return os.Chmod(p, 0o750) //nolint:gosec // as tmpfiles.conf makes it
 	}
+	keepsCtx(t, h)
 	return h, s
 }
 
 func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 	t.Helper()
 	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
-	return Decoy(t.Context(), h.cfg, h.dir, maint, "")
+	return Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
+}
+
+// installCtx marks the context installDecoys passes: every command, unit query and decision gets the caller's.
+type installCtx struct{}
+
+// keepsCtx makes the host's commands, unit queries and log fail the test on a context that is not the install's.
+func keepsCtx(t *testing.T, h *fakeHost) {
+	t.Helper()
+	ours := func(what string, ctx context.Context) {
+		if ctx == nil || ctx.Value(installCtx{}) != true {
+			t.Errorf("%s without the install's context", what)
+		}
+	}
+	run, show, log := h.cfg.Run, h.cfg.Show, h.cfg.Log
+	h.cfg.Run = func(ctx context.Context, argv []string) error { ours(argv[0], ctx); return run(ctx, argv) }
+	h.cfg.Show = func(ctx context.Context, names, props []string) ([]map[string]string, error) {
+		ours("systemctl show", ctx)
+		return show(ctx, names, props)
+	}
+	h.cfg.Log = func(ctx context.Context, d Decision) { ours("the decision", ctx); log(ctx, d) }
 }
 
 // installedState is the state the install left, read as the service reads it.
@@ -171,8 +192,10 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	want[filepath.Join(h.cfg.Root, decoyDir)] = entryOf(fs.ModeDir|0o750, s.uid, s.gid, nil)
 	files := decoyFiles(h.key.signers)
+	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-decoy.service": 0o644, "sysusers.conf": 0o644,
+		"tmpfiles.conf": 0o644, signersName: 0o644, "balistid-install": 0o755}
 	for _, f := range decoyTable {
-		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
+		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(modes[f.name], s.uid, s.gid, files[f.name])
 	}
 	for i, d := range st.Decoys {
 		name := path.Base(d.Path)
@@ -374,7 +397,8 @@ func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
 	for _, name := range []string{"root", "Maint", "../maint", ""} {
 		before := snapshot(t, h.cfg.Root)
 		s.cmds, s.logs = nil, nil
-		if err := Decoy(t.Context(), h.cfg, h.dir, name, ""); err == nil || !strings.Contains(err.Error(), "bad user name") {
+		if err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, name, ""); err == nil ||
+			!strings.Contains(err.Error(), "bad user name") {
 			t.Errorf("%q: %v", name, err)
 		}
 		unchanged(t, name, h.cfg.Root, before)
