@@ -158,7 +158,7 @@ func TestDecoyRefusesNoRootAndAnUnverifiedRelease(t *testing.T) {
 	h, s := newDecoyHost(t)
 	root := h.cfg.Root
 	h.cfg.Root = filepath.Join(root, "gone")
-	err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
+	_, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
 	if err == nil || !strings.HasPrefix(err.Error(), "open the root: ") || !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("no root: %v", err)
 	}
@@ -280,7 +280,8 @@ func TestDecoyFirstInstallWritesTheKeyItWasGiven(t *testing.T) {
 	signers := filepath.Join(h.cfg.Root, signersDir, signersName)
 	must(t, os.Remove(signers))
 	s.untouched = snapshot(t, h.cfg.Root)
-	must(t, Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, h.key.fingerprint(t)))
+	_, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, h.key.fingerprint(t))
+	must(t, err)
 	if got, want := snapshot(t, h.cfg.Root)[signers], entryOf(0o644, s.uid, s.gid, h.key.signers); got != want {
 		t.Errorf("allowed_signers %s, want %s", got, want)
 	}
