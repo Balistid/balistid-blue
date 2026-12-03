@@ -112,7 +112,7 @@ func Run(ctx context.Context, c Config) error {
 		keep = &k
 		s.owe(resume)
 	}
-	storm := c.Cursor != "" && keep.started(c.Now())
+	storm := keep.started(c.Now()) // a run with no cursor keeps one start: never a storm
 	if storm {
 		resume = nil
 	}
@@ -129,9 +129,6 @@ func Run(ctx context.Context, c Config) error {
 	if cause != "" {
 		s.gap(ctx, cause)
 	}
-	if fl != nil {
-		resume = nil // resumed: a later open after an error starts at the end
-	}
 	s.keep(ctx, fl, keep)
 	defer func() {
 		if fl != nil {
@@ -146,11 +143,8 @@ func Run(ctx context.Context, c Config) error {
 			var err error
 			if fl, cause, err = openFollowerAt(c.Log, resume); err != nil {
 				s.gap(ctx, gapUnread)
-			} else {
-				resume = nil
-				if cause != "" {
-					s.gap(ctx, cause)
-				}
+			} else if cause != "" {
+				s.gap(ctx, cause)
 			}
 		}
 		if fl != nil {
@@ -325,12 +319,12 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		c.Ino, c.Offset = fl.committed()
 	}
 	c.Held, c.Failed = nil, s.failed
-	for _, d := range s.watchedAll() {
-		if d.suppressed > 0 && len(c.Held) < maxHeld {
+	for _, d := range s.watchedAll() { // labels are unique; at most the decoys, the unmatched record and the gap causes
+		if d.suppressed > 0 {
 			if c.Held == nil {
 				c.Held = map[string]int{}
 			}
-			c.Held[d.label] += d.suppressed
+			c.Held[d.label] = d.suppressed
 		}
 	}
 	s.saved = s.c.Now()
@@ -341,7 +335,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 
 // watchedAll is every message's state: the decoys, the unmatched record and the gaps seen.
 func (s *service) watchedAll() []*watched {
-	all := make([]*watched, 0, len(s.decoys)+1+len(s.gapWins))
+	var all []*watched
 	for i := range s.decoys {
 		all = append(all, &s.decoys[i])
 	}
@@ -356,14 +350,14 @@ func (s *service) watchedAll() []*watched {
 // stays failed for the next test. A label this run does not know (the state changed) is kept as its own
 // message.
 func (s *service) owe(c *cursor) {
-	s.failed = s.failed || c.Failed
+	s.failed = c.Failed // a fresh service has sent nothing yet
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
-		i := slices.IndexFunc(s.watchedAll(), func(w *watched) bool { return w.label == label })
-		if i < 0 {
-			s.gapWins = append(s.gapWins, watched{label: label})
-			i = len(s.watchedAll()) - 1
+		all := s.watchedAll()
+		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
+			all[i].suppressed = c.Held[label]
+			continue
 		}
-		s.watchedAll()[i].suppressed += c.Held[label]
+		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -371,7 +373,9 @@ func TestFollowerCommitsOnlyWholeLines(t *testing.T) {
 	if _, off := fl.committed(); off != 6 {
 		t.Fatalf("after a whole line and a half: %d", off)
 	}
-	appendTo(t, f.log, "f\n")
+	appendTo(t, f.log, "f")
+	pollOnce(t, fl)
+	appendTo(t, f.log, "\n") // the newline is the read's first byte
 	pollOnce(t, fl)
 	if _, off := fl.committed(); off != 11 {
 		t.Fatalf("after the half's end: %d", off)
@@ -402,6 +406,9 @@ func TestCursorRoundTripAndCaps(t *testing.T) {
 		t.Fatalf("starts kept: %d", len(c.Starts))
 	}
 	must(t, c.save(dir))
+	if fi, err := os.Stat(filepath.Join(dir, cursorName)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("cursor mode %v %v", fi.Mode(), err)
+	}
 	got, err := loadCursor(dir)
 	if err != nil || got.Ino != 7 || got.Offset != 42 || len(got.Starts) != keepStarts || got.Held["decoy 1 touched"] != 2 {
 		t.Fatalf("%+v %v", got, err)
@@ -481,7 +488,7 @@ func TestCursorRefusesWhatItDidNotWrite(t *testing.T) {
 	} {
 		writeFile(t, filepath.Join(dir, cursorName), c.text, 0o600)
 		got, err := loadCursor(dir)
-		if (err == nil && got != nil) != c.ok {
+		if (err == nil && got != nil) != c.ok || (err == nil) != c.ok {
 			t.Errorf("%s: %+v %v", name, got, err)
 		}
 	}
@@ -505,5 +512,142 @@ func TestCursorSaveFailsWithoutHarm(t *testing.T) {
 	must(t, os.Chmod(ro, 0o500)) //nolint:gosec // a directory the test cannot write
 	if err := c.save(ro); err == nil {
 		t.Fatal("saved into a directory it cannot write")
+	}
+}
+
+// keep writes what every message still owes, and owe gives it back to a fresh service: the decoys, the unmatched
+// record, the gaps, a label the new state does not know, and a failed send.
+func TestKeepAndOweCarryEveryMessage(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	c := Config{State: f.st, Log: f.log, Now: (&clock{t: at(3, 9, 0, 0)}).Now, Cursor: dir}
+	s := newService(c)
+	s.decoys[1].suppressed = 2
+	s.unmatched.suppressed = 1
+	s.gapWins = append(s.gapWins, watched{label: "gap in laurel's file cut line", suppressed: 3}, watched{label: "gap in laurel's file x"})
+	s.failed = true
+	cur := &cursor{SchemaVersion: cursorSchema}
+	s.keep(t.Context(), nil, cur)
+	want := map[string]int{"decoy 2 touched": 2, "decoy record unmatched": 1, "gap in laurel's file cut line": 3}
+	if !maps.Equal(cur.Held, want) || !cur.Failed {
+		t.Fatalf("kept %+v", cur)
+	}
+	got := cursorNow(t, dir)
+	if !maps.Equal(got.Held, want) || !got.Failed {
+		t.Fatalf("written %+v", got)
+	}
+	got.Held["decoy 9 touched"] = 4 // a decoy the new state does not have
+	got.Held["decoy 1 touched"] = 5 // the first message of all
+	n := newService(c)
+	n.owe(got)
+	if n.decoys[1].suppressed != 2 || n.decoys[0].suppressed != 5 || n.unmatched.suppressed != 1 || !n.failed {
+		t.Fatalf("owed %+v %+v %v", n.decoys, n.unmatched, n.failed)
+	}
+	held := map[string]int{}
+	for _, w := range n.gapWins {
+		held[w.label] = w.suppressed
+	}
+	if !maps.Equal(held, map[string]int{"gap in laurel's file cut line": 3, "decoy 9 touched": 4}) {
+		t.Fatalf("gaps owed %v", held)
+	}
+	n = newService(c)
+	n.owe(&cursor{SchemaVersion: cursorSchema})
+	if n.failed || len(n.gapWins) != 0 {
+		t.Fatal("owed what nobody kept")
+	}
+}
+
+// With no cursor the service writes nothing, not even beside itself.
+func TestRunWithoutACursorWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	t.Chdir(t.TempDir())
+	s := startStint(t, f, "", &clock{t: at(3, 9, 0, 0)})
+	s.expect(f, 0, "shadow: started")
+	s.stop()
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote %v %v", entries, err)
+	}
+}
+
+// A cursor that cannot be written, or read, is logged with the caller's context, and the service runs on.
+func TestRunLogsACursorItCannotWriteOrRead(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	f := newFixture(t)
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o500)) //nolint:gosec // a directory the service cannot write
+	clk := &clock{t: at(3, 9, 0, 0)}
+	s := startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started")
+	clk.add(cursorEvery)
+	s.expect(f, 1)
+	s.stop()
+	if n := strings.Count(logs.String(), `"msg":"decoy: cursor not written"`); n < 3 { // start, 10 s, exit
+		t.Fatalf("%d writes logged: %s", n, logs.String())
+	}
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // the StateDirectory's mode
+	writeFile(t, filepath.Join(dir, cursorName), "{", 0o600)
+	s = startStint(t, f, dir, clk)
+	s.expect(f, 2, "shadow: started", gapOutageMsg)
+	s.stop()
+	if !strings.Contains(logs.String(), `"msg":"decoy: cursor","rule_version":"decoy/1","err":"decoy: cursor: not this service's"`) {
+		t.Fatalf("logs: %s", logs.String())
+	}
+}
+
+// A cursor at the file's first byte resumes there: offset 0 is a place, not a missing one.
+func TestRunResumesFromTheFirstByte(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
+	must(t, (&cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, f.log).Ino}).save(dir))
+	s := startStint(t, f, dir, &clock{t: at(3, 9, 0, 0)})
+	s.expect(f, 1, "shadow: started", "shadow: decoy 1 touched")
+	s.stop()
+}
+
+// A start that resumed and read nothing new keeps the place it resumed at.
+func TestRunKeepsTheResumedPlace(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	line := "an ordinary record\n"
+	appendTo(t, f.log, line+line)
+	must(t, (&cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, f.log).Ino, Offset: int64(len(line))}).save(dir))
+	s := startStint(t, f, dir, &clock{t: at(3, 9, 0, 0)})
+	waitFor(t, s.msgs, "shadow: started")
+	if c := cursorNow(t, dir); c.Offset != int64(len(line)) {
+		t.Fatalf("at the start: %+v", c)
+	}
+	s.stop()
+}
+
+// A file unreadable at the start whose generation rotates away meanwhile: once readable, that is the outage gap.
+func TestRunRetryAfterUnreadableSaysWhatWasLost(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	clk := &clock{t: at(3, 9, 0, 0)}
+	s := startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started")
+	s.stop()
+	rename(t, f.log, f.log+".2")
+	appendTo(t, f.log, "new generation\n")
+	must(t, os.Chmod(f.log, 0))
+	s = startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "shadow: started")
+	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
+	waitFor(t, s.msgs, gapOutageMsg)
+	s.stop()
+}
+
+// A cursor that cannot replace the old one fails its save and leaves the old one.
+func TestCursorSaveWhoseRenameFails(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(dir, cursorName), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, cursorName, "x"), nil, 0o600))
+	if err := (&cursor{SchemaVersion: cursorSchema}).save(dir); err == nil || !strings.HasPrefix(err.Error(), "decoy: cursor: ") {
+		t.Fatalf("saved over a directory: %v", err)
 	}
 }
