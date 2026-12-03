@@ -24,18 +24,16 @@ const decoyDone = "installed and enabled, nothing started. Reboot to load the de
 	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file." +
 	"\nreboot now: the decoys are readable without an alert until the rules load"
 
-// decoyKept follows a reinstall that found the rules file in place and kept it. The installer cannot see whether the
-// kernel loaded the rules, so it names both cases and keeps the reboot for the one it cannot rule out; restart, as a
+// decoyLoaded follows a reinstall that kept a rules file older than the last boot, which loaded it; restart, as a
 // running service keeps its old binary and unit otherwise.
-const decoyKept = "installed and enabled, nothing started. The decoys' audit rules file was already in place and is kept. " +
-	"The topic is in " + install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to " +
-	"the topic in this file.\nif the host booted since the rules file was first written: systemctl restart balistid-decoy" +
-	"\nif it did not: reboot now, the decoys are readable without an alert until the rules load"
+const decoyLoaded = "installed and enabled, nothing started. The decoys' audit rules file was kept and is older than " +
+	"the last boot, which loaded it. The topic is in " + install.DecoyTopic + ": as root, with the phone in hand, check " +
+	"that the phone is subscribed to the topic in this file.\nrestart now: systemctl restart balistid-decoy"
 
-// decoyMessage is what a decoy install prints after it: the reboot after rules it wrote, both cases after kept ones.
-func decoyMessage(rulesKept bool) string {
-	if rulesKept {
-		return decoyKept
+// decoyMessage is what a decoy install prints: a restart only after rules the last boot loaded, else the reboot.
+func decoyMessage(rulesLoaded bool) string {
+	if rulesLoaded {
+		return decoyLoaded
 	}
 	return decoyDone
 }

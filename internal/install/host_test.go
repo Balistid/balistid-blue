@@ -23,11 +23,14 @@ type fakeHost struct {
 	bundle string // the bundle's file name, the runner's unless a test sets another
 }
 
+// bootedLongAgo is a boot before any file a test writes: no rules file a test wrote was loaded by it.
+func bootedLongAgo() (time.Time, error) { return time.Unix(0, 0), nil }
+
 func newHost(t *testing.T) *fakeHost {
 	t.Helper()
 	h := &fakeHost{dir: t.TempDir(), key: newKey(t), bundle: runnerComponent.bundle()}
 	h.cfg = Config{Root: t.TempDir(), UID: os.Getuid(), GID: os.Getgid(), SSHKeygen: sshKeygen,
-		VerifyTimeout: 10 * time.Second}
+		VerifyTimeout: 10 * time.Second, BootTime: bootedLongAgo}
 	h.mkdir(t, "etc/balistid", 0o755)
 	h.put(t, "etc/balistid/allowed_signers", h.key.signers, 0o644)
 	return h

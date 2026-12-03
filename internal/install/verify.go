@@ -33,13 +33,14 @@ type Config struct {
 	LookupGroup   func(name string) (gid int, err error)
 	LookupAccount func(name string) (Account, error)    // passwd's uid, gid and home
 	Log           func(ctx context.Context, d Decision) // the decision of a run
+	BootTime      func() (time.Time, error)             // when the host booted: it loaded the rules files older than that
 }
 
 // DefaultConfig is the configuration of a real host: root's paths and the real commands.
 func DefaultConfig() Config {
 	return Config{Root: "/", SSHKeygen: "/usr/bin/ssh-keygen", VerifyTimeout: 10 * time.Second,
 		Run: runCommand, Show: status.Show, LookupUser: lookupUID, LookupGroup: lookupGID, LookupAccount: lookupAccount,
-		Log: logDecision}
+		Log: logDecision, BootTime: bootTime}
 }
 
 const (

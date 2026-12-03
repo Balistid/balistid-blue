@@ -21,7 +21,7 @@ phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was meas
 | Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | in shadow on the host since 2026-12-02 22:32:59 (6c5d993), no restart overnight |
 
 ## Done in the last sessions
-- This pull request: a decoy reinstall that kept the rules no longer says "reboot now" alone; it names both cases.
+- This pull request: a decoy reinstall asks for a restart, not a reboot, when the kept rules file is older than the boot.
 - #337: the decoy unit makes `/etc/hosts` unreadable: Go's resolver read the host's 13 MB blocklist at the first
   lookup (93 MiB of heap, MemoryMax 64M). #336: decodes only Laurel's decoy key field. Both installed 2026-12-02.
 - S3 step 1 (2026-12-02): kernel against transcripts over 37 h, delete 67,872 / 9, network 3,932 / 687; 99.9% of the
