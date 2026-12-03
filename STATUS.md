@@ -32,7 +32,7 @@ phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was meas
 ## Next step
 1. The shadow week to about 2026-12-09 (`acceptance/4.toml`), with 2 planted reads; S4 waits for the S2 gate.
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
-3. After the shadow week: the installer's untested mutants (a fault seam, `run()` taking a config).
+3. Installer mutants: this pull request covers `run()` and verify.go; runner.go and recorder.go (frozen) keep theirs.
 
 ## Open decisions (maintainer)
 - Run `verify` from a clean checkout and sign the results tag (ADR 0077 point 6).
