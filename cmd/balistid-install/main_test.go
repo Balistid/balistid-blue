@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -44,6 +46,15 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 		if got := run(t.Context(), c.args, 1000); got != c.want {
 			t.Errorf("%s: exit %d, want %d", name, got, c.want)
 		}
+	}
+}
+
+// run gives Check the host's config: on an empty release directory it refuses for the missing bundle, not for a root
+// it could not open.
+func TestRunVerifiesWithTheHostsConfig(t *testing.T) {
+	code, out, errs := output(t, []string{"verify", "runner", t.TempDir()}, 1000)
+	if code != 1 || out != "" || errs != "balistid-install: refused: balistid-runner-bundle.tar: missing\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
 
@@ -101,13 +112,14 @@ func capture(t *testing.T, f func() int) (code int, stdout, stderr string) {
 	}
 	prevOut, prevErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = outW, errW
+	defer func() { os.Stdout, os.Stderr = prevOut, prevErr }()
+	o, e := make(chan []byte, 1), make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(outR); o <- b }()
+	go func() { b, _ := io.ReadAll(errR); e <- b }()
 	code = f()
-	os.Stdout, os.Stderr = prevOut, prevErr
 	_ = outW.Close() // the test's own pipes
 	_ = errW.Close()
-	o, _ := io.ReadAll(outR)
-	e, _ := io.ReadAll(errR)
-	return code, string(o), string(e)
+	return code, string(<-o), string(<-e)
 }
 
 // Without root each install says so and nothing else, with or without a fingerprint, before it reads anything; any
@@ -147,6 +159,23 @@ func TestRunUsesTheInstallPackage(t *testing.T) {
 	}
 }
 
+// testRoot marks the config a test passes: every installer must get the caller's.
+const testRoot = "/test-root"
+
+// testSigner is an allowed_signers line ParseSigners accepts, so "signed by" names a key that is not the zero one.
+func testSigner(t *testing.T) install.Signer {
+	t.Helper()
+	blob := binary.BigEndian.AppendUint32(nil, uint32(len(install.SKKeyType)))
+	blob = append(append(blob, install.SKKeyType...), "a key for the test"...)
+	line := install.Principal + ` namespaces="` + install.Namespace + `" ` + install.SKKeyType + " " +
+		base64.StdEncoding.EncodeToString(blob) + "\n"
+	s, err := install.ParseSigners([]byte(line))
+	if err != nil || s.Fingerprint() == (install.Signer{}).Fingerprint() {
+		t.Fatalf("test signer: %v", err)
+	}
+	return s
+}
+
 // runCtx marks the test's context: every installer must get the caller's.
 type runCtx struct{}
 
@@ -154,10 +183,13 @@ type runCtx struct{}
 func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) (installers, *[]string) {
 	t.Helper()
 	var calls []string
-	got := func(ctx context.Context, name string, args ...string) {
+	got := func(ctx context.Context, cfg install.Config, name string, args ...string) {
 		calls = append(calls, name)
 		if ctx.Value(runCtx{}) != true {
 			t.Errorf("%s: not the caller's context", name)
+		}
+		if cfg.Root != testRoot {
+			t.Errorf("%s: config with root %q, not the caller's", name, cfg.Root)
 		}
 		want := []string{dir, user, fp}
 		if name != "decoy" && name != "runner" {
@@ -171,20 +203,26 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 		}
 	}
 	release := install.Release{Manifest: install.Manifest{Component: "runner", Commit: "c0ffee",
-		Files: []install.File{{Name: "balistid-runner", SHA256: [32]byte{1}}}}}
+		Files: []install.File{{Name: "balistid-runner", SHA256: [32]byte{1}}}}, Signer: testSigner(t)}
 	return installers{
-		check: func(ctx context.Context, _ install.Config, name, d, f string) (install.Release, error) {
-			got(ctx, "check", name, d, f)
+		check: func(ctx context.Context, cfg install.Config, name, d, f string) (install.Release, error) {
+			got(ctx, cfg, "check", name, d, f)
 			return release, err
 		},
-		recorder: func(ctx context.Context, _ install.Config, d, f string) error { got(ctx, "recorder", d, f); return err },
-		judge:    func(ctx context.Context, _ install.Config, d, f string) error { got(ctx, "judge", d, f); return err },
-		decoy: func(ctx context.Context, _ install.Config, d, u, f string) (bool, error) {
-			got(ctx, "decoy", d, u, f)
+		recorder: func(ctx context.Context, cfg install.Config, d, f string) error {
+			got(ctx, cfg, "recorder", d, f)
+			return err
+		},
+		judge: func(ctx context.Context, cfg install.Config, d, f string) error {
+			got(ctx, cfg, "judge", d, f)
+			return err
+		},
+		decoy: func(ctx context.Context, cfg install.Config, d, u, f string) (bool, error) {
+			got(ctx, cfg, "decoy", d, u, f)
 			return loaded, err
 		},
-		runner: func(ctx context.Context, _ install.Config, d, m, f string) error {
-			got(ctx, "runner", d, m, f)
+		runner: func(ctx context.Context, cfg install.Config, d, m, f string) error {
+			got(ctx, cfg, "runner", d, m, f)
 			return err
 		},
 	}, &calls
@@ -201,14 +239,16 @@ func outputWith(t *testing.T, cfg install.Config, in installers, args []string, 
 // real host only root reaches these lines.
 func TestRunPrintsEachOutcome(t *testing.T) {
 	const dir, user, fp = "/bundle", "maint", "SHA256:x"
-	home := install.Config{LookupAccount: func(name string) (install.Account, error) {
+	home := install.Config{Root: testRoot, LookupAccount: func(name string) (install.Account, error) {
 		if name != user {
 			return install.Account{}, errors.New("looked up " + name)
 		}
 		return install.Account{Home: "/home/m"}, nil
 	}}
-	noHome := install.Config{LookupAccount: func(string) (install.Account, error) { return install.Account{}, errors.New("no passwd") }}
-	fpOf := install.Signer{}.Fingerprint()
+	noHome := install.Config{Root: testRoot, LookupAccount: func(string) (install.Account, error) {
+		return install.Account{}, errors.New("no passwd")
+	}}
+	fpOf := testSigner(t).Fingerprint()
 	for _, c := range []struct {
 		name         string
 		cfg          install.Config
@@ -235,12 +275,19 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 			decoyDone + "\n" + decoyTraverse("~maint") + "\n", ""},
 	} {
 		in, calls := fakeInstallers(t, dir, user, fp, c.loaded, nil)
+		want := []string{c.args[0]}
+		if c.args[0] == "verify" {
+			want = []string{"check"}
+		}
 		code, out, errs := outputWith(t, c.cfg, in, c.args, 0)
-		if code != 0 || out != c.out || errs != c.errText || len(*calls) != 1 {
+		if code != 0 || out != c.out || errs != c.errText || !slices.Equal(*calls, want) {
 			t.Errorf("%s: exit %d, calls %q\nstdout %q\nwant   %q\nstderr %q\nwant   %q", c.name, code, *calls, out, c.out, errs, c.errText)
 		}
-		in, _ = fakeInstallers(t, dir, user, fp, c.loaded, errors.New("boom"))
+		in, calls = fakeInstallers(t, dir, user, fp, c.loaded, errors.New("boom"))
 		code, out, errs = outputWith(t, c.cfg, in, c.args, 0)
+		if !slices.Equal(*calls, want) {
+			t.Errorf("%s, failed: calls %q", c.name, *calls)
+		}
 		wantErr := ""
 		switch c.args[0] {
 		case "verify":
@@ -263,7 +310,7 @@ func TestVerifyOfARecorderPrintsItsNotice(t *testing.T) {
 		r.Manifest.Component = name
 		return r, err
 	}
-	_, out, _ := outputWith(t, install.Config{}, in, []string{"verify", "recorder", "/bundle"}, 1000)
+	_, out, _ := outputWith(t, install.Config{Root: testRoot}, in, []string{"verify", "recorder", "/bundle"}, 1000)
 	if !strings.HasSuffix(out, "\n"+install.RecorderNotice+"\n") {
 		t.Fatalf("stdout %q", out)
 	}
