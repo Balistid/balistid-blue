@@ -313,6 +313,9 @@ func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
 	s.expect(f, 0, "shadow: started", "shadow: decoy 2 touched")
+	rename(t, f.log, f.log+".1") // and that follower follows Laurel's next rotation
+	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "cat")+"\n")
+	waitFor(t, s.msgs, "shadow: decoy 3 touched")
 	s.stop()
 }
 
