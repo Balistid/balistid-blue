@@ -1,13 +1,13 @@
 # Status
 
-Updated: 2026-12-02 by claude/opus-5.5 (the decoy service's OOM was Go reading a 13 MB /etc/hosts; unit fix not yet installed)
+Updated: 2026-12-03 by claude/opus-5.5 (decoys in shadow since 2026-12-02 22:32; S3 closed as a measurement)
 
 ## Where we are
 
 Floor 0 (recorder) is frozen unmet (ADR 0076). Step 1 of S2 (ADR 0083) runs on the host since 2026-11-29: Laurel
 writes one rotated file that no user can read, and 30 of 30 probes found their session. S2's decoys (ADR 0085, 0087,
-`acceptance/4.toml`): installed from c7b36f8 and 780253f on 2026-12-02, 11 rules loaded after the reboot; the service was
-OOM-killed at its first lookup and is stopped by hand until this pull request is installed.
+`acceptance/4.toml`): in shadow since 2026-12-02 22:32:59 from 6c5d993 (#337), 11 rules, "shadow: started" on the
+phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was measured and is not built (architect).
 `python3 tools/ci/status.py` shows this file. Its parts:
 | Part | Does | State |
 |---|---|---|
@@ -18,20 +18,19 @@ OOM-killed at its first lookup and is stopped by hand until this pull request is
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle, judge 2026-11-28 |
 | Host judge (0074, 0082) | the recorder's state and the users' execs from the sealed store | on `main` (#322), ran once on the host |
-| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | installed 2026-12-02 from c7b36f8, then 780253f (#336), stopped: OOM; fix in this pull request, unverified until installed |
+| Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | in shadow on the host since 2026-12-02 22:32:59 (6c5d993), no restart overnight |
 
 ## Done in the last sessions
-- This pull request: Go's own resolver read the host's 13 MB `/etc/hosts` blocklist at the first lookup, 93 MiB of
-  heap against MemoryMax 64M (sandbox reproduction); the unit makes it unreadable, so DNS answers (1 MiB). #336 (780253f), installed
-  and not the cause: the service decodes only Laurel's decoy key field, at most 256 KiB.
-- Install day 2026-12-02: judge and decoy from c7b36f8, RC 0; after the reboot `s2-decoy-check` RC 3: rules 11 of 11,
-  audit locked, ACL set, the service in an OOM loop.
+- This pull request: a decoy reinstall that kept the rules no longer says "reboot now" alone; it names both cases.
+- #337: the decoy unit makes `/etc/hosts` unreadable: Go's resolver read the host's 13 MB blocklist at the first
+  lookup (93 MiB of heap, MemoryMax 64M). #336: decodes only Laurel's decoy key field. Both installed 2026-12-02.
+- S3 step 1 (2026-12-02): kernel against transcripts over 37 h, delete 67,872 / 9, network 3,932 / 687; 99.9% of the
+  delete execs inside Blue's own test runs, about 2 unmentioned items a day. Architect: no step 2, no list.
 - #334: `balistid-install decoy`, the daily proof of each decoy's rule, the decoy bundle; root no longer touches the
   home's ACL. #333: `balistid-decoy`, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
 
 ## Next step
-1. Install this decoy bundle (sign, then `balistid-install decoy`; the reinstall keeps the rules, no reboot), start
-   the service by hand, check it holds and that "shadow: started" reaches the phone; then seven days of shadow.
+1. The shadow week to about 2026-12-09 (`acceptance/4.toml`), with 2 planted reads; S4 waits for the S2 gate.
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
 3. After the shadow week: the installer's untested mutants (a fault seam, `run()` taking a config).
 
