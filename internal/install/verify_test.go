@@ -179,10 +179,14 @@ func TestCheckRefusesAnAllowedSignersRootDidNotLeave(t *testing.T) {
 		"not a key":        func(h *fakeHost) { h.put(t, file, []byte("garbage\n"), 0o644) },
 		"empty":            func(h *fakeHost) { h.put(t, file, nil, 0o644) },
 	} {
+		reason, ok := why[label]
+		if !ok || reason == "" {
+			t.Fatalf("%s: no reason in why", label)
+		}
 		h := newHost(t)
 		h.release(t)
 		spoil(h)
-		h.refuses(t, label, "", why[label])
+		h.refuses(t, label, "", reason)
 	}
 }
 
@@ -193,7 +197,7 @@ var why = map[string]string{
 	"group writable": "allowed_signers: mode -rw-rw-r--", "other writable": "allowed_signers: mode -rw-r--rw-",
 	"directory writable": "/etc/balistid: writable by group or other", "etc writable": "/etc: writable by group or other",
 	"directory setgid": "/etc/balistid: setgid", "a hard link": "allowed_signers: more than one link",
-	"missing": "no such file", "two lines": "not one capped line", "empty": "not one capped line",
+	"missing": "/etc/balistid/allowed_signers: statat etc/balistid/allowed_signers: no such file", "two lines": "not one capped line", "empty": "not one capped line",
 	"a wildcard": "allowed_signers: not '", "cert-authority": "allowed_signers: not '",
 	"other namespaces": "allowed_signers: not '", "a plain key": "allowed_signers: not '", "not a key": "allowed_signers: not '",
 	"another key": "is not the installed one",
@@ -280,14 +284,14 @@ func TestCheckRefusesAnInstalledKeyOverItsCap(t *testing.T) {
 	h := newHost(t)
 	h.release(t)
 	h.put(t, "etc/balistid/allowed_signers", bytes.Repeat([]byte("a"), maxSignersBytes+1), 0o644)
-	h.refuses(t, "over the cap", "", "/etc/balistid/allowed_signers: ")
+	h.refuses(t, "over the cap", "", "/etc/balistid/allowed_signers: over 1024 bytes")
 }
 
 // The signature cap is the bootstrap's: release.py cuts the downloaded signature at SIG_MAX_BYTES before root reads it.
 func TestSigCapIsTheBootstraps(t *testing.T) {
 	b, err := os.ReadFile("../../tools/ci/release.py")
 	must(t, err)
-	m := regexp.MustCompile(`(?m)^SIG_MAX_BYTES = (\d+) << (\d+)\b`).FindSubmatch(b)
+	m := regexp.MustCompile(`(?m)^SIG_MAX_BYTES = (\d+) << (\d+)[ \t]*(#.*)?$`).FindSubmatch(b)
 	if m == nil {
 		t.Fatal("release.py has no SIG_MAX_BYTES = a << b")
 	}
@@ -311,7 +315,7 @@ func TestCheckRefusesWhatItCannotOpenOrRead(t *testing.T) {
 		t.Errorf("a missing release directory: %v", err)
 	}
 	must(t, os.WriteFile(filepath.Join(h.dir, h.bundle), []byte("not a tar"), 0o600))
-	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, ""); err == nil || !strings.HasPrefix(err.Error(), "bundle: ") {
+	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, ""); err == nil || err.Error() != "bundle: unexpected EOF" {
 		t.Errorf("a bundle that is not a tar: %v", err)
 	}
 }
