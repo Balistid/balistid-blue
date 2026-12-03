@@ -659,3 +659,31 @@ func TestCursorSaveWhoseRenameFails(t *testing.T) {
 		t.Fatalf("saved over a directory: %v", err)
 	}
 }
+
+// A follower opened at a cursor, called directly: its place is the cursor's, it reads on from there, and it follows
+// Laurel's next rotation by its path.
+func TestFollowerOpenedAtACursor(t *testing.T) {
+	f := newFixture(t)
+	appendTo(t, f.log, "seen\n")
+	ino := statDecoy(t, 0, f.log).Ino
+	appendTo(t, f.log, "missed\n")
+	fl, gap, err := openFollowerAt(f.log, &cursor{SchemaVersion: cursorSchema, Ino: ino, Offset: 5})
+	if err != nil || gap != "" {
+		t.Fatalf("%v %q", err, gap)
+	}
+	t.Cleanup(fl.close)
+	if i, off := fl.committed(); i != ino || off != 5 {
+		t.Fatalf("at the start: %d %d", i, off)
+	}
+	if s := pollOnce(t, fl); !slices.Equal(s.lines, []string{"missed"}) {
+		t.Fatalf("read %q", s.lines)
+	}
+	if _, off := fl.committed(); off != 12 {
+		t.Fatalf("after the line: %d", off)
+	}
+	rename(t, f.log, f.log+".1")
+	appendTo(t, f.log, "next\n")
+	if s := pollOnce(t, fl); !slices.Equal(s.lines, []string{"next"}) {
+		t.Fatalf("after the rotation %q", s.lines)
+	}
+}
