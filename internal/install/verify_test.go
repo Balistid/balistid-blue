@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,7 +19,8 @@ func TestDefaultConfigIsTheHosts(t *testing.T) {
 	if got.Root != "/" || got.UID != 0 || got.GID != 0 || got.SSHKeygen != "/usr/bin/ssh-keygen" || got.VerifyTimeout != 10*time.Second {
 		t.Fatalf("%+v", got)
 	}
-	if got.Run == nil || got.Show == nil || got.LookupUser == nil || got.LookupGroup == nil || got.Log == nil {
+	if got.Run == nil || got.Show == nil || got.LookupUser == nil || got.LookupGroup == nil || got.Log == nil ||
+		got.LookupAccount == nil || got.BootTime == nil {
 		t.Fatal("a host command is missing")
 	}
 }
@@ -179,8 +182,21 @@ func TestCheckRefusesAnAllowedSignersRootDidNotLeave(t *testing.T) {
 		h := newHost(t)
 		h.release(t)
 		spoil(h)
-		h.refuses(t, label, "", "")
+		h.refuses(t, label, "", why[label])
 	}
+}
+
+// why is each spoiled allowed_signers' reason, so a case refuses for the check it names and not a later one.
+var why = map[string]string{
+	"a symlink": "allowed_signers: mode L", "the directory a symlink": "/etc/balistid: not a directory",
+	"another owner": "/.: not owned by root", "another group": "/etc/balistid: not owned by",
+	"group writable": "allowed_signers: mode -rw-rw-r--", "other writable": "allowed_signers: mode -rw-r--rw-",
+	"directory writable": "/etc/balistid: writable by group or other", "etc writable": "/etc: writable by group or other",
+	"directory setgid": "/etc/balistid: setgid", "a hard link": "allowed_signers: more than one link",
+	"missing": "no such file", "two lines": "not one capped line", "empty": "not one capped line",
+	"a wildcard": "allowed_signers: not '", "cert-authority": "allowed_signers: not '",
+	"other namespaces": "allowed_signers: not '", "a plain key": "allowed_signers: not '", "not a key": "allowed_signers: not '",
+	"another key": "is not the installed one",
 }
 
 func (h *fakeHost) replace(t *testing.T, name, old, new string) {
@@ -252,4 +268,50 @@ func TestCheckFirstInstallTrustsOnlyTheTypedFingerprint(t *testing.T) {
 	m := manifestOf(files)
 	h.publish(t, files, m, other.sign(t, m, Namespace))
 	h.refuses(t, "another bundle's own key", fp, "typed fingerprint")
+	// A bundle whose allowed_signers is no key line refuses for that, before any fingerprint is compared.
+	files = runnerFiles([]byte("garbage\n"))
+	m = manifestOf(files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	h.refuses(t, "the bundle's key not a key line", fp, "allowed_signers: not '")
+}
+
+// An installed allowed_signers over its cap refuses as unreadable, naming the file.
+func TestCheckRefusesAnInstalledKeyOverItsCap(t *testing.T) {
+	h := newHost(t)
+	h.release(t)
+	h.put(t, "etc/balistid/allowed_signers", bytes.Repeat([]byte("a"), maxSignersBytes+1), 0o644)
+	h.refuses(t, "over the cap", "", "/etc/balistid/allowed_signers: ")
+}
+
+// The signature cap is the bootstrap's: release.py cuts the downloaded signature at SIG_MAX_BYTES before root reads it.
+func TestSigCapIsTheBootstraps(t *testing.T) {
+	b, err := os.ReadFile("../../tools/ci/release.py")
+	must(t, err)
+	m := regexp.MustCompile(`(?m)^SIG_MAX_BYTES = (\d+) << (\d+)\b`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("release.py has no SIG_MAX_BYTES = a << b")
+	}
+	a, _ := strconv.Atoi(string(m[1]))
+	s, _ := strconv.Atoi(string(m[2]))
+	if a<<s != maxSigBytes {
+		t.Fatalf("release.py caps the signature at %d, the installer at %d", a<<s, maxSigBytes)
+	}
+}
+
+// Check refuses a root or a release directory it cannot open, and a bundle that is not a tar, each for that reason.
+func TestCheckRefusesWhatItCannotOpenOrRead(t *testing.T) {
+	h := newHost(t)
+	h.release(t)
+	if _, err := Check(t.Context(), Config{Root: filepath.Join(h.cfg.Root, "gone")}, "runner", h.dir, ""); err == nil ||
+		!strings.HasPrefix(err.Error(), "open the root: ") {
+		t.Errorf("a missing root: %v", err)
+	}
+	gone := filepath.Join(h.dir, "gone")
+	if _, err := Check(t.Context(), h.cfg, "runner", gone, ""); err == nil || !strings.HasPrefix(err.Error(), "open "+gone+": ") {
+		t.Errorf("a missing release directory: %v", err)
+	}
+	must(t, os.WriteFile(filepath.Join(h.dir, h.bundle), []byte("not a tar"), 0o600))
+	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, ""); err == nil || !strings.HasPrefix(err.Error(), "bundle: ") {
+		t.Errorf("a bundle that is not a tar: %v", err)
+	}
 }
