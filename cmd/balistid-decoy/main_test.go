@@ -258,3 +258,16 @@ func TestCursorDirIsTheOneStateDirectory(t *testing.T) {
 		}
 	}
 }
+
+// The machine's host: the fixed paths, its binary and the unit's StateDirectory, which turns the cursor on.
+func TestHostOfTheMachine(t *testing.T) {
+	h := hostOf("/usr/local/lib/balistid/balistid-decoy", "/var/lib/balistid-decoy-follow")
+	want := host{state: stateFile, topic: topicFile, log: laurelLog, bin: "/usr/local/lib/balistid/balistid-decoy",
+		base: decoy.NtfyURL, cursor: "/var/lib/balistid-decoy-follow", owner: owner(), stderr: os.Stderr}
+	if h != want {
+		t.Fatalf("%+v", h)
+	}
+	if hostOf("x", "").cursor != "" {
+		t.Fatal("a cursor without a StateDirectory")
+	}
+}

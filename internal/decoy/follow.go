@@ -60,11 +60,18 @@ func (fl *follower) committed() (ino uint64, offset int64) { return fl.ino, fl.w
 // openFollowerAt opens Laurel's file where the cursor stopped: audit.log at its offset, or audit.log.1 at its offset
 // when Laurel rotated while the service was stopped, from where poll's handoff reads into the new audit.log. A
 // cursor whose generation is gone, or whose offset is past the file's end, is a gap, and the follower starts at the
-// end. No cursor is today's start, at the end.
+// end. No cursor is today's start, at the end; a cursor of no file (Ino 0) reads the file from its start.
 func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error) {
-	if c == nil || c.Ino == 0 {
+	if c == nil {
 		fl, err = openFollower(path)
 		return fl, "", err
+	}
+	if c.Ino == 0 { // the last run never opened the file: all of it came after that start
+		f, ino, err := openLog(path)
+		if err != nil {
+			return nil, "", err
+		}
+		return &follower{path: path, f: f, ino: ino, buf: make([]byte, readChunk)}, "", nil
 	}
 	for _, p := range []string{path, path + ".1"} {
 		f, ino, err := openLog(p)
