@@ -117,7 +117,11 @@ func Run(ctx context.Context, c Config) error {
 		resume = nil
 	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
-	s.send(ctx, "shadow: started")
+	if c.Cursor == "" {
+		s.send(ctx, "shadow: started, no cursor") // a restart of this run will not read back what it missed
+	} else {
+		s.send(ctx, "shadow: started")
+	}
 	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
 	case storm:
