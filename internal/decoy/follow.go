@@ -37,17 +37,64 @@ const (
 	gapDecode   = "undecodable line"
 	gapUnread   = "record unreadable"
 	gapSilent   = "record silent"
+	gapOutage   = "unread while stopped" // the cursor's generation is gone, or the cursor is unreadable
 )
 
-// follower reads Laurel's file from its end when opened, across Laurel's rotation: audit.log becomes audit.log.1
-// and a new audit.log is created (deploy/laurel/host.toml).
+// follower reads Laurel's file from its end when opened, or from a cursor, across Laurel's rotation: audit.log
+// becomes audit.log.1 and a new audit.log is created (deploy/laurel/host.toml).
 type follower struct {
 	path  string
 	f     *os.File
 	ino   uint64
+	pos   int64 // f's read offset
+	whole int64 // the end of the last whole line handed on in f: where a cursor resumes
 	lines lineSplitter
 	buf   []byte
 	step  func(at string) // a test's hook between the handoff's steps; nil on the host
+}
+
+// committed is the cursor's place: the file and the end of the last whole line handed on.
+func (fl *follower) committed() (ino uint64, offset int64) { return fl.ino, fl.whole }
+
+// openFollowerAt opens Laurel's file where the cursor stopped: audit.log at its offset, or audit.log.1 at its offset
+// when Laurel rotated while the service was stopped, from where poll's handoff reads into the new audit.log. A
+// cursor whose generation is gone, or whose offset is past the file's end, is a gap, and the follower starts at the
+// end. No cursor is today's start, at the end.
+func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error) {
+	if c == nil {
+		fl, err = openFollower(path)
+		return fl, "", err
+	}
+	for _, p := range []string{path, path + ".1"} {
+		f, ino, err := openLog(p)
+		if err != nil || ino != c.Ino {
+			if err == nil {
+				_ = f.Close()
+			}
+			continue
+		}
+		fi, serr := f.Stat()
+		if serr != nil || fi.Size() < c.Offset {
+			_ = f.Close()
+			break
+		}
+		if _, err := f.Seek(c.Offset, io.SeekStart); err != nil {
+			_ = f.Close()
+			break
+		}
+		fl = &follower{path: path, f: f, ino: ino, pos: c.Offset, whole: c.Offset, buf: make([]byte, readChunk)}
+		if c.Offset > 0 { // a cursor saved inside a line that began before the service's first start: drop it whole
+			last := []byte{0}
+			if _, err := f.ReadAt(last, c.Offset-1); err != nil {
+				fl.close()
+				break
+			}
+			fl.lines.skip = last[0] != '\n'
+		}
+		return fl, "", nil
+	}
+	fl, err = openFollower(path)
+	return fl, gapOutage, err
 }
 
 func openFollower(path string) (*follower, error) {
@@ -58,6 +105,7 @@ func openFollower(path string) (*follower, error) {
 	fl := &follower{path: path, f: f, ino: ino, buf: make([]byte, readChunk)}
 	last := []byte{'\n'}
 	end, err := f.Seek(0, io.SeekEnd)
+	fl.pos, fl.whole = end, end
 	if afterSeek != nil {
 		afterSeek()
 	}
@@ -134,7 +182,7 @@ func (fl *follower) poll(ctx context.Context, line func([]byte), gap func(string
 	}
 	fl.lines.cut(gap)
 	fl.close()
-	fl.f, fl.ino = f, ino
+	fl.f, fl.ino, fl.pos, fl.whole = f, ino, 0, 0
 	m, err = fl.drain(ctx, line, gap)
 	return n + m, err
 }
@@ -145,6 +193,10 @@ func (fl *follower) drain(ctx context.Context, line func([]byte), gap func(strin
 		n, err := fl.f.Read(fl.buf)
 		total += n
 		fl.lines.feed(fl.buf[:n], line, gap)
+		if i := bytes.LastIndexByte(fl.buf[:n], '\n'); i >= 0 {
+			fl.whole = fl.pos + int64(i) + 1
+		}
+		fl.pos += int64(n)
 		switch {
 		case errors.Is(err, io.EOF): // a regular file's end, never (0, nil)
 			return total, nil

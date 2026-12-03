@@ -47,6 +47,9 @@ type Config struct {
 	Send    Sender
 	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
 	Exec func(ctx context.Context, bin, nonce string) (readable []int, err error)
+	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
+	// keeps none, and a start begins at the file's end.
+	Cursor string
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -83,6 +86,7 @@ type service struct {
 	gaps      []string  // since the last test
 	failed    bool      // a send failed since the last test message ntfy accepted
 	lastByte  time.Time // when Laurel's file last gave a byte, or the start
+	saved     time.Time // when the cursor was last written
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -91,15 +95,42 @@ const SilenceLimit = 60 * time.Second
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
 const ruleVersion = "decoy/1"
 
-// Run opens Laurel's file at its end, sends "shadow: started", then follows the file until ctx ends: a read during
-// the send is after the start. A file it cannot open is a gap, tried again at every poll, so the service starts
-// before the recorder and says so.
+// Run opens Laurel's file where its cursor stopped, or at its end, sends "shadow: started", then follows the file
+// until ctx ends: the reads it missed while stopped are reported after the start (ADR 0087 point 4, amended
+// 2026-12-03). A cursor it cannot resume is a gap. A file it cannot open is a gap, tried again at every poll, so the
+// service starts before the recorder and says so.
 func Run(ctx context.Context, c Config) error {
 	s := newService(c)
-	fl, _ := openFollower(c.Log) // nil when it cannot open; the loop's retry makes that the gap
+	resume, cerr := (*cursor)(nil), error(nil)
+	if c.Cursor != "" {
+		resume, cerr = loadCursor(c.Cursor)
+	}
+	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	s.send(ctx, "shadow: started")
+	if cerr != nil {
+		slog.WarnContext(ctx, "decoy: cursor", "rule_version", ruleVersion, "err", cerr)
+		cause = gapOutage
+	}
+	if cause != "" {
+		s.gap(ctx, cause)
+	}
+	keep := &cursor{SchemaVersion: cursorSchema}
+	if resume != nil {
+		k := *resume // its place stays until a follower has one
+		keep = &k
+	}
+	if fl != nil {
+		resume = nil // resumed: a later open after an error starts at the end
+	}
+	if c.Cursor != "" {
+		if n, storm := keep.started(c.Now()); storm {
+			s.send(ctx, fmt.Sprintf("shadow: restart storm, %d starts in %d min", n, int(stormWindow/time.Minute)))
+		}
+		s.keep(ctx, fl, keep)
+	}
 	defer func() {
 		if fl != nil {
+			s.keep(ctx, fl, keep)
 			fl.close()
 		}
 	}()
@@ -108,8 +139,13 @@ func Run(ctx context.Context, c Config) error {
 	for {
 		if fl == nil {
 			var err error
-			if fl, err = openFollower(c.Log); err != nil {
+			if fl, cause, err = openFollowerAt(c.Log, resume); err != nil {
 				s.gap(ctx, gapUnread)
+			} else {
+				resume = nil
+				if cause != "" {
+					s.gap(ctx, cause)
+				}
 			}
 		}
 		if fl != nil {
@@ -122,6 +158,9 @@ func Run(ctx context.Context, c Config) error {
 			}
 			if n > 0 {
 				s.heard()
+				if s.c.Now().Sub(s.saved) >= cursorEvery {
+					s.keep(ctx, fl, keep)
+				}
 			}
 		}
 		s.tick(ctx)
@@ -270,7 +309,22 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 	}
 }
 
-// gap fails the next test and is sent at once: a restart loses only what "shadow: started" already announces.
+// keep writes the cursor at fl's place, after the lines before it were handed on: a crash between the two reads them
+// again. A failed write is logged; the next start then resumes from the last one written.
+func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
+	if s.c.Cursor == "" {
+		return
+	}
+	if fl != nil {
+		c.Ino, c.Offset = fl.committed()
+	}
+	s.saved = s.c.Now()
+	if err := c.save(s.c.Cursor); err != nil {
+		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
+	}
+}
+
+// gap fails the next test and is sent at once: a restart is read back from the cursor (ADR 0087 point 4).
 func (s *service) gap(ctx context.Context, cause string) {
 	if !slices.Contains(s.gaps, cause) { // logged once until the next test: an unreadable file is a gap every poll
 		slog.WarnContext(ctx, "decoy: gap in laurel's file", "rule_version", ruleVersion, "cause", cause)

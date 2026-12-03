@@ -1,6 +1,6 @@
 # Tells the phone when a decoy key file is read, in shadow (ADR 0085). It reads Laurel's file through the group
-# balistid-read (ADR 0083) and the installer's state and topic through its own group, writes no file, and posts to
-# ntfy over HTTPS itself. Its daily test runs the same binary as a child that reads the test decoy.
+# balistid-read (ADR 0083) and the installer's state and topic through its own group, writes only its cursor, and
+# posts to ntfy over HTTPS itself. Its daily test runs the same binary as a child that reads the test decoy.
 [Unit]
 Description=Balistid Blue decoys: a read of a decoy key file to the phone, in shadow
 Wants=network-online.target
@@ -18,11 +18,14 @@ ExecStart=/usr/local/lib/balistid/balistid-decoy
 # state.json and the topic are root's, 0640, of the group balistid-decoy; the test decoy is beside them. Laurel's
 # directory is optional: before the recorder the service starts and reports its file unreadable.
 ReadOnlyPaths=/var/lib/balistid-decoy -/var/log/laurel
+# Its place in Laurel's file across a restart (ADR 0087 point 4): a directory of its own uid that no user writes.
+StateDirectory=balistid-decoy-follow
+StateDirectoryMode=0700
 UMask=0077
 MemoryMax=64M
 MemorySwapMax=0
 Environment=GOMEMLIMIT=48MiB
-NoExecPaths=/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm
+NoExecPaths=/ /var/lib/balistid-decoy /var/lib/balistid-decoy-follow -/var/log/laurel /tmp /var/tmp -/dev/shm
 ExecPaths=/usr/local/lib/balistid/balistid-decoy
 # Go's resolver reads all of /etc/hosts at the first lookup; a 13 MB blocklist took the service past MemoryMax.
 # Unreadable, it is skipped and the lookup goes to DNS: local overrides of the ntfy host are ignored on purpose.

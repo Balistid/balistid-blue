@@ -106,6 +106,7 @@ func TestRunStopsOnEachMissingPiece(t *testing.T) {
 
 func TestConfigCarriesTheHost(t *testing.T) {
 	h, _ := testHost(t)
+	h.cursor = "/var/lib/balistid-decoy-follow"
 	st := decoy.State{SchemaVersion: 1, TestPath: "/h/t", TestIno: 14}
 	send, err := decoy.NewNtfy(h.base, testTopic, newClient())
 	if err != nil {
@@ -113,7 +114,7 @@ func TestConfigCarriesTheHost(t *testing.T) {
 	}
 	c := config(h, st, send)
 	switch {
-	case !reflect.DeepEqual(c.State, st), c.Log != h.log, c.Bin != h.bin, c.Send != send:
+	case !reflect.DeepEqual(c.State, st), c.Log != h.log, c.Bin != h.bin, c.Send != send, c.Cursor != h.cursor:
 		t.Errorf("config %+v", c)
 	case c.UID != os.Getuid(): // the probe's records are told apart by the service's own uid
 		t.Errorf("uid %d, runs as %d", c.UID, os.Getuid())
@@ -240,5 +241,20 @@ func TestClientFollowsNoRedirect(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusFound || resp.Request.URL.Path != "/topic" {
 		t.Fatalf("followed to %s, status %d", resp.Request.URL.Path, resp.StatusCode)
+	}
+}
+
+// The cursor's directory is systemd's one absolute StateDirectory; anything else keeps no cursor.
+func TestCursorDirIsTheOneStateDirectory(t *testing.T) {
+	for env, want := range map[string]string{
+		"/var/lib/balistid-decoy-follow":  "/var/lib/balistid-decoy-follow",
+		"/var/lib/balistid-decoy-follow/": "/var/lib/balistid-decoy-follow",
+		"":                                "",
+		"var/lib/x":                       "",
+		"/var/lib/a:/var/lib/b":           "",
+	} {
+		if got := cursorDir(env); got != want {
+			t.Errorf("%q: %q, want %q", env, got, want)
+		}
 	}
 }

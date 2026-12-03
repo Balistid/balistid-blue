@@ -1,7 +1,7 @@
 # 0087 — The decoy service reaches the decoys by traverse only and matches them by inode
 
 - Status: proposed (accepted when merged with the maintainer's approval)
-- Date: 2026-12-01
+- Date: 2026-12-01, amended 2026-12-03 (point 4: a restart reads back from its cursor)
 - Decided-by: jvc0n (2026-12-01 in session: a traverse-only ACL on the home and rules on read, write and attribute;
   this change by approving it)
 - Agent: claude/opus-5.5
@@ -28,7 +28,10 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
    record is matched by its absolute path and the test's unique number; no record of the test path counts as a decoy,
    one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
 4. The daily test runs at 11:00 UTC. Every message after a start says so ("started", and "(restarted)" on the next
-   test), so a restart, whose gap the service does not read, is visible. Reads held back are sent when the window ends.
+   test). Reads held back are sent when the window ends.
+   Amended 2026-12-03: a cursor in its own StateDirectory (inode, end of the last whole line, last starts; written
+   every 10 s and at exit) lets a start read back what it missed, through `audit.log.1` after a rotation. A gone
+   generation or unreadable cursor is the gap "unread while stopped"; 3 starts in 10 min send "restart storm".
 5. A gap fails the next test and is sent at once: a cut, overlong, skipped or undecodable stretch of Laurel's file,
    the file unreadable, no new byte for 60 s (auditd or Laurel stopped), and a message that could not be sent.
 
@@ -37,6 +40,7 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
 - Search permission for the service by a capability (`CAP_DAC_READ_SEARCH`): privilege against R13.
 - Matching by path and device: misses relative opens and, on btrfs, every record.
 - No file check, only the rules: a change while the service or the record is down would pass the next test.
+- Only announcing a restart (until 2026-12-03): "started" does not say whether a decoy was read meanwhile.
 
 ## Consequences
 
