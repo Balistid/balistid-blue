@@ -49,8 +49,9 @@ func startStint(t *testing.T, f *fixture, dir string, clk *clock) *stint {
 func (s *stint) expect(f *fixture, sentinel int, want ...string) {
 	s.t.Helper()
 	var got []string
-	if slices.Contains(want, "shadow: started") { // sent after the file is open: a sentinel before it could be before the start
-		for !slices.Contains(got, "shadow: started") {
+	isStart := func(m string) bool { return strings.HasPrefix(m, "shadow: started") }
+	if slices.ContainsFunc(want, isStart) { // sent after the file is open: a sentinel before it could be before the start
+		for !slices.ContainsFunc(got, isStart) {
 			select {
 			case m := <-s.msgs:
 				got = append(got, m)
@@ -566,7 +567,7 @@ func TestRunWithoutACursorWritesNothing(t *testing.T) {
 	f := newFixture(t)
 	t.Chdir(t.TempDir())
 	s := startStint(t, f, "", &clock{t: at(3, 9, 0, 0)})
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "shadow: started, no cursor") // said, so a degraded run is never silent
 	s.stop()
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 		t.Fatalf("wrote %v %v", entries, err)

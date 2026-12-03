@@ -752,7 +752,7 @@ func TestRunEndToEnd(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	expect("shadow: started")
+	expect("shadow: started, no cursor")
 	clk.set(at(1, 11, 0, 0))
 	var nonce string
 	select {
@@ -814,7 +814,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	line := opened(t, f.st.Decoys[0].Path, "cat") + "\n"
 	p.mu.Lock()
 	p.hook = func(body string) {
-		if body != "shadow: started" {
+		if body != "shadow: started, no cursor" {
 			return
 		}
 		l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
@@ -832,7 +832,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{"shadow: started", "shadow: decoy 1 touched"} {
+	for _, want := range []string{"shadow: started, no cursor", "shadow: decoy 1 touched"} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -867,7 +867,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 		}
 		return ""
 	}
-	if m := next(); m != "shadow: started" {
+	if m := next(); m != "shadow: started, no cursor" {
 		t.Fatalf("first %q", m)
 	}
 	if m := next(); m != "shadow: gap in laurel's file record unreadable" {
@@ -902,7 +902,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	if m := <-p.ch; m != "shadow: started" {
+	if m := <-p.ch; m != "shadow: started, no cursor" {
 		t.Fatalf("first %q", m)
 	}
 	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
@@ -1349,7 +1349,7 @@ func TestRunStopsWithItsContextAndClosesLaurelsFile(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	if m := <-p.ch; m != "shadow: started" {
+	if m := <-p.ch; m != "shadow: started, no cursor" {
 		t.Fatalf("first %q", m)
 	}
 	time.Sleep(50 * time.Millisecond) // into the wait for the next poll
@@ -1378,7 +1378,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{"shadow: started", "shadow: gap in laurel's file overlong line"} {
+	for _, want := range []string{"shadow: started, no cursor", "shadow: gap in laurel's file overlong line"} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -1387,7 +1387,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no %q", want)
 		}
-		if want == "shadow: started" {
+		if want == "shadow: started, no cursor" {
 			appendTo(t, f.log, string(marker)+strings.Repeat("x", maxLine)+"\n")
 		}
 	}
@@ -1405,7 +1405,7 @@ func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
 		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	done := make(chan error, 1)
 	go func() { done <- Run(t.Context(), c) }()
-	if m := <-p.ch; m != "shadow: started" {
+	if m := <-p.ch; m != "shadow: started, no cursor" {
 		t.Fatalf("first %q", m)
 	}
 	rename(t, f.log, f.log+".1")
