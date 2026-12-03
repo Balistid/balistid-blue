@@ -87,12 +87,13 @@ type decoyPlan struct {
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
 // the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic and the rules. It enables the
-// unit and starts nothing: the reboot loads the rules. Root never changes the home's permissions: the home's owner
-// gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path.
-func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error {
+// unit and starts nothing: the reboot loads rules it wrote. Root never changes the home's permissions: the home's owner
+// gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path. rulesKept is true when
+// the rules were installed already and were kept, false when this install wrote them.
+func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (rulesKept bool, err error) {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false
-	err := installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing)
+	err = installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing, &rulesKept)
 	switch {
 	case err != nil && writing:
 		d.Outcome, d.Reason = "stopped", err.Error()
@@ -100,10 +101,10 @@ func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) error
 		d.Outcome, d.Reason = "refused", err.Error()
 	}
 	cfg.Log(ctx, d)
-	return err
+	return rulesKept && err == nil, err
 }
 
-func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing *bool) error {
+func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing, rulesKept *bool) error {
 	host, err := os.OpenRoot(cfg.Root)
 	if err != nil {
 		return fmt.Errorf("open the root: %w", err)
@@ -139,6 +140,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
+	*rulesKept = p.rules
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err

@@ -26,6 +26,7 @@ const maint = "maint"
 type fakeSystem struct {
 	root         string
 	cmds, logs   []string
+	rulesKept    bool                         // what the last Decoy returned
 	units, after map[string]map[string]string // unit to properties overriding a unit not installed yet
 	reloaded     bool
 	showErr      error

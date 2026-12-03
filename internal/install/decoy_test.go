@@ -100,7 +100,9 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 	t.Helper()
 	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
-	return Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
+	kept, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
+	s.rulesKept = kept
+	return err
 }
 
 // installCtx marks the context installDecoys passes: every command, unit query and decision gets the caller's.
@@ -288,11 +290,17 @@ func TestDecoyRulesStartWithContinue(t *testing.T) {
 func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	h, s := newDecoyHost(t)
 	must(t, h.installDecoys(t, s))
+	if s.rulesKept {
+		t.Fatal("a first install reports the rules kept: it wrote them")
+	}
 	first := installedState(t, h, s)
 	topic, rules := readFile(t, h, decoyTopic), readFile(t, h, decoyRules)
 	gone := first.Decoys[0]
 	must(t, os.Remove(inHome(h, gone.Path)))
 	must(t, h.installDecoys(t, s))
+	if !s.rulesKept {
+		t.Fatal("a reinstall does not report the rules kept")
+	}
 	if !slices.Equal(s.cmds, wantDecoyCmds) {
 		t.Fatalf("commands %q", s.cmds)
 	}
@@ -397,7 +405,7 @@ func TestDecoyRefusesBeforeItsFirstWrite(t *testing.T) {
 	for _, name := range []string{"root", "Maint", "../maint", ""} {
 		before := snapshot(t, h.cfg.Root)
 		s.cmds, s.logs = nil, nil
-		if err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, name, ""); err == nil ||
+		if _, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, name, ""); err == nil ||
 			!strings.Contains(err.Error(), "bad user name") {
 			t.Errorf("%q: %v", name, err)
 		}
