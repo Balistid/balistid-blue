@@ -2,6 +2,8 @@ package decoy
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -222,27 +224,129 @@ func TestRunWritesTheCursorAtTheStartAndEveryTenSeconds(t *testing.T) {
 	s.stop()
 }
 
-func TestRestartStormIsSentOncePerWindow(t *testing.T) {
+// A restart storm resumes nothing and says so, so a line that crashes the service is not read on every start; a
+// later start resumes again.
+func TestRestartStormResumesNothing(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
-	for i, want := range [][]string{
-		{"shadow: started"},
-		{"shadow: started"},
-		{"shadow: started", "shadow: restart storm, 3 starts in 10 min"},
-		{"shadow: started"}, // the same storm
-	} {
+	for range 2 {
 		s := startStint(t, f, dir, clk)
-		s.expect(f, 0, want...)
+		s.expect(f, 0, "shadow: started")
 		s.stop()
-		if i < 3 {
-			clk.add(2 * time.Minute)
-		}
+		clk.add(2 * time.Minute)
+	}
+	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // while stopped, before the third start
+	s := startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started", "shadow: gap in laurel's file "+gapStorm)
+	s.stop()
+	clk.add(time.Hour)
+	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "cat")+"\n")
+	s = startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started", "shadow: decoy 3 touched")
+	s.stop()
+}
+
+// A read whose message ntfy did not take, then a restart: the cursor carries it and the next start sends it.
+func TestRunSendsAfterARestartWhatItCouldNotSend(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	clk := &clock{t: at(3, 9, 0, 0)}
+	tries := make(chan string, 64)
+	c := Config{State: f.st, Log: f.log, Bin: bin, UID: serviceUID, Now: clk.Now, Poll: 2 * time.Millisecond,
+		Silence: 72 * time.Hour, Send: failing(tries), Cursor: dir,
+		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	waitFor(t, tries, "shadow: started")
+	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
+	waitFor(t, tries, "shadow: decoy 1 touched")
+	cancel()
+	must(t, <-done)
+	if got := cursorNow(t, dir); got.Held["decoy 1 touched"] != 1 || !got.Failed {
+		t.Fatalf("cursor %+v", got)
 	}
 	clk.add(time.Hour)
 	s := startStint(t, f, dir, clk)
+	s.expect(f, 1, "shadow: started", "shadow: decoy 1 touched 1 more time")
+	s.stop()
+}
+
+// A read held back in its window, then a restart before the window ends: the next start sends it.
+func TestRunSendsAfterARestartWhatItHeldBack(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	clk := &clock{t: at(3, 9, 0, 0)}
+	s := startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started") // decoy 1's window is open from here
+	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "again")+"\n")
+	s.expect(f, 1)
+	s.stop()
+	clk.add(time.Minute)
+	s = startStint(t, f, dir, clk)
+	s.expect(f, 2, "shadow: started", "shadow: decoy 1 touched 1 more time")
+	s.stop()
+}
+
+// A start before Laurel's file keeps no place: the next start begins at the end, with no gap.
+func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	clk := &clock{t: at(3, 9, 0, 0)}
+	must(t, os.Remove(f.log))
+	s := startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "shadow: started")
+	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	s.stop()
+	if c := cursorNow(t, dir); c.Ino != 0 {
+		t.Fatalf("a place without a file: %+v", c)
+	}
+	appendTo(t, f.log, "laurel starts\n")
+	clk.add(time.Hour)
+	s = startStint(t, f, dir, clk)
 	s.expect(f, 0, "shadow: started")
 	s.stop()
+}
+
+// A file unreadable at the start is that gap only, and the cursor is kept: once readable, the start reads back.
+func TestRunUnreadableAtTheStartReadsBackLater(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	clk := &clock{t: at(3, 9, 0, 0)}
+	s := startStint(t, f, dir, clk)
+	s.expect(f, 0, "shadow: started")
+	s.stop()
+	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n")
+	must(t, os.Chmod(f.log, 0))
+	clk.add(time.Hour)
+	s = startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "shadow: started")
+	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
+	s.expect(f, 2, "shadow: decoy 2 touched")
+	s.stop()
+}
+
+// failing is a Sender that ntfy never answers; it hands each try to tries.
+type failing chan string
+
+func (c failing) Send(_ context.Context, text string) error {
+	c <- text
+	return errors.New("no answer")
+}
+
+// waitFor takes messages until want, failing on any other.
+func waitFor[C ~chan string](t *testing.T, ch C, want string) {
+	t.Helper()
+	select {
+	case m := <-ch:
+		if m != want {
+			t.Fatalf("got %q, want %q", m, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no %q", want)
+	}
 }
 
 func statSize(t *testing.T, p string) int64 {
@@ -273,10 +377,15 @@ func TestFollowerCommitsOnlyWholeLines(t *testing.T) {
 		t.Fatalf("after the half's end: %d", off)
 	}
 	rename(t, f.log, f.log+".1")
-	appendTo(t, f.log, "new\n")
+	appendTo(t, f.log, "ne")
 	pollOnce(t, fl)
-	if ino, off := fl.committed(); off != 4 || ino != statDecoy(t, 0, f.log).Ino {
-		t.Fatalf("after the rotation: %d %d", ino, off)
+	if ino, off := fl.committed(); off != 0 || ino != statDecoy(t, 0, f.log).Ino {
+		t.Fatalf("after the rotation, a half line only: %d %d", ino, off)
+	}
+	appendTo(t, f.log, "w\n")
+	pollOnce(t, fl)
+	if _, off := fl.committed(); off != 4 {
+		t.Fatalf("after the rotation: %d", off)
 	}
 }
 
@@ -285,7 +394,7 @@ func TestCursorRoundTripAndCaps(t *testing.T) {
 	if c, err := loadCursor(dir); c != nil || err != nil {
 		t.Fatalf("no cursor: %v %v", c, err)
 	}
-	c := &cursor{SchemaVersion: cursorSchema, Ino: 7, Offset: 42}
+	c := &cursor{SchemaVersion: cursorSchema, Ino: 7, Offset: 42, Held: map[string]int{"decoy 1 touched": 2}}
 	for range keepStarts + 2 {
 		c.started(at(3, 9, 0, 0))
 	}
@@ -294,7 +403,7 @@ func TestCursorRoundTripAndCaps(t *testing.T) {
 	}
 	must(t, c.save(dir))
 	got, err := loadCursor(dir)
-	if err != nil || got.Ino != 7 || got.Offset != 42 || len(got.Starts) != keepStarts {
+	if err != nil || got.Ino != 7 || got.Offset != 42 || len(got.Starts) != keepStarts || got.Held["decoy 1 touched"] != 2 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	writeFile(t, filepath.Join(dir, cursorName), `{"schema_version":1,"offset":`+strings.Repeat(" ", maxCursor)+`1}`, 0o600)
@@ -311,5 +420,90 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The cursor's limits, as numbers: they are decisions, not derived from anything a test could compute.
+func TestCursorLimitsAreTheDecidedOnes(t *testing.T) {
+	if keepStarts != 5 || stormStarts != 3 || stormWindow != 10*time.Minute || cursorEvery != 10*time.Second ||
+		maxCursor != 4096 || maxHeld != 64 || cursorSchema != 1 || cursorName != "cursor.json" {
+		t.Fatal("a cursor limit moved without its test")
+	}
+}
+
+// A storm counts the starts strictly inside the window: one exactly a window old is out.
+func TestStartedCountsTheWindowStrictly(t *testing.T) {
+	now := at(3, 9, 0, 0)
+	for name, c := range map[string]struct {
+		ago  []time.Duration
+		want bool
+	}{
+		"two before":            {[]time.Duration{5 * time.Minute, time.Minute}, true},
+		"one before":            {[]time.Duration{time.Minute}, false},
+		"one exactly a window":  {[]time.Duration{10 * time.Minute, time.Minute}, false},
+		"one a second inside":   {[]time.Duration{10*time.Minute - time.Second, time.Minute}, true},
+		"old ones do not count": {[]time.Duration{time.Hour, 30 * time.Minute, 20 * time.Minute, time.Minute}, false},
+	} {
+		cur := &cursor{SchemaVersion: cursorSchema}
+		for _, d := range c.ago {
+			cur.Starts = append(cur.Starts, now.Add(-d).Unix())
+		}
+		if got := cur.started(now); got != c.want {
+			t.Errorf("%s: storm %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestCursorRefusesWhatItDidNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	held := func(n int) string {
+		m := map[string]int{}
+		for i := range n {
+			m[fmt.Sprintf("gap %d", i)] = 1
+		}
+		b, err := json.Marshal(cursor{SchemaVersion: 1, Held: m})
+		must(t, err)
+		return string(b)
+	}
+	for name, c := range map[string]struct {
+		text string
+		ok   bool
+	}{
+		"64 held labels":     {held(64), true},
+		"65 held labels":     {held(65), false},
+		"a held count of 0":  {`{"schema_version":1,"held":{"decoy 1 touched":0}}`, false},
+		"5 starts":           {`{"schema_version":1,"starts":[1,2,3,4,5]}`, true},
+		"6 starts":           {`{"schema_version":1,"starts":[1,2,3,4,5,6]}`, false},
+		"exactly the cap":    {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-20), true},
+		"one byte over":      {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-19), false},
+		"offset 0":           {`{"schema_version":1,"offset":0}`, true},
+		"an unknown version": {`{"schema_version":0}`, false},
+	} {
+		writeFile(t, filepath.Join(dir, cursorName), c.text, 0o600)
+		got, err := loadCursor(dir)
+		if (err == nil && got != nil) != c.ok {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+	}
+}
+
+// A cursor that cannot be written leaves the last one in place and says why; the service runs on.
+func TestCursorSaveFailsWithoutHarm(t *testing.T) {
+	dir := t.TempDir()
+	c := &cursor{SchemaVersion: cursorSchema, Ino: 7, Offset: 42}
+	must(t, c.save(dir))
+	must(t, os.Mkdir(filepath.Join(dir, cursorName+".new"), 0o700)) // a leftover the service cannot clear
+	must(t, os.WriteFile(filepath.Join(dir, cursorName+".new", "x"), nil, 0o600))
+	c.Offset = 99
+	if err := c.save(dir); err == nil || !strings.HasPrefix(err.Error(), "decoy: cursor: ") {
+		t.Fatalf("save over a leftover directory: %v", err)
+	}
+	if got := cursorNow(t, dir); got.Offset != 42 {
+		t.Fatalf("the last cursor changed: %+v", got)
+	}
+	ro := t.TempDir()
+	must(t, os.Chmod(ro, 0o500)) //nolint:gosec // a directory the test cannot write
+	if err := c.save(ro); err == nil {
+		t.Fatal("saved into a directory it cannot write")
 	}
 }

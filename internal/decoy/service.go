@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,38 +97,42 @@ const SilenceLimit = 60 * time.Second
 const ruleVersion = "decoy/1"
 
 // Run opens Laurel's file where its cursor stopped, or at its end, sends "shadow: started", then follows the file
-// until ctx ends: the reads it missed while stopped are reported after the start (ADR 0087 point 4, amended
-// 2026-12-03). A cursor it cannot resume is a gap. A file it cannot open is a gap, tried again at every poll, so the
-// service starts before the recorder and says so.
+// until ctx ends: the reads it missed while stopped, and those its last run still owed the phone, are reported after
+// the start (ADR 0087 point 4, amended 2026-12-03). A cursor it cannot resume, and a restart storm, are gaps. A file
+// it cannot open is a gap, tried again at every poll, so the service starts before the recorder and says so.
 func Run(ctx context.Context, c Config) error {
 	s := newService(c)
 	resume, cerr := (*cursor)(nil), error(nil)
 	if c.Cursor != "" {
 		resume, cerr = loadCursor(c.Cursor)
 	}
+	keep := &cursor{SchemaVersion: cursorSchema}
+	if resume != nil {
+		k := *resume // its place stays until a follower has one
+		keep = &k
+		s.owe(resume)
+	}
+	storm := c.Cursor != "" && keep.started(c.Now())
+	if storm {
+		resume = nil
+	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	s.send(ctx, "shadow: started")
-	if cerr != nil {
+	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
+	switch {
+	case storm:
+		cause = gapStorm
+	case cerr != nil:
 		slog.WarnContext(ctx, "decoy: cursor", "rule_version", ruleVersion, "err", cerr)
 		cause = gapOutage
 	}
 	if cause != "" {
 		s.gap(ctx, cause)
 	}
-	keep := &cursor{SchemaVersion: cursorSchema}
-	if resume != nil {
-		k := *resume // its place stays until a follower has one
-		keep = &k
-	}
 	if fl != nil {
 		resume = nil // resumed: a later open after an error starts at the end
 	}
-	if c.Cursor != "" {
-		if n, storm := keep.started(c.Now()); storm {
-			s.send(ctx, fmt.Sprintf("shadow: restart storm, %d starts in %d min", n, int(stormWindow/time.Minute)))
-		}
-		s.keep(ctx, fl, keep)
-	}
+	s.keep(ctx, fl, keep)
 	defer func() {
 		if fl != nil {
 			s.keep(ctx, fl, keep)
@@ -309,8 +314,9 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 	}
 }
 
-// keep writes the cursor at fl's place, after the lines before it were handed on: a crash between the two reads them
-// again. A failed write is logged; the next start then resumes from the last one written.
+// keep writes the cursor at fl's place with what the lines before it still owe the phone: reads held back in a
+// window or not sent, and a failed send. Lines handed on after the last write are read again by the next start. A
+// failed write is logged; the next start then resumes from the last one written.
 func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if s.c.Cursor == "" {
 		return
@@ -318,9 +324,46 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
+	c.Held, c.Failed = nil, s.failed
+	for _, d := range s.watchedAll() {
+		if d.suppressed > 0 && len(c.Held) < maxHeld {
+			if c.Held == nil {
+				c.Held = map[string]int{}
+			}
+			c.Held[d.label] += d.suppressed
+		}
+	}
 	s.saved = s.c.Now()
 	if err := c.save(s.c.Cursor); err != nil {
 		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
+	}
+}
+
+// watchedAll is every message's state: the decoys, the unmatched record and the gaps seen.
+func (s *service) watchedAll() []*watched {
+	all := make([]*watched, 0, len(s.decoys)+1+len(s.gapWins))
+	for i := range s.decoys {
+		all = append(all, &s.decoys[i])
+	}
+	all = append(all, &s.unmatched)
+	for i := range s.gapWins {
+		all = append(all, &s.gapWins[i])
+	}
+	return all
+}
+
+// owe takes what the last run still owed the phone: its held reads go out right after "started", and a failed send
+// stays failed for the next test. A label this run does not know (the state changed) is kept as its own
+// message.
+func (s *service) owe(c *cursor) {
+	s.failed = s.failed || c.Failed
+	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
+		i := slices.IndexFunc(s.watchedAll(), func(w *watched) bool { return w.label == label })
+		if i < 0 {
+			s.gapWins = append(s.gapWins, watched{label: label})
+			i = len(s.watchedAll()) - 1
+		}
+		s.watchedAll()[i].suppressed += c.Held[label]
 	}
 }
 

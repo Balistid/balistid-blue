@@ -29,9 +29,10 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
    one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
 4. The daily test runs at 11:00 UTC. Every message after a start says so ("started", and "(restarted)" on the next
    test). Reads held back are sent when the window ends.
-   Amended 2026-12-03: a cursor in its own StateDirectory (inode, end of the last whole line, last starts; written
-   every 10 s and at exit) lets a start read back what it missed, through `audit.log.1` after a rotation. A gone
-   generation or unreadable cursor is the gap "unread while stopped"; 3 starts in 10 min send "restart storm".
+   Amended 2026-12-03: a cursor in its own StateDirectory (inode, end of the last whole line, reads held back or
+   unsent, last starts; written every 10 s and at exit) lets a start read back what it missed, through `audit.log.1`
+   after a rotation, and send what it owed. A gone generation or unreadable cursor is the gap "unread while stopped";
+   3 starts in 10 min resume nothing and are the gap "restart storm", so a crashing line is not read on every start.
 5. A gap fails the next test and is sent at once: a cut, overlong, skipped or undecodable stretch of Laurel's file,
    the file unreadable, no new byte for 60 s (auditd or Laurel stopped), and a message that could not be sent.
 
