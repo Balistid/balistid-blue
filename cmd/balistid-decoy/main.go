@@ -1,6 +1,6 @@
 // Command balistid-decoy tells the phone when a decoy key file on the host is read, in shadow (ADR 0085). With
 // `probe <nonce>` it is its own daily test's child, which reads the test decoy. It reads the installer's state and
-// the topic, root's files of its group, and writes nothing.
+// the topic, root's files of its group, and writes only its cursor in its own StateDirectory.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 // binary and ntfy's base. main fills it; tests point it at their own files.
 type host struct {
 	state, topic, log, bin, base string
+	cursor                       string // systemd's $STATE_DIRECTORY; "" keeps no cursor
 	owner                        decoy.Owner
 	stderr                       io.Writer
 }
@@ -45,7 +47,7 @@ func main() {
 		bin = "" // not absolute, so serve refuses it
 	}
 	code := run(ctx, os.Args[1:], host{state: stateFile, topic: topicFile, log: laurelLog, bin: bin, base: decoy.NtfyURL,
-		owner: owner(), stderr: os.Stderr})
+		cursor: cursorDir(os.Getenv("STATE_DIRECTORY")), owner: owner(), stderr: os.Stderr})
 	stop()
 	os.Exit(code)
 }
@@ -94,7 +96,16 @@ func serve(ctx context.Context, h host) error {
 
 func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
 	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
-		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe}
+		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor}
+}
+
+// cursorDir is the unit's one StateDirectory: systemd sets $STATE_DIRECTORY to its absolute path. Anything else, a
+// relative path or a colon-separated list, keeps no cursor.
+func cursorDir(env string) string {
+	if !filepath.IsAbs(env) || strings.Contains(env, ":") {
+		return ""
+	}
+	return filepath.Clean(env)
 }
 
 // owner of the state and the topic: the installer, as root, with the service's own group.

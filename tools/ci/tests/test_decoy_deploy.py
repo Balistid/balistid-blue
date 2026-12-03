@@ -35,11 +35,14 @@ SERVICE = {
     "SupplementaryGroups": "balistid-read",
     "ExecStart": BINARY,
     "ReadOnlyPaths": "/var/lib/balistid-decoy -/var/log/laurel",
+    # Its cursor across a restart (ADR 0087 point 4, amended 2026-12-03): its own uid's directory, 0700.
+    "StateDirectory": "balistid-decoy-follow",
+    "StateDirectoryMode": "0700",
     "UMask": "0077",
     "MemoryMax": "64M",
     "MemorySwapMax": "0",
     "Environment": "GOMEMLIMIT=48MiB",
-    "NoExecPaths": "/ /var/lib/balistid-decoy -/var/log/laurel /tmp /var/tmp -/dev/shm",
+    "NoExecPaths": "/ /var/lib/balistid-decoy /var/lib/balistid-decoy-follow -/var/log/laurel /tmp /var/tmp -/dev/shm",
     "ExecPaths": BINARY,
     # Go's resolver reads all of /etc/hosts at the first lookup: a 13 MB blocklist cost 93 MiB of heap (repro in #337).
     "InaccessiblePaths": "/var/log/audit -/etc/hosts",
@@ -105,6 +108,7 @@ class DecoyDeployTest(unittest.TestCase):
             ("RestrictAddressFamilies=AF_INET AF_INET6", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"),
             ("ReadOnlyPaths=/var/lib/balistid-decoy -/var/log/laurel", "ReadOnlyPaths=/var/lib/balistid-decoy"),
             ("User=balistid-decoy", "User=root"),
+            ("StateDirectoryMode=0700", "StateDirectoryMode=0755"),
             ("CapabilityBoundingSet=", "CapabilityBoundingSet=CAP_DAC_READ_SEARCH"),
         ):
             with self.subTest(new=new):
