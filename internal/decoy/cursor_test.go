@@ -291,7 +291,7 @@ func TestRunSendsAfterARestartWhatItHeldBack(t *testing.T) {
 	s.stop()
 }
 
-// A start before Laurel's file keeps no place: the next start begins at the end, with no gap.
+// A start before Laurel's file keeps no place: the next start reads the file from its start, with no gap.
 func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
@@ -304,10 +304,14 @@ func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	if c := cursorNow(t, dir); c.Ino != 0 {
 		t.Fatalf("a place without a file: %+v", c)
 	}
-	appendTo(t, f.log, "laurel starts\n")
+	s = startStint(t, f, dir, clk) // again before the file: the same gap, no place
+	waitFor(t, s.msgs, "shadow: started")
+	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	s.stop()
+	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // Laurel's first file, while stopped
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "shadow: started", "shadow: decoy 2 touched")
 	s.stop()
 }
 

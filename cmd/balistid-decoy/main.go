@@ -46,10 +46,15 @@ func main() {
 	if err != nil {
 		bin = "" // not absolute, so serve refuses it
 	}
-	code := run(ctx, os.Args[1:], host{state: stateFile, topic: topicFile, log: laurelLog, bin: bin, base: decoy.NtfyURL,
-		cursor: cursorDir(os.Getenv("STATE_DIRECTORY")), owner: owner(), stderr: os.Stderr})
+	code := run(ctx, os.Args[1:], hostOf(bin, os.Getenv("STATE_DIRECTORY")))
 	stop()
 	os.Exit(code)
+}
+
+// hostOf is the machine's host: the fixed paths, its own binary and systemd's $STATE_DIRECTORY for the cursor.
+func hostOf(bin, stateDirectory string) host {
+	return host{state: stateFile, topic: topicFile, log: laurelLog, bin: bin, base: decoy.NtfyURL,
+		cursor: cursorDir(stateDirectory), owner: owner(), stderr: os.Stderr}
 }
 
 func run(ctx context.Context, args []string, h host) int {
