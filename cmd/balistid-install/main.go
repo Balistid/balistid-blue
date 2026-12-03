@@ -44,12 +44,29 @@ func decoyTraverse(home string) string {
 	return "as the home's owner, without root: setfacl -m u:balistid-decoy:--x " + home
 }
 
+// installers are the install package's entry points. A test replaces them to reach what run prints after each
+// outcome, which on the real host only root sees.
+type installers struct {
+	check    func(ctx context.Context, cfg install.Config, name, dir, fingerprint string) (install.Release, error)
+	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
+	judge    func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
+	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
+	runner   func(ctx context.Context, cfg install.Config, dir, maintainer, fingerprint string) error
+}
+
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder, judge: install.Judge,
+	decoy: install.Decoy, runner: install.Runner}
+
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
-	cfg := install.DefaultConfig()
+	return runWith(ctx, install.DefaultConfig(), hostInstallers, args, euid)
+}
+
+// runWith is run on cfg with the installers in.
+func runWith(ctx context.Context, cfg install.Config, in installers, args []string, euid int) int {
 	switch {
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "verify":
-		r, err := install.Check(ctx, cfg, args[1], args[2], optional(args, 3))
+		r, err := in.check(ctx, cfg, args[1], args[2], optional(args, 3))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "balistid-install: refused: "+err.Error())
 			return 1
@@ -69,7 +86,7 @@ func run(ctx context.Context, args []string, euid int) int {
 			return 1
 		}
 		fmt.Fprintln(os.Stderr, "balistid-install: "+install.RecorderNotice)
-		if install.Recorder(ctx, cfg, args[1], optional(args, 2)) != nil {
+		if in.recorder(ctx, cfg, args[1], optional(args, 2)) != nil {
 			return 1 // Recorder logged the reason
 		}
 		fmt.Println("installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.")
@@ -79,7 +96,7 @@ func run(ctx context.Context, args []string, euid int) int {
 			fmt.Fprintln(os.Stderr, "balistid-install: judge installs as root only")
 			return 1
 		}
-		if install.Judge(ctx, cfg, args[1], optional(args, 2)) != nil {
+		if in.judge(ctx, cfg, args[1], optional(args, 2)) != nil {
 			return 1 // Judge logged the reason
 		}
 		fmt.Println("installed, nothing enabled or started. To judge: systemctl start balistid-judge; results are in /var/lib/balistid/judge.")
@@ -89,7 +106,7 @@ func run(ctx context.Context, args []string, euid int) int {
 			fmt.Fprintln(os.Stderr, "balistid-install: decoy installs as root only")
 			return 1
 		}
-		kept, err := install.Decoy(ctx, cfg, args[1], args[2], optional(args, 3))
+		kept, err := in.decoy(ctx, cfg, args[1], args[2], optional(args, 3))
 		if err != nil {
 			return 1 // Decoy logged the reason
 		}
@@ -105,7 +122,7 @@ func run(ctx context.Context, args []string, euid int) int {
 			fmt.Fprintln(os.Stderr, "balistid-install: runner installs as root only")
 			return 1
 		}
-		if install.Runner(ctx, cfg, args[1], args[2], optional(args, 3)) != nil {
+		if in.runner(ctx, cfg, args[1], args[2], optional(args, 3)) != nil {
 			return 1 // Runner logged the reason
 		}
 		fmt.Println("installed. As the maintainer: copy the commit's .git/objects into /var/lib/balistid/objects/.git/objects;")
