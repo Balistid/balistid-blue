@@ -89,7 +89,7 @@ type decoyPlan struct {
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic and the rules. It enables the
 // unit and starts nothing: the reboot loads rules it wrote. Root never changes the home's permissions: the home's owner
 // gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path. rulesKept is true when
-// the rules were installed already and were kept, false when this install wrote them.
+// the rules file was already in place, equal to the state's, and kept; false when this install wrote it.
 func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (rulesKept bool, err error) {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false

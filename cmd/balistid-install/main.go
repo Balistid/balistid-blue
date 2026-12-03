@@ -24,12 +24,21 @@ const decoyDone = "installed and enabled, nothing started. Reboot to load the de
 	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file." +
 	"\nreboot now: the decoys are readable without an alert until the rules load"
 
-// decoyKept follows a reinstall that kept the installed rules. The installer cannot see whether the kernel loaded them,
-// so it names both cases and keeps the reboot for the one it cannot rule out.
-const decoyKept = "installed and enabled, nothing started. The decoys' audit rules were already installed and are kept. " +
+// decoyKept follows a reinstall that found the rules file in place and kept it. The installer cannot see whether the
+// kernel loaded the rules, so it names both cases and keeps the reboot for the one it cannot rule out; restart, as a
+// running service keeps its old binary and unit otherwise.
+const decoyKept = "installed and enabled, nothing started. The decoys' audit rules file was already in place and is kept. " +
 	"The topic is in " + install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to " +
-	"the topic in this file.\nif the host booted since the rules were first written: systemctl start balistid-decoy" +
+	"the topic in this file.\nif the host booted since the rules file was first written: systemctl restart balistid-decoy" +
 	"\nif it did not: reboot now, the decoys are readable without an alert until the rules load"
+
+// decoyMessage is what a decoy install prints after it: the reboot after rules it wrote, both cases after kept ones.
+func decoyMessage(rulesKept bool) string {
+	if rulesKept {
+		return decoyKept
+	}
+	return decoyDone
+}
 
 // decoyTraverse is the command that gives the service traverse on home. Root never changes the home's permissions, so
 // no change racing the install can widen them; the home's owner runs it (ADR 0087 point 1).
@@ -86,11 +95,7 @@ func run(ctx context.Context, args []string, euid int) int {
 		if err != nil {
 			return 1 // Decoy logged the reason
 		}
-		if kept {
-			fmt.Println(decoyKept)
-		} else {
-			fmt.Println(decoyDone)
-		}
+		fmt.Println(decoyMessage(kept))
 		home := "~" + args[2] // the shell's name for the user's home, should passwd no longer answer
 		if a, err := cfg.LookupAccount(args[2]); err == nil {
 			home = a.Home
