@@ -19,19 +19,22 @@ const (
 	maxCursor   = 4 << 10
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
+	maxHeld     = 64 // labels held back: decoys, the unmatched record, gap causes
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
 )
 
 // cursor is where the service stopped in Laurel's file (ADR 0087 point 4, amended 2026-12-03): the inode of the file
-// and the end of the last whole line it handed on, and its last starts. Only the service's uid writes it, in its own
-// StateDirectory.
+// and the end of the last whole line it handed on, what those lines still owe the phone (reads held back or not sent,
+// per message label, and whether a send failed), and its last starts. Only the service's uid writes it, in its own
+// StateDirectory. Ino 0 is no place: the service started before Laurel's file existed.
 type cursor struct {
-	SchemaVersion int     `json:"schema_version"`
-	Ino           uint64  `json:"ino"`
-	Offset        int64   `json:"offset"`
-	Starts        []int64 `json:"starts"` // unix seconds, the newest last
-	Storm         int64   `json:"storm"`  // unix seconds of the last storm message
+	SchemaVersion int            `json:"schema_version"`
+	Ino           uint64         `json:"ino"`
+	Offset        int64          `json:"offset"`
+	Held          map[string]int `json:"held,omitempty"`
+	Failed        bool           `json:"failed,omitempty"`
+	Starts        []int64        `json:"starts"` // unix seconds, the newest last
 }
 
 // loadCursor reads dir's cursor: nil and no error when there is none (the first start after an install).
@@ -49,8 +52,14 @@ func loadCursor(dir string) (*cursor, error) {
 		return nil, errors.New("decoy: cursor: unreadable or over its cap")
 	}
 	var c cursor
-	if err := json.Unmarshal(b, &c); err != nil || c.SchemaVersion != cursorSchema || c.Offset < 0 || len(c.Starts) > keepStarts {
+	if err := json.Unmarshal(b, &c); err != nil || c.SchemaVersion != cursorSchema || c.Offset < 0 ||
+		len(c.Starts) > keepStarts || len(c.Held) > maxHeld {
 		return nil, errors.New("decoy: cursor: not this service's")
+	}
+	for _, n := range c.Held {
+		if n < 1 {
+			return nil, errors.New("decoy: cursor: not this service's")
+		}
 	}
 	return &c, nil
 }
@@ -74,24 +83,28 @@ func (c *cursor) save(dir string) error {
 	if err := os.Rename(tmp, filepath.Join(dir, cursorName)); err != nil {
 		return fmt.Errorf("decoy: cursor: %w", bare(err))
 	}
+	d, err := os.Open(dir) //nolint:gosec // as above
+	if err != nil {
+		return fmt.Errorf("decoy: cursor: %w", bare(err))
+	}
+	if err := errors.Join(d.Sync(), d.Close()); err != nil { // the rename survives a power cut
+		return fmt.Errorf("decoy: cursor: %w", bare(err))
+	}
 	return nil
 }
 
-// started records a start at now and reports how many of the kept starts fall in the storm window, and whether that
-// is a storm not yet sent.
-func (c *cursor) started(now time.Time) (n int, storm bool) {
+// started records a start at now and reports whether the kept starts make a restart storm: stormStarts within
+// stormWindow. A storm resumes nothing: a line that crashes the service would otherwise be read on every start.
+func (c *cursor) started(now time.Time) (storm bool) {
 	c.Starts = append(c.Starts, now.Unix())
 	if len(c.Starts) > keepStarts {
 		c.Starts = c.Starts[len(c.Starts)-keepStarts:]
 	}
+	n := 0
 	for _, t := range c.Starts {
 		if now.Unix()-t < int64(stormWindow/time.Second) {
 			n++
 		}
 	}
-	storm = n >= stormStarts && now.Unix()-c.Storm >= int64(stormWindow/time.Second)
-	if storm {
-		c.Storm = now.Unix()
-	}
-	return n, storm
+	return n >= stormStarts
 }

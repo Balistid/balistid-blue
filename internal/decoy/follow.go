@@ -38,6 +38,7 @@ const (
 	gapUnread   = "record unreadable"
 	gapSilent   = "record silent"
 	gapOutage   = "unread while stopped" // the cursor's generation is gone, or the cursor is unreadable
+	gapStorm    = "restart storm"        // stormStarts starts within stormWindow: the start resumes nothing
 )
 
 // follower reads Laurel's file from its end when opened, or from a cursor, across Laurel's rotation: audit.log
@@ -61,7 +62,7 @@ func (fl *follower) committed() (ino uint64, offset int64) { return fl.ino, fl.w
 // cursor whose generation is gone, or whose offset is past the file's end, is a gap, and the follower starts at the
 // end. No cursor is today's start, at the end.
 func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error) {
-	if c == nil {
+	if c == nil || c.Ino == 0 {
 		fl, err = openFollower(path)
 		return fl, "", err
 	}
@@ -93,8 +94,10 @@ func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error
 		}
 		return fl, "", nil
 	}
-	fl, err = openFollower(path)
-	return fl, gapOutage, err
+	if fl, err = openFollower(path); err != nil {
+		return nil, "", err // unreadable: the caller's gap, and the cursor kept for the next try
+	}
+	return fl, gapOutage, nil
 }
 
 func openFollower(path string) (*follower, error) {
