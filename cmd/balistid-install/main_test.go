@@ -54,19 +54,22 @@ func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
 	}
 }
 
-// A reinstall that kept the rules names the topic's file like a first install and says both cases: a host that booted
-// since the rules were written only starts the service, one that did not still reboots.
+// A reinstall that kept the rules file names the topic's file like a first install and says both cases: a host that
+// booted since the rules were written only restarts the service, one that did not still reboots.
 func TestDecoyKeptNamesBothCases(t *testing.T) {
-	for _, want := range []string{" " + install.DecoyTopic + ":", "already installed and are kept",
+	for _, want := range []string{" " + install.DecoyTopic + ":", "rules file was already in place and is kept",
 		"check that the phone is subscribed to the topic in this file",
-		"\nif the host booted since the rules were first written: systemctl start balistid-decoy",
+		"\nif the host booted since the rules file was first written: systemctl restart balistid-decoy",
 		"\nif it did not: reboot now, the decoys are readable without an alert until the rules load"} {
 		if !strings.Contains(decoyKept, want) {
 			t.Errorf("%q lacks %q", decoyKept, want)
 		}
 	}
-	if strings.Contains(decoyKept, "Reboot to load") || decoyKept == decoyDone {
+	if strings.Contains(decoyKept, "Reboot to load") || strings.Contains(decoyKept, "systemctl start ") {
 		t.Fatalf("%q", decoyKept)
+	}
+	if decoyMessage(true) != decoyKept || decoyMessage(false) != decoyDone {
+		t.Fatal("the message after a kept rules file and after written rules are swapped")
 	}
 }
 
