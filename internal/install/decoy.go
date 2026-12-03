@@ -82,18 +82,19 @@ type decoyPlan struct {
 	keep   bool // a reinstall: names, test decoy, topic and rules are the installed ones
 	topic  bool // a topic is installed
 	rules  bool // rules are installed, the state's
+	loaded bool // the rules file is older than the last boot, which loaded it
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
 // the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic and the rules. It enables the
 // unit and starts nothing: the reboot loads rules it wrote. Root never changes the home's permissions: the home's owner
-// gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path. rulesKept is true when
-// the rules file was already in place, equal to the state's, and kept; false when this install wrote it.
-func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (rulesKept bool, err error) {
+// gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path. rulesLoaded is true
+// only when the rules file was kept and is older than the last boot, so the kernel loaded it: a restart then suffices.
+func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (rulesLoaded bool, err error) {
 	d := Decision{Outcome: "installed", Component: "decoy", Version: buildinfo.Version}
 	writing := false
-	err = installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing, &rulesKept)
+	err = installDecoys(ctx, cfg, dir, user, fingerprint, &d, &writing, &rulesLoaded)
 	switch {
 	case err != nil && writing:
 		d.Outcome, d.Reason = "stopped", err.Error()
@@ -101,10 +102,10 @@ func Decoy(ctx context.Context, cfg Config, dir, user, fingerprint string) (rule
 		d.Outcome, d.Reason = "refused", err.Error()
 	}
 	cfg.Log(ctx, d)
-	return rulesKept && err == nil, err
+	return rulesLoaded, err
 }
 
-func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing, rulesKept *bool) error {
+func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint string, d *Decision, writing, rulesLoaded *bool) error {
 	host, err := os.OpenRoot(cfg.Root)
 	if err != nil {
 		return fmt.Errorf("open the root: %w", err)
@@ -140,7 +141,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
-	*rulesKept = p.rules
+	*rulesLoaded = p.loaded
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
@@ -271,7 +272,33 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	if string(rules) != string(decoyRulesText(st)) {
 		return p, errors.New("/" + decoyRules + " is not the installed state's: the state was changed by hand")
 	}
+	fi, err := host.Lstat(decoyRules)
+	if err != nil {
+		return p, fmt.Errorf("/%s: %w", decoyRules, err)
+	}
+	if cfg.BootTime != nil {
+		boot, err := cfg.BootTime()
+		p.loaded = err == nil && fi.ModTime().Before(boot)
+	}
 	return p, nil
+}
+
+// bootTime is when the host booted, from /proc/stat's btime.
+func bootTime() (time.Time, error) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("boot time: %w", err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			sec, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("boot time: %w", err)
+			}
+			return time.Unix(sec, 0), nil
+		}
+	}
+	return time.Time{}, errors.New("boot time: no btime in /proc/stat")
 }
 
 // firstInstall draws the decoys where no state is installed, and refuses a topic or rules left without one: drawing

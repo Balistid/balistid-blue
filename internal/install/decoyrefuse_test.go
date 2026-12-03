@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
 )
@@ -298,8 +299,35 @@ func TestDecoyReinstallWritesOnlyMissingRules(t *testing.T) {
 		t.Error("installed rules written again")
 	}
 	must(t, os.Remove(filepath.Join(h.cfg.Root, decoyRules)))
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil } // a boot after any file
 	must(t, h.installDecoys(t, s))
 	if got := readFile(t, h, decoyRules); string(got) != string(rules) {
 		t.Errorf("missing rules written as %q, want %q", got, rules)
+	}
+	if s.rulesLoaded {
+		t.Error("rules this install wrote again are reported loaded")
+	}
+}
+
+// A restart suffices only after a kept rules file older than the last boot; a later file, a boot time that cannot be
+// read and no boot time at all each leave the reboot.
+func TestDecoyRulesLoadedOnlyWhenOlderThanTheBoot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	for _, c := range []struct {
+		name string
+		boot func() (time.Time, error)
+		want bool
+	}{
+		{"booted since", func() (time.Time, error) { return time.Now().Add(time.Hour), nil }, true},
+		{"not booted since", bootedLongAgo, false},
+		{"boot time unreadable", func() (time.Time, error) { return time.Time{}, errors.New("no /proc") }, false},
+		{"no boot time", nil, false},
+	} {
+		h.cfg.BootTime = c.boot
+		must(t, h.installDecoys(t, s))
+		if s.rulesLoaded != c.want {
+			t.Errorf("%s: loaded %v, want %v", c.name, s.rulesLoaded, c.want)
+		}
 	}
 }

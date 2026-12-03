@@ -100,8 +100,8 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 	t.Helper()
 	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
-	kept, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
-	s.rulesKept = kept
+	loaded, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
+	s.rulesLoaded = loaded
 	return err
 }
 
@@ -290,16 +290,16 @@ func TestDecoyRulesStartWithContinue(t *testing.T) {
 func TestDecoyReinstallKeepsNamesTopicAndRules(t *testing.T) {
 	h, s := newDecoyHost(t)
 	must(t, h.installDecoys(t, s))
-	if s.rulesKept {
-		t.Fatal("a first install reports the rules kept: it wrote them")
+	if s.rulesLoaded {
+		t.Fatal("a first install reports the rules loaded: it wrote them")
 	}
 	first := installedState(t, h, s)
 	topic, rules := readFile(t, h, decoyTopic), readFile(t, h, decoyRules)
 	gone := first.Decoys[0]
 	must(t, os.Remove(inHome(h, gone.Path)))
 	must(t, h.installDecoys(t, s))
-	if !s.rulesKept {
-		t.Fatal("a reinstall does not report the rules kept")
+	if s.rulesLoaded {
+		t.Fatal("a reinstall before any boot since the rules were written reports them loaded")
 	}
 	if !slices.Equal(s.cmds, wantDecoyCmds) {
 		t.Fatalf("commands %q", s.cmds)
