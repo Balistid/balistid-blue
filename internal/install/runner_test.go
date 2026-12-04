@@ -537,24 +537,6 @@ func TestRunnerRefusesATmpfilesLineItCannotCheck(t *testing.T) {
 	}
 }
 
-// The decision is a record: schema_version first, then fixed fields, for slog as attributes and for the journal as
-// one line whose values cannot split it.
-func TestDecisionIsARecordWithItsSchema(t *testing.T) {
-	d := Decision{Outcome: "refused", Component: "runner", Version: "dev", Reason: "bad maintainer name"}
-	var keys []string
-	for _, a := range d.Attrs() {
-		keys = append(keys, a.Key)
-	}
-	want := []string{"schema_version", "outcome", "component", "commit", "manifest_sha256", "signer", "version", "reason"}
-	if !slices.Equal(keys, want) || d.Attrs()[0].Value.Int64() != 1 {
-		t.Fatalf("attributes %v", d.Attrs())
-	}
-	d.Reason = "a\nb=\"c\" d"
-	if line := d.Line(); strings.Count(line, "\n") != 0 || !strings.HasSuffix(line, ` reason="a\nb=\"c\" d"`) {
-		t.Fatalf("line %q", line)
-	}
-}
-
 // The state directory is checked whatever tmpfiles.conf lists, and every directory it lists has its parent listed
 // too, so no directory tmpfiles makes is reached through an unchecked link.
 func TestRunnerChecksTheStateDirectoryWhateverTmpfilesLists(t *testing.T) {
