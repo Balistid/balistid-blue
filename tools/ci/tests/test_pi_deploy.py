@@ -14,7 +14,7 @@ from pathlib import Path
 
 from test_collector_deploy import FORBIDDEN as COLLECTOR_FORBIDDEN, lines as collector_lines
 from test_relay_deploy import SERVICE as RELAY_SERVICE
-from test_runner_deploy import parse_unit
+from test_unitfile import parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 PI = REPO / "deploy" / "pi"

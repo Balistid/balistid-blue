@@ -29,7 +29,7 @@ func TestCheckAcceptsTheSignedRelease(t *testing.T) {
 	h := newHost(t)
 	files := h.release(t)
 	before := snapshot(t, h.cfg.Root)
-	r, err := Check(t.Context(), h.cfg, "runner", h.dir, "")
+	r, err := Check(t.Context(), h.cfg, "decoy", h.dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func (h *fakeHost) refuses(t *testing.T, label, fingerprint, want string) {
 	t.Helper()
 	before := snapshot(t, h.cfg.Root)
 	done := make(chan error, 1)
-	go func() { _, err := Check(t.Context(), h.cfg, "runner", h.dir, fingerprint); done <- err }()
+	go func() { _, err := Check(t.Context(), h.cfg, "decoy", h.dir, fingerprint); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -63,10 +63,10 @@ func (h *fakeHost) refuses(t *testing.T, label, fingerprint, want string) {
 // The four refusals ADR 0053 names: unsigned, altered after signing, another namespace, another signer.
 func TestCheckRefusesWhatADR0053Names(t *testing.T) {
 	h := newHost(t)
-	files := runnerFiles(h.key.signers)
+	files := decoyFiles(h.key.signers)
 	m := manifestOf(files)
 	good := h.key.sign(t, m, Namespace)
-	altered := bytes.Replace(m, []byte("component runner"), []byte("component runnes"), 1)
+	altered := bytes.Replace(m, []byte("component decoy"), []byte("component decoz"), 1)
 	other := newKey(t)
 	const bad = "the signature does not verify"
 	for label, c := range map[string]struct {
@@ -90,13 +90,13 @@ func TestCheckRefusesWhatADR0053Names(t *testing.T) {
 func TestCheckRefusesFilesTheManifestDoesNotMatch(t *testing.T) {
 	h := newHost(t)
 	sign := func(m []byte) []byte { return h.key.sign(t, m, Namespace) }
-	files := runnerFiles(h.key.signers)
+	files := decoyFiles(h.key.signers)
 	m := manifestOf(files)
-	changed := runnerFiles(h.key.signers)
-	changed["balistid-runner"] = []byte("another binary\n")
-	extra := runnerFiles(h.key.signers)
+	changed := decoyFiles(h.key.signers)
+	changed["balistid-decoy"] = []byte("another binary\n")
+	extra := decoyFiles(h.key.signers)
 	extra["extra.conf"] = []byte("x")
-	missing := runnerFiles(h.key.signers)
+	missing := decoyFiles(h.key.signers)
 	delete(missing, "tmpfiles.conf")
 	v2 := bytes.Replace(manifestOf(files), []byte("manifest 1"), []byte("manifest 2"), 1)
 	for label, c := range map[string]struct {
@@ -104,7 +104,7 @@ func TestCheckRefusesFilesTheManifestDoesNotMatch(t *testing.T) {
 		manifest []byte
 		why      string
 	}{
-		"sha256 mismatch":      {changed, m, "balistid-runner does not match its sha256"},
+		"sha256 mismatch":      {changed, m, "balistid-decoy does not match its sha256"},
 		"a file not listed":    {extra, m, "files are not the manifest's"},
 		"a listed file absent": {missing, m, "files are not the manifest's"},
 		"version 2":            {files, v2, "not version 1"},
@@ -116,7 +116,7 @@ func TestCheckRefusesFilesTheManifestDoesNotMatch(t *testing.T) {
 
 // The inputs come from a directory agents can write: only regular files with one link, within their caps.
 func TestCheckRefusesInputsThatAreNotPlainFiles(t *testing.T) {
-	for _, name := range []string{runnerComponent.bundle(), sigName} {
+	for _, name := range []string{decoyComponent.bundle(), sigName} {
 		for label, swap := range map[string]func(p string) error{
 			"a symlink": func(p string) error {
 				if err := os.Rename(p, p+".real"); err != nil {
@@ -132,7 +132,7 @@ func TestCheckRefusesInputsThatAreNotPlainFiles(t *testing.T) {
 			},
 			"a hard link": func(p string) error { return os.Link(p, p+".other") },
 			"over the cap": func(p string) error {
-				return os.Truncate(p, map[string]int64{runnerComponent.bundle(): MaxBundleBytes, sigName: maxSigBytes}[name]+1)
+				return os.Truncate(p, map[string]int64{decoyComponent.bundle(): MaxBundleBytes, sigName: maxSigBytes}[name]+1)
 			},
 			"missing": os.Remove,
 		} {
@@ -215,7 +215,7 @@ func (h *fakeHost) replace(t *testing.T, name, old, new string) {
 // A bundle signed by the installed key but carrying another allowed_signers would swap the key at install.
 func TestCheckRefusesABundleCarryingAnotherKey(t *testing.T) {
 	h := newHost(t)
-	files := runnerFiles(newKey(t).signers)
+	files := decoyFiles(newKey(t).signers)
 	m := manifestOf(files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
 	h.refuses(t, "another allowed_signers in the bundle", "", "not the installed one")
@@ -255,12 +255,12 @@ func TestCheckFirstInstallTrustsOnlyTheTypedFingerprint(t *testing.T) {
 	h := newHost(t)
 	h.release(t)
 	fp := h.key.fingerprint(t)
-	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, fp); err != nil {
+	if _, err := Check(t.Context(), h.cfg, "decoy", h.dir, fp); err != nil {
 		t.Fatalf("the same key installed: %v", err)
 	}
 	h.refuses(t, "another fingerprint, the key installed", newKey(t).fingerprint(t), "installed key does not have")
 	must(t, os.Remove(filepath.Join(h.cfg.Root, "etc/balistid/allowed_signers")))
-	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, fp); err != nil {
+	if _, err := Check(t.Context(), h.cfg, "decoy", h.dir, fp); err != nil {
 		t.Fatalf("first install: %v", err)
 	}
 	h.refuses(t, "no key and no fingerprint", "", "allowed_signers")
@@ -268,12 +268,12 @@ func TestCheckFirstInstallTrustsOnlyTheTypedFingerprint(t *testing.T) {
 	h.refuses(t, "not a fingerprint", strings.TrimPrefix(fp, "SHA256:"), "typed fingerprint")
 	// The attacker's own key and signature, with the fingerprint root typed.
 	other := newKey(t)
-	files := runnerFiles(other.signers)
+	files := decoyFiles(other.signers)
 	m := manifestOf(files)
 	h.publish(t, files, m, other.sign(t, m, Namespace))
 	h.refuses(t, "another bundle's own key", fp, "typed fingerprint")
 	// A bundle whose allowed_signers is no key line refuses for that, before any fingerprint is compared.
-	files = runnerFiles([]byte("garbage\n"))
+	files = decoyFiles([]byte("garbage\n"))
 	m = manifestOf(files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
 	h.refuses(t, "the bundle's key not a key line", fp, "allowed_signers: not '")
@@ -306,16 +306,16 @@ func TestSigCapIsTheBootstraps(t *testing.T) {
 func TestCheckRefusesWhatItCannotOpenOrRead(t *testing.T) {
 	h := newHost(t)
 	h.release(t)
-	if _, err := Check(t.Context(), Config{Root: filepath.Join(h.cfg.Root, "gone")}, "runner", h.dir, ""); err == nil ||
+	if _, err := Check(t.Context(), Config{Root: filepath.Join(h.cfg.Root, "gone")}, "decoy", h.dir, ""); err == nil ||
 		!strings.HasPrefix(err.Error(), "open the root: ") {
 		t.Errorf("a missing root: %v", err)
 	}
 	gone := filepath.Join(h.dir, "gone")
-	if _, err := Check(t.Context(), h.cfg, "runner", gone, ""); err == nil || !strings.HasPrefix(err.Error(), "open "+gone+": ") {
+	if _, err := Check(t.Context(), h.cfg, "decoy", gone, ""); err == nil || !strings.HasPrefix(err.Error(), "open "+gone+": ") {
 		t.Errorf("a missing release directory: %v", err)
 	}
 	must(t, os.WriteFile(filepath.Join(h.dir, h.bundle), []byte("not a tar"), 0o600))
-	if _, err := Check(t.Context(), h.cfg, "runner", h.dir, ""); err == nil || err.Error() != "bundle: unexpected EOF" {
+	if _, err := Check(t.Context(), h.cfg, "decoy", h.dir, ""); err == nil || err.Error() != "bundle: unexpected EOF" {
 		t.Errorf("a bundle that is not a tar: %v", err)
 	}
 }

@@ -5,7 +5,7 @@ toolchain: go.mod pins `toolchain go<version>` and the running toolchain reports
            upstream version (no distribution suffix such as `X:nodwarf5`).
 modsum:    a module fetched with `go mod download -json` has the pinned h1 hash.
 same:      two release builds are byte-identical.
-owned:     every package the range binaries, the runner and the client compile, and the paths that go into the range image,
+owned:     every package the range binaries and the client compile, and the paths that go into the range image,
            is in the main module and code-owned (ADR 0011): an agent change there would run on
            the host or in the evidence image, so it waits for the maintainer. A package from another
            module passes only if that module, at that version and not replaced, is in ALLOWED_MODULES with
@@ -51,9 +51,9 @@ def same_problems(a: bytes, b: bytes) -> list[str]:
     return [] if ha == hb else [f"release builds differ: {ha} != {hb}"]
 
 
-# The binaries (the range launcher and guest, the runner and the client root installs, ADR 0011) and the
+# The binaries (the range launcher and guest, and the client root installs, ADR 0011) and the
 # image inputs of session.go (imageFiles, range/, packaging/); change together with ci.yml.
-OWNED_ROOTS = ("cmd/balistid-range", "cmd/balistid-range-guest", "cmd/balistid-runner", "cmd/balistid",
+OWNED_ROOTS = ("cmd/balistid-range", "cmd/balistid-range-guest", "cmd/balistid",
                "cmd/balistid-collector", "cmd/balistid-ledger", "cmd/balistid-relay", "cmd/balistid-pi",
                "cmd/balistid-auditstat", "cmd/balistid-install", "cmd/balistid-lab",
                "cmd/balistid-decoy")

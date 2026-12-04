@@ -1,4 +1,4 @@
-"""Root probe for T18 on a real systemd (probe.yml): every unit in deploy/ but the runner's runs as a transient
+"""Root probe for T18 on a real systemd (probe.yml): every unit in deploy/ runs as a transient
 system unit with its own mount settings, and inside it the probe fails on
 - any mount in /proc/self/mountinfo, other than a kernel pseudo filesystem, that is not noexec while its root is
   writable by the unit's uid or groups by its mode, read-only mount or not (another unit of the uid may write it),
@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
 
-from test_runner_deploy import parse_unit  # noqa: E402
+from test_unitfile import parse_unit  # noqa: E402
 from test_units_noexec import EXECUTING, private_var_tmp, read_only_mounts, units, writable_mounts  # noqa: E402
 
 SERVICE_KEYS = ("User", "Group", "SupplementaryGroups", "PrivateTmp", "ProtectSystem", "ProtectHome", "PrivateDevices", "PrivateIPC", "DynamicUser",

@@ -64,7 +64,7 @@ func skHost(t *testing.T, flags byte) *fakeHost {
 	h := newHost(t)
 	k := newSKKey(1)
 	h.put(t, "etc/balistid/allowed_signers", k.signers(), 0o644)
-	files := runnerFiles(k.signers())
+	files := decoyFiles(k.signers())
 	m := manifestOf(files)
 	h.publish(t, files, m, k.sign(m, Namespace, flags))
 	return h
@@ -77,7 +77,7 @@ func TestCheckRequiresTheTokensTouchAndPIN(t *testing.T) {
 	}
 	for _, flags := range []byte{skPresence | skVerified, 0xff} {
 		h := skHost(t, flags)
-		if _, err := Check(t.Context(), h.cfg, "runner", h.dir, ""); err != nil {
+		if _, err := Check(t.Context(), h.cfg, "decoy", h.dir, ""); err != nil {
 			t.Errorf("flags %#x: %v", flags, err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestCheckVerifiesTheSignatureBesideSshKeygen(t *testing.T) {
 	stand := filepath.Join(t.TempDir(), "ssh-keygen")
 	must(t, os.WriteFile(stand, []byte("#!/bin/sh\nexit 0\n"), 0o700)) //nolint:gosec // a stand-in program
 	k := newSKKey(1)
-	files := runnerFiles(k.signers())
+	files := decoyFiles(k.signers())
 	m := manifestOf(files)
 	other := newSKKey(2)
 	for label, sig := range map[string][]byte{

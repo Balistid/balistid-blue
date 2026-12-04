@@ -1,6 +1,5 @@
 // Command balistid-install installs a Balistid Blue component only from a release whose MANIFEST the maintainer
-// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder`, `runner` and `decoy`
-// install as root.
+// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder` and `decoy` install as root.
 package main
 
 import (
@@ -13,9 +12,8 @@ import (
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
-const usage = "usage: balistid-install verify recorder|runner|decoy <dir> [<fingerprint>] | " +
-	"balistid-install recorder <dir> [<fingerprint>] | " +
-	"balistid-install runner <dir> <maintainer> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
+const usage = "usage: balistid-install verify recorder|decoy <dir> [<fingerprint>] | " +
+	"balistid-install recorder <dir> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
 // asks the same after every install, as a run that stopped may have drawn a topic it never announced. The decoys are
@@ -50,11 +48,9 @@ type installers struct {
 	check    func(ctx context.Context, cfg install.Config, name, dir, fingerprint string) (install.Release, error)
 	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
 	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
-	runner   func(ctx context.Context, cfg install.Config, dir, maintainer, fingerprint string) error
 }
 
-var hostInstallers = installers{check: install.Check, recorder: install.Recorder,
-	decoy: install.Decoy, runner: install.Runner}
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy}
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
@@ -105,17 +101,6 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			home = a.Home
 		}
 		fmt.Println(decoyTraverse(home))
-		return 0
-	case len(args) >= 3 && len(args) <= 4 && args[0] == "runner":
-		if euid != 0 {
-			fmt.Fprintln(os.Stderr, "balistid-install: runner installs as root only")
-			return 1
-		}
-		if in.runner(ctx, cfg, args[1], args[2], optional(args, 3)) != nil {
-			return 1 // Runner logged the reason
-		}
-		fmt.Println("installed. As the maintainer: copy the commit's .git/objects into /var/lib/balistid/objects/.git/objects;")
-		fmt.Println("then as root: systemctl start balistid-runner-build && systemctl enable --now balistid-runner-tick.timer")
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, usage)

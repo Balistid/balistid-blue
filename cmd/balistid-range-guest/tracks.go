@@ -56,7 +56,6 @@ var tracksTrees = []tracksTree{
 var tracksLeftOut = []string{
 	"/usr/local/lib/balistid/balistid-ledger",
 	"/usr/local/lib/balistid/balistid-relay",
-	"/usr/local/lib/balistid/balistid-runner",
 }
 
 // tracksCall is a syscall the rules record, called with arguments the kernel refuses: no module, kexec image, eBPF

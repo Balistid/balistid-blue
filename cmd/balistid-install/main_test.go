@@ -15,9 +15,9 @@ import (
 	"github.com/Balistid/balistid-blue/internal/install"
 )
 
-// Anything but the four subcommands with their arguments is a usage error, and recorder, runner and decoy refuse
+// Anything but the three subcommands with their arguments is a usage error, and recorder and decoy refuse
 // without root before they read anything; no case here reaches the host.
-func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
+func TestRunRefusesUsageAndAnUnprivilegedInstall(t *testing.T) {
 	dir := t.TempDir()
 	for name, c := range map[string]struct {
 		args []string
@@ -25,12 +25,10 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 	}{
 		"nothing":               {nil, 2},
 		"another command":       {[]string{"install", dir}, 2},
-		"verify without dir":    {[]string{"verify", "runner"}, 2},
-		"verify, extra words":   {[]string{"verify", "runner", dir, "SHA256:x", "more"}, 2},
-		"runner without user":   {[]string{"runner", dir}, 2},
-		"runner, extra words":   {[]string{"runner", dir, "maint", "SHA256:x", "more"}, 2},
-		"runner not as root":    {[]string{"runner", dir, "maint"}, 1},
-		"verify an empty dir":   {[]string{"verify", "runner", dir}, 1},
+		"verify without dir":    {[]string{"verify", "decoy"}, 2},
+		"verify, extra words":   {[]string{"verify", "decoy", dir, "SHA256:x", "more"}, 2},
+		"runner is gone":        {[]string{"runner", dir, "maint"}, 2},
+		"verify the runner":     {[]string{"verify", "runner", dir}, 1},
 		"verify, no component":  {[]string{"verify", "witness", dir}, 1},
 		"recorder without dir":  {[]string{"recorder"}, 2},
 		"recorder, extra words": {[]string{"recorder", dir, "SHA256:x", "more"}, 2},
@@ -50,8 +48,8 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 // run gives Check the host's config: on an empty release directory it refuses for the missing bundle, not for a root
 // it could not open.
 func TestRunVerifiesWithTheHostsConfig(t *testing.T) {
-	code, out, errs := output(t, []string{"verify", "runner", t.TempDir()}, 1000)
-	if code != 1 || out != "" || errs != "balistid-install: refused: balistid-runner-bundle.tar: missing\n" {
+	code, out, errs := output(t, []string{"verify", "decoy", t.TempDir()}, 1000)
+	if code != 1 || out != "" || errs != "balistid-install: refused: balistid-decoy-bundle.tar: missing\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
@@ -126,7 +124,7 @@ func TestInstallsRefuseWithoutRootSayingSo(t *testing.T) {
 	dir := t.TempDir()
 	for _, euid := range []int{1000, 1, -1} {
 		for _, args := range [][]string{{"decoy", dir, "maint"}, {"decoy", dir, "maint", "SHA256:x"},
-			{"runner", dir, "maint"}, {"runner", dir, "maint", "SHA256:x"}, {"recorder", dir}, {"recorder", dir, "SHA256:x"}} {
+			{"recorder", dir}, {"recorder", dir, "SHA256:x"}} {
 			want := "balistid-install: " + args[0] + " installs as root only\n"
 			if code, out, errs := output(t, args, euid); code != 1 || out != "" || errs != want {
 				t.Errorf("euid %d, %q: exit %d, stdout %q, stderr %q", euid, args, code, out, errs)
@@ -147,8 +145,7 @@ func TestRunUsesTheInstallPackage(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	for name, pair := range map[string][2]any{
 		"check": {hostInstallers.check, install.Check}, "recorder": {hostInstallers.recorder, install.Recorder},
-		"decoy":  {hostInstallers.decoy, install.Decoy},
-		"runner": {hostInstallers.runner, install.Runner},
+		"decoy": {hostInstallers.decoy, install.Decoy},
 	} {
 		if pair[0] == nil || ptr(pair[0]) != ptr(pair[1]) {
 			t.Errorf("%s is not install's", name)
@@ -189,18 +186,18 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 			t.Errorf("%s: config with root %q, not the caller's", name, cfg.Root)
 		}
 		want := []string{dir, user, fp}
-		if name != "decoy" && name != "runner" {
+		if name != "decoy" {
 			want = []string{dir, fp}
 		}
 		if name == "check" {
-			want = []string{"runner", dir, fp}
+			want = []string{"decoy", dir, fp}
 		}
 		if !slices.Equal(args, want) {
 			t.Errorf("%s: arguments %q, want %q", name, args, want)
 		}
 	}
-	release := install.Release{Manifest: install.Manifest{Component: "runner", Commit: "c0ffee",
-		Files: []install.File{{Name: "balistid-runner", SHA256: [32]byte{1}}}}, Signer: testSigner(t)}
+	release := install.Release{Manifest: install.Manifest{Component: "decoy", Commit: "c0ffee",
+		Files: []install.File{{Name: "balistid-decoy", SHA256: [32]byte{1}}}}, Signer: testSigner(t)}
 	return installers{
 		check: func(ctx context.Context, cfg install.Config, name, d, f string) (install.Release, error) {
 			got(ctx, cfg, "check", name, d, f)
@@ -213,10 +210,6 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 		decoy: func(ctx context.Context, cfg install.Config, d, u, f string) (bool, error) {
 			got(ctx, cfg, "decoy", d, u, f)
 			return loaded, err
-		},
-		runner: func(ctx context.Context, cfg install.Config, d, m, f string) error {
-			got(ctx, cfg, "runner", d, m, f)
-			return err
 		},
 	}, &calls
 }
@@ -249,15 +242,12 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 		loaded       bool
 		out, errText string
 	}{
-		{"verify", home, []string{"verify", "runner", dir, fp}, false,
-			"verified: component runner, commit c0ffee, signed by " + fpOf + "\n" +
-				"0100000000000000000000000000000000000000000000000000000000000000  balistid-runner\n", ""},
+		{"verify", home, []string{"verify", "decoy", dir, fp}, false,
+			"verified: component decoy, commit c0ffee, signed by " + fpOf + "\n" +
+				"0100000000000000000000000000000000000000000000000000000000000000  balistid-decoy\n", ""},
 		{"recorder", home, []string{"recorder", dir, fp}, false,
 			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
 			"balistid-install: " + install.RecorderNotice + "\n"},
-		{"runner", home, []string{"runner", dir, user, fp}, false,
-			"installed. As the maintainer: copy the commit's .git/objects into /var/lib/balistid/objects/.git/objects;\n" +
-				"then as root: systemctl start balistid-runner-build && systemctl enable --now balistid-runner-tick.timer\n", ""},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
 			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", ""},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
@@ -297,7 +287,7 @@ func TestVerifyOfARecorderPrintsItsNotice(t *testing.T) {
 	in, _ := fakeInstallers(t, "/bundle", "", "", false, nil)
 	inner := in.check
 	in.check = func(ctx context.Context, cfg install.Config, name, dir, fp string) (install.Release, error) {
-		r, err := inner(ctx, cfg, "runner", dir, fp)
+		r, err := inner(ctx, cfg, "decoy", dir, fp)
 		r.Manifest.Component = name
 		return r, err
 	}

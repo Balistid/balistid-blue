@@ -219,7 +219,7 @@ func TestTracksQuietFails(t *testing.T) {
 	for name, extra := range map[string]string{
 		"ledger in its tiles":   call{nr: unix.SYS_OPENAT, pid: "300", exe: ledgerExe, success: "yes", key: keyState, path: "/var/lib/balistid/ledger/tile/0", nametype: "CREATE"}.line(),
 		"ledger elsewhere":      call{nr: unix.SYS_OPENAT, pid: "300", exe: ledgerExe, success: "yes", key: keyConfig, path: "/etc/audit/x", nametype: "CREATE"}.line(),
-		"runner's results":      call{nr: unix.SYS_OPENAT, pid: "302", exe: "/usr/local/lib/balistid/balistid-runner", success: "yes", key: keyState, path: "/var/lib/balistid/results/r", nametype: "CREATE"}.line(),
+		"relay in its state":    call{nr: unix.SYS_OPENAT, pid: "302", exe: "/usr/local/lib/balistid/balistid-relay", success: "yes", key: keyState, path: "/var/lib/balistid/relay/r", nametype: "CREATE"}.line(),
 		"systemd's bpf":         call{nr: unix.SYS_BPF, pid: "1", exe: "/usr/lib/systemd/systemd", success: "yes", key: keyKernel}.line(),
 		"systemd's openat2":     call{nr: unix.SYS_OPENAT2, pid: "1", exe: "/usr/lib/systemd/systemd", success: "yes", key: keyConfig, path: "/etc/systemd/x", nametype: "NORMAL"}.line(),
 		"a cut record":          `{"ID":"1.000:1","SYSCALL":{"exe":"/usr/local/lib/balistid/balistid-ledger","key":"balis`,

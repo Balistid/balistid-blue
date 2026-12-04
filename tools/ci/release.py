@@ -36,9 +36,6 @@ INSTALLER = "balistid-install"
 SIGNERS = "allowed_signers"
 # Each component's binaries and its deploy files by the name internal/install's table gives them.
 COMPONENTS = {
-    "runner": (("balistid-runner",), {name: f"deploy/runner/{name}" for name in (
-        "sysusers.conf", "tmpfiles.conf", "balistid-runner-build.service", "balistid-runner-tick.service",
-        "balistid-runner-tick.timer")}),
     "recorder": (("balistid", "balistid-auditstat", "balistid-collector", "balistid-ledger"), {
         "balistid-collector.service": "deploy/collector/balistid-collector.service",
         "balistid-collector.socket": "deploy/collector/balistid-collector.socket",

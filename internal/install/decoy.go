@@ -128,7 +128,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
-	absent, err := preflight(cfg, host, c, 0, nil, r)
+	absent, err := preflight(cfg, host, c, r)
 	if err != nil {
 		return err
 	}

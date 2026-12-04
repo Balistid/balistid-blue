@@ -736,7 +736,7 @@ class GoGateTest(unittest.TestCase):
 class OwnedDepsTest(unittest.TestCase):
     M = "example.com/balistid"
     OWNERS = ("# owned\n\n/range/ @Jvc0n\n/deploy/ @Jvc0n\n/packaging/ @Jvc0n\n/cmd/balistid-range/ @Jvc0n\n"
-              "/cmd/balistid-range-guest/ @Jvc0n\n/cmd/balistid-runner/ @Jvc0n\n/cmd/balistid/ @Jvc0n\n"
+              "/cmd/balistid-range-guest/ @Jvc0n\n/cmd/balistid/ @Jvc0n\n"
               "/cmd/balistid-collector/ @Jvc0n\n/cmd/balistid-ledger/ @Jvc0n\n/cmd/balistid-relay/ @Jvc0n\n"
               "/cmd/balistid-pi/ @Jvc0n\n/cmd/balistid-auditstat/ @Jvc0n\n/cmd/balistid-install/ @Jvc0n\n"
               "/cmd/balistid-lab/ @Jvc0n\n/cmd/balistid-decoy/ @Jvc0n\n"
@@ -749,7 +749,7 @@ class OwnedDepsTest(unittest.TestCase):
     def deps(self, *extra):
         pkgs = [{"ImportPath": "os", "Standard": True}, self.pkg("internal/rangevm"),
                 self.pkg("cmd/balistid-range"), self.pkg("cmd/balistid-range-guest"),
-                self.pkg("cmd/balistid-runner"), self.pkg("cmd/balistid"), self.pkg("cmd/balistid-collector"),
+                self.pkg("cmd/balistid"), self.pkg("cmd/balistid-collector"),
                 self.pkg("cmd/balistid-ledger"), self.pkg("cmd/balistid-relay"), self.pkg("cmd/balistid-pi"),
                 self.pkg("cmd/balistid-auditstat"), self.pkg("cmd/balistid-install"),
                 self.pkg("cmd/balistid-lab"), self.pkg("cmd/balistid-decoy"), *extra]
@@ -890,7 +890,7 @@ class OwnedDepsTest(unittest.TestCase):
     # The binaries root installs are in the gate, and CI lists exactly the gate's roots (ADR 0011).
     def test_gate_roots_match_ci(self):
         root = Path(__file__).resolve().parents[3]
-        self.assertTrue({"cmd/balistid-runner", "cmd/balistid", "cmd/balistid-collector", "cmd/balistid-install",
+        self.assertTrue({"cmd/balistid", "cmd/balistid-collector", "cmd/balistid-install",
                          "cmd/balistid-lab", "cmd/balistid-decoy"} <= set(go_gate.OWNED_ROOTS))
         ci = (root / ".github/workflows/ci.yml").read_text()
         listed = [line for line in ci.splitlines() if "go list -deps -json" in line]

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import test_relay_deploy as relay
 from test_collector_deploy import FORBIDDEN as COLLECTOR_FORBIDDEN, lines as collector_lines
-from test_runner_deploy import parse_unit
+from test_unitfile import parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 NET = REPO / "deploy" / "net"

@@ -26,8 +26,8 @@ const RecorderNotice = "installing the recorder turns io_uring off for the whole
 	"(kernel.io_uring_disabled = 2) and locks the audit rules from that boot until the one after it (-e 2): " +
 	"reboot to start recording"
 
-// recorderTable is the recorder component (ADR 0068, point 2): units, sysusers and tmpfiles under /etc as the
-// runner's, the sensor's files where the range image puts them (internal/rangevm imageFiles).
+// recorderTable is the recorder component (ADR 0068, point 2): units, sysusers and tmpfiles under /etc as every
+// component's, the sensor's files where the range image puts them (internal/rangevm imageFiles).
 var recorderTable = []target{
 	{"balistid-collector", "usr/local/lib/balistid/balistid-collector", 0o755},
 	{"balistid-ledger", "usr/local/lib/balistid/balistid-ledger", 0o755},
@@ -64,7 +64,7 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 const (
 	rulesDir = "etc/audit/rules.d"
 	// decoyRulesName is the decoy component's generated rules in rulesDir. It sorts before balistid.rules: the kernel
-	// lets the rule loaded first win, so the decoys' rules beat the never rules for the ledger, relay and runner.
+	// lets the rule loaded first win, so the decoys' rules beat the never rules for the ledger and relay.
 	decoyRulesName = "00-balistid-decoy.rules"
 	auditdConf     = "etc/audit/auditd.conf"
 	// auditdOrig keeps the auditd.conf the first install replaced, for the uninstall.
@@ -126,7 +126,7 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
-	absent, err := preflight(cfg, host, c, 0, nil, r)
+	absent, err := preflight(cfg, host, c, r)
 	if err != nil {
 		return err
 	}
