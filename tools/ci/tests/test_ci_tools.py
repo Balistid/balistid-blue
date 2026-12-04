@@ -253,19 +253,29 @@ class DocsBudgetTest(unittest.TestCase):
 
     def test_go_package_needs_its_adr_naming_an_existing_tool(self):
         go = "package x\n"
-        listed = dict(docs_budget.GO_PACKAGES, **{"internal/newpkg": 88})
         alt = "# 0088\n\n## Alternatives considered\n\n%s\n## Consequences\n\nx\n"
-        with mock.patch.object(docs_budget, "GO_PACKAGES", listed), \
-                mock.patch.object(docs_budget, "LAYOUT", docs_budget.LAYOUT + ("internal/newpkg/*.go",)):
+
+        def gate(new, legacy=None):
+            legacy = dict(docs_budget.LEGACY_PACKAGES if legacy is None else legacy)
+            return mock.patch.multiple(docs_budget, NEW_PACKAGES=new, LEGACY_PACKAGES=legacy,
+                                       GO_PACKAGES={**legacy, **new},
+                                       LAYOUT=docs_budget.LAYOUT + tuple(f"{p}/*.go" for p in new))
+        with gate({"internal/newpkg": 88}):
             for line, code in (("- Existing tool: Foo https://foo.example: needs a server", 0),
                                ("- Existing tool: none found (searched: pkg.go.dev, GitHub)", 0),
-                               ("- A design of our own: simpler", 1), ("", 1)):
+                               ("- Existing tool: none: we wrote our own", 1), ("- A design of our own: simpler", 1),
+                               ("", 1)):
                 files = {"internal/newpkg/x.go": go, "adr/0088-new.md": alt % line}
                 with self.subTest(line=line), self._repo_with(files) as tmp:
                     self.assertEqual(docs_budget.main(["--repo", tmp]), code)
             with self._repo_with({"internal/newpkg/x.go": go}) as tmp:  # its ADR is not tracked
                 self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
-        with self._repo_with({"internal/unlisted/x.go": go}) as tmp:  # a package not in GO_PACKAGES
+        with gate({"internal/newpkg": 85}), self._repo_with({"internal/newpkg/x.go": go}) as tmp:  # an old ADR
+            self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
+        grown = dict(docs_budget.LEGACY_PACKAGES, **{"internal/newpkg": 85})  # the frozen list grows
+        with gate({}, grown), self._repo_with({"internal/newpkg/x.go": go}) as tmp:
+            self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
+        with self._repo_with({"internal/unlisted/x.go": go}) as tmp:  # a package not listed
             self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
 
     def test_allowlisted_paths_pass(self):
