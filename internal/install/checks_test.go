@@ -260,6 +260,18 @@ func TestChecksRefuseATmpfilesLineTheyCannotCheck(t *testing.T) {
 	}
 }
 
+// A directory tmpfiles gives to root keeps its exact mode, whatever group it names: the decoy's directory is
+// root:balistid-decoy 0750, and an earlier install's left 0755 refuses; only a user's directory has its mode left to
+// tmpfiles.
+func TestChecksHoldARootDirectoryOfTmpfilesToItsMode(t *testing.T) {
+	h, s := newDecoyHost(t)
+	s.groupMade = true // an earlier install made the group
+	h.mkdir(t, decoyDir, 0o755)
+	h.refusedDecoys(t, s, "the decoy's directory 0755", "/"+decoyDir+": mode")
+	h.chmod(t, decoyDir, 0o750)
+	must(t, h.installDecoys(t, s))
+}
+
 // collectorDirs makes the collector's directories exactly as its tmpfiles.conf does.
 func collectorDirs(t *testing.T, h *fakeHost) {
 	t.Helper()
