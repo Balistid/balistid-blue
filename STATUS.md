@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-03 by claude/opus-5.5 (shadow day 1 measured; a restart reads back what it missed)
+Updated: 2026-12-04 by claude/opus-5.5 (the host judge retired, ADR 0089; R9 gate in #342)
 
 ## Where we are
 
@@ -21,16 +21,17 @@ phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was meas
 | Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | in shadow since 2026-12-02 22:32:59 (6c5d993); day 1: test passed, 2 planted reads caught, tampering 0 of 4 |
 
 ## Done in the last sessions
-- This pull request: the decoy service keeps a cursor and reads back after a restart (ADR 0087 point 4 amended).
+- This pull request: the host judge is retired (ADR 0089): its input ended, it ran once on 2026-11-28 and the
+  probes missed; acceptance/2.toml is closed. The installed copy leaves in the next root batch. #342: the R9 gate
+  (ADR 0088). #340: the decoy service keeps a cursor and reads back after a restart (ADR 0087 point 4 amended).
 - #339: installer mutants (`run()`, verify.go). #338: a reinstall asks for a restart when the boot loaded the rules.
-- #337: the decoy unit makes `/etc/hosts` unreadable: Go's resolver read the host's 13 MB blocklist at the first
-  lookup (93 MiB of heap, MemoryMax 64M). #336: decodes only Laurel's decoy key field. Both installed 2026-12-02.
+- #337: `/etc/hosts` unreadable to the decoy unit (Go held 93 MiB for the 13 MB blocklist); #336: decoy key only.
 - S3 step 1 (2026-12-02): 99.9% of in-session delete execs inside Blue's own tests. Architect: closed, no list.
-- #334: `balistid-install decoy`, the daily proof of each decoy's rule, the decoy bundle; root no longer touches the
-  home's ACL. #333: `balistid-decoy`, ADR 0087. #332: the pilot's data moved to the lab repository (ADR 0086).
+- #334: `balistid-install decoy` and the daily proof; #333: `balistid-decoy`, ADR 0087; #332: pilot data to the lab.
 
 ## Next step
-1. The shadow week to about 2026-12-09; the next decoy install brings #338, #339 and this pull request.
+1. The shadow week to about 2026-12-09; the decoy install of 2026-12-04 brings #338, #339 and #340. The next root
+   batch removes the installed host judge (ADR 0089 point 3).
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
 3. At the S2 gate: rg touched all three decoys; attribution or placement, the dead-man off the host.
 

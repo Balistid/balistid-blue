@@ -125,7 +125,7 @@ jobs:
     # pull request (ADR 0066); uncovered mutants are listed in the job's log for review.
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
-    # A pull request that adds a whole package mutates every line of it: one package can be ~1,800 mutants.
+    # A pull request that adds a whole package mutates every line of it: the retired host judge alone was ~1,800 mutants.
     timeout-minutes: 150
     env:
       GOFLAGS: -mod=readonly
