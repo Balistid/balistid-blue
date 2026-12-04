@@ -1,3 +1,4 @@
+# Closed (ADR 0089): the host judge is retired; T41 left the threat model with it. Kept as the record.
 # Acceptance numbers for the host judge's first step (ADR 0082): the recorder's state and what ran under agents,
 # read from the sealed store. Written before code (R3); only the maintainer changes a number, through an ADR. A
 # missed metric blocks using the assignment in the next step; the recorder's state is reported either way. Each
