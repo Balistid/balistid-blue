@@ -591,8 +591,16 @@ func TestRunLogsACursorItCannotWriteOrRead(t *testing.T) {
 	s.expect(f, 0, "shadow: started")
 	clk.add(cursorEvery)
 	s.expect(f, 1)
+	// The 10 s write follows the sentinel's message, after the poll that read it: wait for it, or a stop in between
+	// cancels that poll and only the exit writes (the race detector's timing hit that 1 run in 20).
+	written := func() int { return strings.Count(logs.String(), `"msg":"decoy: cursor not written"`) }
+	for deadline := time.Now().Add(5 * time.Second); written() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no 10 s write: %s", logs.String())
+		}
+	}
 	s.stop()
-	if n := strings.Count(logs.String(), `"msg":"decoy: cursor not written"`); n < 3 { // start, 10 s, exit
+	if n := written(); n < 3 { // start, 10 s, exit
 		t.Fatalf("%d writes logged: %s", n, logs.String())
 	}
 	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // the StateDirectory's mode
