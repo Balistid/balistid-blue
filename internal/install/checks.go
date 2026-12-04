@@ -43,10 +43,10 @@ func unitsAsWritten(ctx context.Context, cfg Config, units []string, reloaded bo
 	return nil
 }
 
-// preflight checks every path the install of c writes or creates, or tmpfiles makes, and extra, before the first
+// preflight checks every path the install of c writes or creates, or tmpfiles makes, before the first
 // write, and returns those absent. Absent means only "does not exist": any other error refuses. Nothing found is
 // repaired, since others may have prepared it.
-func preflight(cfg Config, host *os.Root, c component, muid int, extra []wantDir, r Release) (map[string]bool, error) {
+func preflight(cfg Config, host *os.Root, c component, r Release) (map[string]bool, error) {
 	for _, dir := range c.trusted {
 		if _, err := trustedPath(cfg, host, dir); err != nil {
 			return nil, err
@@ -64,7 +64,7 @@ func preflight(cfg Config, host *os.Root, c component, muid int, extra []wantDir
 		dirs = append(dirs, wantDir{dir, "root", "root", fs.ModeDir | 0o755})
 	}
 	absent := map[string]bool{}
-	for _, d := range slices.Concat(dirs, extra, made) {
+	for _, d := range slices.Concat(dirs, made) {
 		fi, err := host.Lstat(d.name)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -74,14 +74,14 @@ func preflight(cfg Config, host *os.Root, c component, muid int, extra []wantDir
 			return nil, fmt.Errorf("cannot stat /%s: %w", d.name, err)
 		}
 		// Owners are looked up only for what exists: before sysusers they may not.
-		uid, gid, err := d.owner(cfg, muid)
+		uid, gid, err := d.owner(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("/%s: %w", d.name, err)
 		}
 		// tmpfiles restores the mode of a directory it gives to a user other than root, who owns and may change it;
 		// one writable by others is still refused, since anyone could plant a link there before tmpfiles runs.
 		mode := d.mode
-		if d.user != "root" && d.user != maintainerOwner && fi.IsDir() {
+		if d.user != "root" && fi.IsDir() {
 			mode = fi.Mode() &^ 0o002
 		}
 		if err := ownedAs(fi, uid, gid, mode); err != nil {
@@ -112,16 +112,9 @@ type wantDir struct {
 	mode              fs.FileMode
 }
 
-// maintainerOwner stands for the maintainer's uid; it is no valid user name.
-const maintainerOwner = "<maintainer>"
-
-func (d wantDir) owner(cfg Config, muid int) (uid, gid int, err error) {
+func (d wantDir) owner(cfg Config) (uid, gid int, err error) {
 	uid, gid = cfg.UID, cfg.GID
-	switch d.user {
-	case "root":
-	case maintainerOwner:
-		uid = muid
-	default:
+	if d.user != "root" {
 		if uid, err = cfg.LookupUser(d.user); err != nil {
 			return 0, 0, fmt.Errorf("no user %s: %w", d.user, err)
 		}

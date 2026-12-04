@@ -13,7 +13,7 @@ from pathlib import Path
 
 from test_ledger_deploy import (FORBIDDEN as LEDGER_FORBIDDEN, SERVICE as LEDGER_SERVICE, SOCKET,
                                 service_text as ledger_text)
-from test_runner_deploy import parse_unit
+from test_unitfile import parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 ANNOUNCE = REPO / "deploy" / "announce"

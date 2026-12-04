@@ -49,7 +49,7 @@ func decoyFiles(signers []byte) map[string][]byte {
 // release downloaded. tmpfiles makes the service's directory as its tmpfiles.conf says; passwd knows maint only.
 func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 	t.Helper()
-	h, s := newRunnerHost(t)
+	h, s := newComponentHost(t)
 	h.bundle = decoyComponent.bundle()
 	h.mkdir(t, rulesDir, 0o755)
 	h.mkdir(t, "usr/bin", 0o755)
@@ -242,7 +242,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 }
 
 // augenrules merges rules.d in `sort -zV` order, and the kernel lets the rule loaded first win: the decoys' file must
-// come before balistid.rules, whose never rules for the ledger, relay and runner would otherwise hide their reads.
+// come before balistid.rules, whose never rules for the ledger and relay would otherwise hide their reads.
 func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
 	sorter := "/usr/bin/sort"
 	if _, err := os.Stat(sorter); err != nil {

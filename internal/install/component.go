@@ -34,7 +34,7 @@ type component struct {
 }
 
 // components are the ones balistid-install installs, by the name a MANIFEST gives.
-var components = map[string]component{runnerComponent.name: runnerComponent, recorderComponent.name: recorderComponent,
+var components = map[string]component{recorderComponent.name: recorderComponent,
 	decoyComponent.name: decoyComponent}
 
 // bundle is the file name of the component's signed bundle.

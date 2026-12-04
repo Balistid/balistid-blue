@@ -14,12 +14,12 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from test_runner_deploy import parse_unit
+from test_unitfile import parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 OFF = {"", "no", "false", "off", "0"}
-# The runner executes bwrap and QEMU and has no NoExecPaths at all (ADR 0011).
-EXECUTING = {"balistid-runner-build.service", "balistid-runner-tick.service"}
+# Units that execute what they write and have no NoExecPaths: none since the runner left (ADR 0093).
+EXECUTING: frozenset[str] = frozenset()
 # Early-boot units: no private /var/tmp, see above.
 HOST_VAR_TMP = {"balistid-collector.service", "balistid-ledger.service", "balistid-net.service"}
 DIRECTORIES = {"StateDirectory": "/var/lib", "RuntimeDirectory": "/run", "CacheDirectory": "/var/cache",

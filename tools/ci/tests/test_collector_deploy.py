@@ -12,7 +12,7 @@ import shlex
 import unittest
 from pathlib import Path
 
-from test_runner_deploy import docs_budget, parse_unit
+from test_unitfile import docs_budget, parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 COLLECTOR = REPO / "deploy" / "collector"

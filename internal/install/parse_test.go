@@ -25,8 +25,8 @@ func manifestText(m Manifest) []byte {
 }
 
 func TestParseManifestReadsV1(t *testing.T) {
-	want := Manifest{Component: "runner", Commit: testCommit, Files: []File{
-		{"allowed_signers", sha256.Sum256([]byte("a"))}, {"balistid-runner", sha256.Sum256([]byte("b"))},
+	want := Manifest{Component: "decoy", Commit: testCommit, Files: []File{
+		{"allowed_signers", sha256.Sum256([]byte("a"))}, {"balistid-decoy", sha256.Sum256([]byte("b"))},
 		{"tmpfiles.conf", sha256.Sum256([]byte("c"))}}}
 	got, err := ParseManifest(manifestText(want))
 	if err != nil || got.Component != want.Component || got.Commit != want.Commit || len(got.Files) != 3 {
@@ -42,15 +42,15 @@ func TestParseManifestReadsV1(t *testing.T) {
 // Anything but the exact form, another version included, is refused whole.
 func TestParseManifestRefusesAnythingElse(t *testing.T) {
 	sum := strings.Repeat("ab", 32)
-	good := "balistid-manifest 1\ncomponent runner\ncommit " + testCommit + "\n" + sum + "  a.conf\n" + sum + "  b.conf\n"
+	good := "balistid-manifest 1\ncomponent decoy\ncommit " + testCommit + "\n" + sum + "  a.conf\n" + sum + "  b.conf\n"
 	for name, text := range map[string]string{
 		"version 2":        strings.Replace(good, "manifest 1", "manifest 2", 1),
 		"no version":       strings.Replace(good, "balistid-manifest 1\n", "", 1),
-		"no component":     strings.Replace(good, "component runner\n", "", 1),
-		"upper component":  strings.Replace(good, "runner", "Runner", 1),
+		"no component":     strings.Replace(good, "component decoy\n", "", 1),
+		"upper component":  strings.Replace(good, "decoy", "Decoy", 1),
 		"short commit":     strings.Replace(good, testCommit, testCommit[:39], 1),
 		"upper commit":     strings.Replace(good, testCommit, strings.ToUpper(testCommit), 1),
-		"no file":          "balistid-manifest 1\ncomponent runner\ncommit " + testCommit + "\n",
+		"no file":          "balistid-manifest 1\ncomponent decoy\ncommit " + testCommit + "\n",
 		"out of order":     strings.Replace(strings.Replace(good, "a.conf", "x.conf", 1), "b.conf", "a.conf", 1),
 		"a name twice":     strings.Replace(good, "b.conf", "a.conf", 1),
 		"a path":           strings.Replace(good, "b.conf", "etc/b.conf", 1),
@@ -75,7 +75,7 @@ func TestParseManifestRefusesAnythingElse(t *testing.T) {
 
 // Whatever ParseManifest accepts prints back as the same bytes: one reading only.
 func FuzzParseManifest(f *testing.F) {
-	f.Add(manifestText(Manifest{Component: "runner", Commit: testCommit, Files: []File{{Name: "a"}, {Name: "b.conf"}}}))
+	f.Add(manifestText(Manifest{Component: "decoy", Commit: testCommit, Files: []File{{Name: "a"}, {Name: "b.conf"}}}))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		m, err := ParseManifest(b)
 		if err == nil && !bytes.Equal(manifestText(m), b) {
@@ -85,9 +85,9 @@ func FuzzParseManifest(f *testing.F) {
 }
 
 func TestReadBundleReadsRegularFiles(t *testing.T) {
-	files, err := ReadBundle(tarOf(t, entry{name: "MANIFEST", data: "m"}, entry{name: "balistid-runner", data: "\x7fELF"},
+	files, err := ReadBundle(tarOf(t, entry{name: "MANIFEST", data: "m"}, entry{name: "balistid-decoy", data: "\x7fELF"},
 		entry{name: "empty.conf"}))
-	if err != nil || len(files) != 3 || string(files["MANIFEST"]) != "m" || string(files["balistid-runner"]) != "\x7fELF" {
+	if err != nil || len(files) != 3 || string(files["MANIFEST"]) != "m" || string(files["balistid-decoy"]) != "\x7fELF" {
 		t.Fatalf("%v, %v", files, err)
 	}
 }
@@ -96,14 +96,14 @@ func TestReadBundleReadsRegularFiles(t *testing.T) {
 func TestReadBundleRefusesAnythingElse(t *testing.T) {
 	m := entry{name: "MANIFEST", data: "m"}
 	for name, b := range map[string][]byte{
-		"a symlink":      tarOf(t, m, entry{name: "balistid-runner", link: "/etc/shadow", typeflag: tar.TypeSymlink}),
-		"a hard link":    tarOf(t, m, entry{name: "balistid-runner", link: "MANIFEST", typeflag: tar.TypeLink}),
+		"a symlink":      tarOf(t, m, entry{name: "balistid-decoy", link: "/etc/shadow", typeflag: tar.TypeSymlink}),
+		"a hard link":    tarOf(t, m, entry{name: "balistid-decoy", link: "MANIFEST", typeflag: tar.TypeLink}),
 		"a directory":    tarOf(t, m, entry{name: "etc", typeflag: tar.TypeDir}),
 		"a fifo":         tarOf(t, m, entry{name: "fifo", typeflag: tar.TypeFifo}),
 		"a device":       tarOf(t, m, entry{name: "dev", typeflag: tar.TypeChar}),
-		"dot dot":        tarOf(t, m, entry{name: "../balistid-runner", data: "x"}),
-		"a path":         tarOf(t, m, entry{name: "etc/balistid-runner", data: "x"}),
-		"absolute":       tarOf(t, m, entry{name: "/balistid-runner", data: "x"}),
+		"dot dot":        tarOf(t, m, entry{name: "../balistid-decoy", data: "x"}),
+		"a path":         tarOf(t, m, entry{name: "etc/balistid-decoy", data: "x"}),
+		"absolute":       tarOf(t, m, entry{name: "/balistid-decoy", data: "x"}),
 		"dot":            tarOf(t, m, entry{name: ".", data: "x"}),
 		"a name twice":   tarOf(t, m, entry{name: "a", data: "1"}, entry{name: "a", data: "2"}),
 		"MANIFEST twice": tarOf(t, m, m),
@@ -122,7 +122,7 @@ func TestReadBundleRefusesAnythingElse(t *testing.T) {
 func FuzzReadBundle(f *testing.F) {
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
-	for _, name := range []string{"MANIFEST", "balistid-runner"} {
+	for _, name := range []string{"MANIFEST", "balistid-decoy"} {
 		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: 1, Typeflag: tar.TypeReg})
 		_, _ = tw.Write([]byte("x"))
 	}

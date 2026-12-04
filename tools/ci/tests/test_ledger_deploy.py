@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from test_collector_deploy import FORBIDDEN as COLLECTOR_FORBIDDEN, lines as collector_lines
-from test_runner_deploy import parse_unit
+from test_unitfile import parse_unit
 
 REPO = Path(__file__).resolve().parents[3]
 LEDGER = REPO / "deploy" / "ledger"

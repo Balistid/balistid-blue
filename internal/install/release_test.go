@@ -49,26 +49,6 @@ func publishFromReleasePy(t *testing.T, h *fakeHost, c component, sources map[st
 }
 
 // What tools/ci/release.py writes is what the installer reads: a release it makes and the maintainer signs installs.
-func TestRunnerInstallsWhatReleasePyWrites(t *testing.T) {
-	h, s := newRunnerHost(t)
-	sources := map[string]string{}
-	for _, name := range []string{"balistid-runner-build.service", "balistid-runner-tick.service",
-		"balistid-runner-tick.timer", "sysusers.conf", "tmpfiles.conf"} {
-		sources[name] = "deploy/runner/" + name
-	}
-	publishFromReleasePy(t, h, runnerComponent, sources, map[string][]byte{"tmpfiles.conf": deployTmpfiles})
-	if err := h.install(t, s, maint, ""); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(s.cmds, wantCmds) {
-		t.Fatalf("ran %q", s.cmds)
-	}
-	got, err := os.ReadFile(filepath.Join(h.cfg.Root, "etc/sysusers.d/balistid-runner.conf"))
-	if err != nil || string(got) != "sysusers.conf from release.py\n" {
-		t.Fatalf("%q, %v", got, err)
-	}
-}
-
 func TestRecorderInstallsWhatReleasePyWrites(t *testing.T) {
 	h, s, real := newRecorderHost(t)
 	sources := map[string]string{

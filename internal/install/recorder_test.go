@@ -28,7 +28,7 @@ const (
 // Laurel's package has, booted for audit, the maintainer's key installed and a signed recorder release downloaded.
 func newRecorderHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 	t.Helper()
-	h, s := newRunnerHost(t)
+	h, s := newComponentHost(t)
 	h.bundle = recorderComponent.bundle()
 	for _, dir := range append(slices.Clone(recorderComponent.trusted), "usr/bin", "proc") {
 		h.mkdir(t, dir, 0o755)
@@ -453,7 +453,7 @@ func TestRecorderAcceptsWhatAugenrulesDoesNotRead(t *testing.T) {
 	}
 }
 
-// The recorder installs only its own release: the runner's manifest in the recorder's bundle, or another file set.
+// The recorder installs only its own release: the decoy's manifest in the recorder's bundle, or another file set.
 func TestRecorderRefusesAnotherComponentOrFileSet(t *testing.T) {
 	h, s, _ := newRecorderHost(t)
 	extra := recorderFiles(h.key.signers)
@@ -467,15 +467,15 @@ func TestRecorderRefusesAnotherComponentOrFileSet(t *testing.T) {
 	}{
 		"a file outside the table": {extra, manifestFor("recorder", extra), "not the recorder's"},
 		"a table file missing":     {short, manifestFor("recorder", short), "not the recorder's"},
-		"the runner's manifest":    {recorderFiles(h.key.signers), manifestFor("runner", recorderFiles(h.key.signers)), "not of the recorder component"},
+		"the decoy's manifest":     {recorderFiles(h.key.signers), manifestFor("decoy", recorderFiles(h.key.signers)), "not of the recorder component"},
 	} {
 		h.publish(t, c.files, c.manifest, h.key.sign(t, c.manifest, Namespace))
 		h.refusedRecorder(t, s, label, c.want)
 	}
 	must(t, os.Remove(filepath.Join(h.dir, h.bundle)))
-	h.bundle = runnerComponent.bundle()
+	h.bundle = decoyComponent.bundle()
 	h.release(t)
-	h.refusedRecorder(t, s, "only the runner's bundle", recorderComponent.bundle()+": missing")
+	h.refusedRecorder(t, s, "only the decoy's bundle", recorderComponent.bundle()+": missing")
 }
 
 // A component's tmpfiles and late names are files of its table: a name that is not would silently check no

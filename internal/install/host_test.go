@@ -20,7 +20,7 @@ type fakeHost struct {
 	cfg    Config
 	dir    string
 	key    key
-	bundle string // the bundle's file name, the runner's unless a test sets another
+	bundle string // the bundle's file name, the decoy's unless a test sets another
 }
 
 // bootedLongAgo is a boot before any file a test writes: no rules file a test wrote was loaded by it.
@@ -28,7 +28,7 @@ func bootedLongAgo() (time.Time, error) { return time.Unix(0, 0), nil }
 
 func newHost(t *testing.T) *fakeHost {
 	t.Helper()
-	h := &fakeHost{dir: t.TempDir(), key: newKey(t), bundle: runnerComponent.bundle()}
+	h := &fakeHost{dir: t.TempDir(), key: newKey(t), bundle: decoyComponent.bundle()}
 	h.cfg = Config{Root: t.TempDir(), UID: os.Getuid(), GID: os.Getgid(), SSHKeygen: sshKeygen,
 		VerifyTimeout: 10 * time.Second, BootTime: bootedLongAgo}
 	h.mkdir(t, "etc/balistid", 0o755)
@@ -65,8 +65,8 @@ func (k key) sign(t *testing.T, data []byte, namespace string) []byte {
 	return k.sk.sign(data, namespace, skPresence|skVerified)
 }
 
-// manifestOf is the MANIFEST CI writes for files of the runner.
-func manifestOf(files map[string][]byte) []byte { return manifestFor("runner", files) }
+// manifestOf is the MANIFEST CI writes for files of the decoy.
+func manifestOf(files map[string][]byte) []byte { return manifestFor("decoy", files) }
 
 // manifestFor is the MANIFEST CI writes for files of the named component.
 func manifestFor(component string, files map[string][]byte) []byte {
@@ -76,25 +76,6 @@ func manifestFor(component string, files map[string][]byte) []byte {
 	}
 	return manifestText(m)
 }
-
-// runnerFiles is a release of the runner component as release.py bundles it, with signers as its allowed_signers.
-func runnerFiles(signers []byte) map[string][]byte {
-	files := map[string][]byte{"allowed_signers": signers, "tmpfiles.conf": deployTmpfiles}
-	for _, name := range []string{"balistid-runner", "balistid-install", "balistid-runner-build.service",
-		"balistid-runner-tick.service", "balistid-runner-tick.timer", "sysusers.conf"} {
-		files[name] = []byte(name + " of the release\n")
-	}
-	return files
-}
-
-// deployTmpfiles is the runner's real tmpfiles.conf: the installer checks the directories it names.
-var deployTmpfiles = func() []byte {
-	b, err := os.ReadFile("../../deploy/runner/tmpfiles.conf")
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()
 
 // publish writes the bundle of files with manifest, and sig unless it is nil, into the release directory.
 func (h *fakeHost) publish(t *testing.T, files map[string][]byte, manifest, sig []byte) {
@@ -113,10 +94,10 @@ func (h *fakeHost) publish(t *testing.T, files map[string][]byte, manifest, sig 
 	}
 }
 
-// release publishes the runner's files signed by the installed key and returns them.
+// release publishes the decoy's files signed by the installed key and returns them.
 func (h *fakeHost) release(t *testing.T) map[string][]byte {
 	t.Helper()
-	files := runnerFiles(h.key.signers)
+	files := decoyFiles(h.key.signers)
 	m := manifestOf(files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
 	return files
