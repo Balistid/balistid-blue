@@ -26,7 +26,7 @@ from pathlib import Path
 # "- Existing tool: <name> <url>: <why not>" or "- Existing tool: none found (searched: ...)". LEGACY_PACKAGES are
 # the packages of 2026-12-04, covered by ADR 0088; that list only shrinks (LEGACY_MAX).
 R9_FROM = 88
-LEGACY_MAX = 35
+LEGACY_MAX = 34
 EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.* https?://\S+: \S.*)$", re.M)
 NEW_PACKAGES: dict[str, int] = {}
 LEGACY_PACKAGES: dict[str, int] = {
