@@ -19,7 +19,7 @@ AI coding agents run commands, edit files and install packages, and then they te
 | Part | Question it answers | Today |
 |---|---|---|
 | Record | What happened on the machine? | runs on one machine, frozen with none of its 43 targets passed |
-| Detection | Was that an attack? | rules are measured in the lab, none runs on a machine |
+| Detection | Was that an attack? | rules are measured in the lab; on one machine only decoy key files run, in a shadow trial since 2 December 2026 that alerts the phone and blocks nothing |
 | Lab | Does a rule really work? | running, results below |
 
 Planned: limits on what an agent may do, stopping an attack and undoing a mistaken stop, the state of the machine now, checking what an agent claims, what a package did during install, attacks on Balistid itself, and one light that says whether you have to look.
