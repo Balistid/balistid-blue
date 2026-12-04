@@ -70,7 +70,7 @@ def writable_mounts(service: dict[str, list[str]]) -> set[str]:
 
 
 def read_only_mounts(service: dict[str, list[str]]) -> set[str]:
-    """Read-only here, but another unit of the same uid may write them (the judge reads the collector's store)."""
+    """Read-only here, but a unit of the same uid may write them elsewhere (the decoy unit reads its state)."""
     mounts = {path(w) for w in words(service, "ReadOnlyPaths")}
     return mounts | {path(w.split(":")[1] if ":" in w else w) for w in words(service, "BindReadOnlyPaths")}
 
