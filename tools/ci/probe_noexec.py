@@ -126,8 +126,8 @@ def controls() -> list[tuple[str, str, str]]:
 
 
 def main() -> int:
-    # A read-only mount is another unit's directory of the same uid on the host (the judge reads the collector's
-    # store), so it is made here owned by that uid, as there.
+    # A read-only mount is a directory of the unit's own uid on the host (the decoy unit reads its state), so it is
+    # made here owned by that uid, as there.
     for text in units().values():
         service = parse_unit(text).get("Service", {})
         for p in read_only_mounts(service):
