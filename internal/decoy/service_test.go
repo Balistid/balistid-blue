@@ -240,6 +240,8 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		{"/usr/lib/xdg-desktop-portal-gtk", labelled},
 		{"/usr/lib/xdg-desktop-portal-gnome", labelled},
 		{"/usr/lib/xdg-desktop-portal-kde", labelled},
+		{"/usr/lib/xdg-desktop-portal-gtk (deleted)", labelled},
+		{"/usr/lib/xdg-desktop-portal-gtk (deleted)x", "shadow: decoy 1 touched"},
 		{"/tmp/xdg-desktop-portal-gtk", "shadow: decoy 1 touched"},
 		{"/usr/lib/xdg-desktop-portal-gtk2", "shadow: decoy 1 touched"},
 		{"/usr/lib/xdg-desktop-portal", "shadow: decoy 1 touched"},
@@ -253,11 +255,12 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 				r = byExe(r, tc.exe)
 			}
 			u.record(t, r)
-			if got := u.out.take(); !same(got, []string{tc.want}) {
+			got := u.out.take()
+			if !same(got, []string{tc.want}) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
-			if strings.Contains(tc.want, "/") {
-				t.Fatalf("message carries a path: %q", tc.want)
+			if strings.Contains(got[0], "/") {
+				t.Fatalf("message carries a path: %q", got[0])
 			}
 		})
 	}

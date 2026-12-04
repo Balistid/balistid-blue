@@ -15,10 +15,11 @@ alarm the maintainer cannot tell from a theft at a glance.
 
 ## Decision
 
-1. A decoy read whose SYSCALL `exe` is exactly `/usr/lib/xdg-desktop-portal-gtk`, `-gnome` or `-kde` alarms as
-   before, and its message adds "(file dialog: did you just open a file?)". The list is fixed in the code.
+1. A decoy read whose SYSCALL `exe` is exactly `/usr/lib/xdg-desktop-portal-gtk`, `-gnome` or `-kde` (or that path
+   with the kernel's " (deleted)" after an upgrade) alarms as before, and its message adds "(file dialog: did you
+   just open a file?)". The list is fixed in the code.
 2. Only a message that reports that read alone carries the label; a window's count of held reads may mix readers and
-   carries none. The label never mutes, delays or merges a message, and it carries no path.
+   carries none, so a dialog's read that ends a window no tick sent is counted without it. The label never mutes, delays or merges a message, and it carries no path.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
 
 ## Alternatives considered
@@ -31,5 +32,9 @@ alarm the maintainer cannot tell from a theft at a glance.
 
 ## Consequences
 
-- A thief who drives the portal gets the label too; the message says "did you", it never says "harmless".
+- The label is a question, not proof. A thief gets it by driving the portal over D-Bus (a dialog appears on the
+  screen), or invisibly by forging `exe`: a process in its own user and mount namespace can bind-mount any binary at
+  the portal's path, and audit records that path. Nothing in the record tells them apart: the parent and the title
+  are the process's own too. The label misleads only when the maintainer did just open a file at that moment.
+- Distributions that put the portal under /usr/libexec get no label.
 - A new portal executable (another desktop) alarms without the label until it is added here.

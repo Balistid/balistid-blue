@@ -200,12 +200,19 @@ func nameLeaf(path string) detect.Leaf {
 
 // dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
 // one of these, so a dialog over the home reads the decoys. Its read alarms like any other and only gets a label: any
-// process of the user can open a dialog over D-Bus, so a pass by exe would be a silent path past the decoys.
-var dialogRule = detect.Rule{All: false, Leaves: []detect.Leaf{
-	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-gtk"},
-	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-gnome"},
-	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-kde"},
-}}
+// process of the user can open a dialog over D-Bus, so a pass by exe would be a silent path past the decoys. The exe
+// can be forged too (a bind mount in a user namespace), so the label asks and never reassures. " (deleted)" is the
+// kernel's suffix for a portal still running after an upgrade replaced its file.
+var dialogRule = func() detect.Rule {
+	r := detect.Rule{All: false}
+	for _, p := range []string{"gtk", "gnome", "kde"} {
+		exe := "/usr/lib/xdg-desktop-portal-" + p
+		for _, v := range []string{exe, exe + " (deleted)"} {
+			r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: v})
+		}
+	}
+	return r
+}()
 
 // dialogNote is the label a file dialog's read adds to its decoy's message, never a path.
 const dialogNote = " (file dialog: did you just open a file?)"
