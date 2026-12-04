@@ -42,6 +42,7 @@ forge its messages.
 - `-w` watches: deprecated by `man auditctl`; `-F path= -F perm=r` is the current form.
 - Decoys named in the repository or a config the user reads: an agent would learn which files to avoid.
 - Waiting for an off-host witness before any message: the first useful alert would wait for the Pi.
+- Existing tool: Canarytokens https://canarytokens.org: it fires on a network callback when a stolen key is used, not on the read on this machine, and its alert passes Thinkst's server; a Canarytoken can still be a decoy's content.
 
 ## Consequences
 

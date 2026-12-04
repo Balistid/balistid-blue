@@ -21,6 +21,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Every Go package and the ADR that chose it (R9): a package not listed is not in the layout. An ADR from R9_FROM on
+# names, in its Alternatives, the existing tool it weighed: "- Existing tool: <name> <url>: <why not>" or
+# "- Existing tool: none found (searched: ...)". The packages of older ADRs are covered by ADR 0088.
+R9_FROM = 88
+EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.*: \S.*)$", re.M)
+GO_PACKAGES: dict[str, int] = {
+    "cmd/balistid": 48, "cmd/balistid-auditstat": 38, "cmd/balistid-collector": 16, "cmd/balistid-decoy": 85,
+    "cmd/balistid-install": 53, "cmd/balistid-judge": 74, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
+    "cmd/balistid-pi": 31, "cmd/balistid-range": 9, "cmd/balistid-range-guest": 9, "cmd/balistid-relay": 26,
+    "cmd/balistid-runner": 11, "internal/anchor": 27, "internal/auditstat": 38, "internal/buildinfo": 3,
+    "internal/collector": 16, "internal/cosign": 29, "internal/decoy": 85, "internal/detect": 77, "internal/entry": 26,
+    "internal/install": 53, "internal/link": 27, "internal/rangeguest": 9, "internal/rangejob": 11,
+    "internal/rangerun": 11, "internal/rangevm": 9, "internal/rawrecord": 5, "internal/relay": 26, "internal/shard": 5,
+    "internal/status": 48, "internal/store": 5, "internal/unixsock": 7, "internal/watch": 31, "internal/wholefile": 3,
+}
+
 # Prose: (pattern, max lines). Byte cap is lines * BYTES_PER_LINE.
 DOCS: tuple[tuple[str, int], ...] = (
     ("README.md", 120),
@@ -63,9 +79,8 @@ LAYOUT: tuple[str, ...] = (
     "go.mod",
     "go.sum",
     ".golangci.yml",
-    "cmd/*/*.go",
-    "internal/*/*.go",
-    "internal/*/*/*.go",
+    *(f"{package}/*.go" for package in GO_PACKAGES),
+    *(f"{package}/*/*.go" for package in GO_PACKAGES if package.startswith("internal/")),
     "cmd/*/testdata/*.json",
     "cmd/*/testdata/*.jsonl",
     "internal/*/testdata/*.json",
@@ -370,11 +385,27 @@ def map_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]
     return violations
 
 
+def r9_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]:
+    adrs = {int(m[1]): sha for _, sha, path in entries if (m := re.fullmatch(r"adr/(\d{4})-[a-z0-9-]+\.md", path))}
+    violations = []
+    for package, number in GO_PACKAGES.items():
+        if number < R9_FROM:
+            continue
+        if number not in adrs:
+            violations.append(f"{package}: its ADR {number:04d} is not tracked")
+            continue
+        alternatives = blob(repo, adrs[number]).partition(b"## Alternatives considered")[2].split(b"\n## ")[0]
+        if not EXISTING_TOOL.search(alternatives):
+            violations.append(f"{package}: ADR {number:04d} names no existing tool in its Alternatives (R9)")
+    return violations
+
+
 def check(repo: Path, rev: str | None = None) -> list[str]:
     violations = []
     lab_bytes = 0
     entries = tracked_entries(repo, rev)
     violations.extend(map_violations(repo, entries))
+    violations.extend(r9_violations(repo, entries))
     for mode, sha, path in entries:
         if mode not in REGULAR_MODES:
             violations.append(f"{path}: mode {mode} is not a regular file")
@@ -415,7 +446,8 @@ def check(repo: Path, rev: str | None = None) -> list[str]:
         cap = doc_cap(path)
         if cap is None:
             if not any(matches(path, pattern) for pattern in LAYOUT) and not WINDOW_FILE.fullmatch(path):
-                violations.append(f"{path}: not in repository layout allowlist")
+                hint = ": a new Go package goes into GO_PACKAGES with its ADR (R9)" if path.endswith(".go") else ""
+                violations.append(f"{path}: not in repository layout allowlist{hint}")
             continue
         data = blob(repo, sha)
         lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)

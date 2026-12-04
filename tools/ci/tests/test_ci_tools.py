@@ -251,6 +251,23 @@ class DocsBudgetTest(unittest.TestCase):
             git(repo, "add", name)
         return tmp
 
+    def test_go_package_needs_its_adr_naming_an_existing_tool(self):
+        go = "package x\n"
+        listed = dict(docs_budget.GO_PACKAGES, **{"internal/newpkg": 88})
+        alt = "# 0088\n\n## Alternatives considered\n\n%s\n## Consequences\n\nx\n"
+        with mock.patch.object(docs_budget, "GO_PACKAGES", listed), \
+                mock.patch.object(docs_budget, "LAYOUT", docs_budget.LAYOUT + ("internal/newpkg/*.go",)):
+            for line, code in (("- Existing tool: Foo https://foo.example: needs a server", 0),
+                               ("- Existing tool: none found (searched: pkg.go.dev, GitHub)", 0),
+                               ("- A design of our own: simpler", 1), ("", 1)):
+                files = {"internal/newpkg/x.go": go, "adr/0088-new.md": alt % line}
+                with self.subTest(line=line), self._repo_with(files) as tmp:
+                    self.assertEqual(docs_budget.main(["--repo", tmp]), code)
+            with self._repo_with({"internal/newpkg/x.go": go}) as tmp:  # its ADR is not tracked
+                self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
+        with self._repo_with({"internal/unlisted/x.go": go}) as tmp:  # a package not in GO_PACKAGES
+            self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
+
     def test_allowlisted_paths_pass(self):
         files = {"adr/0001-x.md": "b\n", "tools/ci/x.py": "c\n", "LICENSE": "d\n"}
         with self._repo_with(files) as tmp:
