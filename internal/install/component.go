@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -95,3 +96,13 @@ func (c component) createDirs(host *os.Root, absent map[string]bool) error {
 	}
 	return nil
 }
+
+// target is where one file of a component goes and its mode.
+type target struct {
+	name, dest string
+	mode       fs.FileMode
+}
+
+var unitProps = []string{"Id", "ActiveState", "DropInPaths", "FragmentPath"}
+
+const unitDir = "/etc/systemd/system/"
