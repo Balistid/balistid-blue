@@ -80,7 +80,7 @@ pull request or STATUS.md (ADR 0001, amended in the pull request that added this
 | 0071 | in force | The range trusts the guest image it builds |
 | 0072 | dormant | Alarm delivery in local mode shown at the witness install; no witness exists |
 | 0073 | amended 0076 | The collector records per-unit CPU; the 7-day computation was never built |
-| 0074 | amended 0082 | The started record carries kernel; balistid-install knows the judge component |
+| 0074 | amended 0082, 0089 | The started record carries kernel; the judge component is retired (0089) |
 | 0075 | amended 0076 | 9.5 is stopped; passing it never closes floor 0 |
 | 0076 | amended 0083 | Floor 1 first: the floor-0 recorder stays frozen with 43 metrics unmet |
 | 0077 | amended 0078, 0079, 0086 | The judge's job, import, table and verify commands and window rules |
@@ -88,10 +88,11 @@ pull request or STATUS.md (ADR 0001, amended in the pull request that added this
 | 0079 | amended 0080, 0086 | The judge re-implements the runner's window contract with strict decoding |
 | 0080 | amended 0086 | eq and contains compare strings as Laurel decodes them |
 | 0081 | in force | range-kvm skips prose-only pull requests; push and the weekly run always build |
-| 0082 | in force | balistid-judge writes state.json and exec.jsonl; view builds the agent process tree |
+| 0082 | superseded by 0089 | balistid-judge wrote state.json and exec.jsonl; retired, its input ended |
 | 0083 | amended 0084 | Laurel writes one rotated 512 MiB file with the session id on the host |
 | 0084 | in force | balistid status record answers whether Laurel's file is written now |
 | 0085 | amended 0087 | Decoys report a read to the phone in shadow, with a daily test and a random topic |
 | 0086 | in force | The pilot's data lives in the lab repository; Blue keeps the judge and its test windows |
 | 0087 | in force | Traverse-only ACL set by the maintainer, open and perm=wa rules, inode matching |
 | 0088 | in force | Every Go package names its ADR in docs_budget; ADRs from 0088 name the existing tool (R9) |
+| 0089 | in force | The host judge is retired; floor 0's loss and reconnect metrics wait with the other 23 |

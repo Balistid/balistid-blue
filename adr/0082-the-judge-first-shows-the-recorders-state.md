@@ -1,6 +1,6 @@
 # 0082 — The judge first shows the recorder's state and what ran under agents
 
-- Status: proposed (accepted when merged with the maintainer's approval)
+- Status: superseded by 0089
 - Date: 2026-11-28
 - Decided-by: jvc0n (2026-11-28: the plan of step S1 in session; the narrowed claims by approving this change)
 - Agent: claude/fable-5.2
