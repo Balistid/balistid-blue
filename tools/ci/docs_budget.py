@@ -31,7 +31,7 @@ EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|
 NEW_PACKAGES: dict[str, int] = {}
 LEGACY_PACKAGES: dict[str, int] = {
     "cmd/balistid": 48, "cmd/balistid-auditstat": 38, "cmd/balistid-collector": 16, "cmd/balistid-decoy": 85,
-    "cmd/balistid-install": 53, "cmd/balistid-judge": 74, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
+    "cmd/balistid-install": 53, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
     "cmd/balistid-pi": 31, "cmd/balistid-range": 9, "cmd/balistid-range-guest": 9, "cmd/balistid-relay": 26,
     "cmd/balistid-runner": 11, "internal/anchor": 27, "internal/auditstat": 38, "internal/buildinfo": 3,
     "internal/collector": 16, "internal/cosign": 29, "internal/decoy": 85, "internal/detect": 77, "internal/entry": 26,
@@ -104,8 +104,6 @@ LAYOUT: tuple[str, ...] = (
     "deploy/runner/balistid-runner-tick.timer",
     # Gone since ADR 0058; --range checks older trees with this list, so the entry leaves after that merge.
     "deploy/runner/install",
-    # The judge, started by hand as the collector's uid, by exact name (ADR 0074).
-    "deploy/judge/balistid-judge.service",
     # Decoys on the host, by exact name (ADR 0085).
     "deploy/decoy/sysusers.conf",
     "deploy/decoy/tmpfiles.conf",

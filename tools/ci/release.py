@@ -55,7 +55,6 @@ COMPONENTS = {
         "laurel-config.toml": "deploy/laurel/host.toml",
         "sysctl.conf": "deploy/sysctl/balistid.conf",
     }),
-    "judge": (("balistid-judge",), {"balistid-judge.service": "deploy/judge/balistid-judge.service"}),
     "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }

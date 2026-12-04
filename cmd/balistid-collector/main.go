@@ -116,7 +116,7 @@ func openStore(dir string, reserve int64) func(context.Context) (collector.Store
 	}
 }
 
-// started is the started record's info; the judge reads the kernel there and takes "" as UNKNOWN (ADR 0074).
+// started is the started record's info: the kernel, "" read as UNKNOWN (ADR 0074).
 func started(boot, rules string) map[string]string {
 	return map[string]string{"version": buildinfo.String(), "boot_id": boot, "rule_version": rules,
 		"kernel": procLine(os.ReadFile("/proc/sys/kernel/osrelease"))}

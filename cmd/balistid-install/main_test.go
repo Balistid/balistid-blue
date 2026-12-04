@@ -15,7 +15,7 @@ import (
 	"github.com/Balistid/balistid-blue/internal/install"
 )
 
-// Anything but the five subcommands with their arguments is a usage error, and recorder, judge, runner and decoy refuse
+// Anything but the four subcommands with their arguments is a usage error, and recorder, runner and decoy refuse
 // without root before they read anything; no case here reaches the host.
 func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 	dir := t.TempDir()
@@ -35,9 +35,7 @@ func TestRunRefusesUsageAndAnUnprivilegedRunner(t *testing.T) {
 		"recorder without dir":  {[]string{"recorder"}, 2},
 		"recorder, extra words": {[]string{"recorder", dir, "SHA256:x", "more"}, 2},
 		"recorder not as root":  {[]string{"recorder", dir}, 1},
-		"judge without dir":     {[]string{"judge"}, 2},
-		"judge, extra words":    {[]string{"judge", dir, "SHA256:x", "more"}, 2},
-		"judge not as root":     {[]string{"judge", dir}, 1},
+		"judge is gone":         {[]string{"judge", dir}, 2},
 		"decoy without user":    {[]string{"decoy", dir}, 2},
 		"decoy, extra words":    {[]string{"decoy", dir, "maint", "SHA256:x", "more"}, 2},
 		"decoy not as root":     {[]string{"decoy", dir, "maint"}, 1},
@@ -128,8 +126,7 @@ func TestInstallsRefuseWithoutRootSayingSo(t *testing.T) {
 	dir := t.TempDir()
 	for _, euid := range []int{1000, 1, -1} {
 		for _, args := range [][]string{{"decoy", dir, "maint"}, {"decoy", dir, "maint", "SHA256:x"},
-			{"runner", dir, "maint"}, {"runner", dir, "maint", "SHA256:x"}, {"recorder", dir}, {"recorder", dir, "SHA256:x"},
-			{"judge", dir}, {"judge", dir, "SHA256:x"}} {
+			{"runner", dir, "maint"}, {"runner", dir, "maint", "SHA256:x"}, {"recorder", dir}, {"recorder", dir, "SHA256:x"}} {
 			want := "balistid-install: " + args[0] + " installs as root only\n"
 			if code, out, errs := output(t, args, euid); code != 1 || out != "" || errs != want {
 				t.Errorf("euid %d, %q: exit %d, stdout %q, stderr %q", euid, args, code, out, errs)
@@ -150,7 +147,7 @@ func TestRunUsesTheInstallPackage(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	for name, pair := range map[string][2]any{
 		"check": {hostInstallers.check, install.Check}, "recorder": {hostInstallers.recorder, install.Recorder},
-		"judge": {hostInstallers.judge, install.Judge}, "decoy": {hostInstallers.decoy, install.Decoy},
+		"decoy":  {hostInstallers.decoy, install.Decoy},
 		"runner": {hostInstallers.runner, install.Runner},
 	} {
 		if pair[0] == nil || ptr(pair[0]) != ptr(pair[1]) {
@@ -213,10 +210,6 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 			got(ctx, cfg, "recorder", d, f)
 			return err
 		},
-		judge: func(ctx context.Context, cfg install.Config, d, f string) error {
-			got(ctx, cfg, "judge", d, f)
-			return err
-		},
 		decoy: func(ctx context.Context, cfg install.Config, d, u, f string) (bool, error) {
 			got(ctx, cfg, "decoy", d, u, f)
 			return loaded, err
@@ -262,8 +255,6 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 		{"recorder", home, []string{"recorder", dir, fp}, false,
 			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
 			"balistid-install: " + install.RecorderNotice + "\n"},
-		{"judge", home, []string{"judge", dir, fp}, false,
-			"installed, nothing enabled or started. To judge: systemctl start balistid-judge; results are in /var/lib/balistid/judge.\n", ""},
 		{"runner", home, []string{"runner", dir, user, fp}, false,
 			"installed. As the maintainer: copy the commit's .git/objects into /var/lib/balistid/objects/.git/objects;\n" +
 				"then as root: systemctl start balistid-runner-build && systemctl enable --now balistid-runner-tick.timer\n", ""},

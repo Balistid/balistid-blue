@@ -1,5 +1,5 @@
 // Command balistid-install installs a Balistid Blue component only from a release whose MANIFEST the maintainer
-// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder`, `judge`, `runner` and `decoy`
+// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder`, `runner` and `decoy`
 // install as root.
 package main
 
@@ -13,8 +13,8 @@ import (
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
-const usage = "usage: balistid-install verify recorder|judge|runner|decoy <dir> [<fingerprint>] | " +
-	"balistid-install recorder <dir> [<fingerprint>] | balistid-install judge <dir> [<fingerprint>] | " +
+const usage = "usage: balistid-install verify recorder|runner|decoy <dir> [<fingerprint>] | " +
+	"balistid-install recorder <dir> [<fingerprint>] | " +
 	"balistid-install runner <dir> <maintainer> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
@@ -49,12 +49,11 @@ func decoyTraverse(home string) string {
 type installers struct {
 	check    func(ctx context.Context, cfg install.Config, name, dir, fingerprint string) (install.Release, error)
 	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
-	judge    func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
 	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
 	runner   func(ctx context.Context, cfg install.Config, dir, maintainer, fingerprint string) error
 }
 
-var hostInstallers = installers{check: install.Check, recorder: install.Recorder, judge: install.Judge,
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder,
 	decoy: install.Decoy, runner: install.Runner}
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
@@ -90,16 +89,6 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			return 1 // Recorder logged the reason
 		}
 		fmt.Println("installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.")
-		return 0
-	case len(args) >= 2 && len(args) <= 3 && args[0] == "judge":
-		if euid != 0 {
-			fmt.Fprintln(os.Stderr, "balistid-install: judge installs as root only")
-			return 1
-		}
-		if in.judge(ctx, cfg, args[1], optional(args, 2)) != nil {
-			return 1 // Judge logged the reason
-		}
-		fmt.Println("installed, nothing enabled or started. To judge: systemctl start balistid-judge; results are in /var/lib/balistid/judge.")
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "decoy":
 		if euid != 0 {
