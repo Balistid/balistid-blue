@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -54,3 +55,5 @@ func pemText(size int) []byte {
 	}
 	return fmt.Appendf(nil, "-----BEGIN PRIVATE KEY-----\n%s%s\n-----END PRIVATE KEY-----\n", lines.String(), body)
 }
+
+var maintainerName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

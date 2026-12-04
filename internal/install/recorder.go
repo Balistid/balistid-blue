@@ -532,3 +532,5 @@ func writeLedgerKey(host *os.Root) error {
 	}
 	return nil
 }
+
+const stateDir = "var/lib/balistid"
