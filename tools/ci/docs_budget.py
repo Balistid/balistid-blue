@@ -21,12 +21,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Every Go package and the ADR that chose it (R9): a package not listed is not in the layout. An ADR from R9_FROM on
-# names, in its Alternatives, the existing tool it weighed: "- Existing tool: <name> <url>: <why not>" or
-# "- Existing tool: none found (searched: ...)". The packages of older ADRs are covered by ADR 0088.
+# Every Go package and the ADR that chose it (R9): a package not listed is not in the layout. A new package goes into
+# NEW_PACKAGES with an ADR from R9_FROM on, which names in its Alternatives the existing tool it weighed:
+# "- Existing tool: <name> <url>: <why not>" or "- Existing tool: none found (searched: ...)". LEGACY_PACKAGES are
+# the packages of 2026-12-04, covered by ADR 0088; that list only shrinks (LEGACY_MAX).
 R9_FROM = 88
-EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.*: \S.*)$", re.M)
-GO_PACKAGES: dict[str, int] = {
+LEGACY_MAX = 35
+EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.* https?://\S+: \S.*)$", re.M)
+NEW_PACKAGES: dict[str, int] = {}
+LEGACY_PACKAGES: dict[str, int] = {
     "cmd/balistid": 48, "cmd/balistid-auditstat": 38, "cmd/balistid-collector": 16, "cmd/balistid-decoy": 85,
     "cmd/balistid-install": 53, "cmd/balistid-judge": 74, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
     "cmd/balistid-pi": 31, "cmd/balistid-range": 9, "cmd/balistid-range-guest": 9, "cmd/balistid-relay": 26,
@@ -36,6 +39,7 @@ GO_PACKAGES: dict[str, int] = {
     "internal/rangerun": 11, "internal/rangevm": 9, "internal/rawrecord": 5, "internal/relay": 26, "internal/shard": 5,
     "internal/status": 48, "internal/store": 5, "internal/unixsock": 7, "internal/watch": 31, "internal/wholefile": 3,
 }
+GO_PACKAGES = {**LEGACY_PACKAGES, **NEW_PACKAGES}
 
 # Prose: (pattern, max lines). Byte cap is lines * BYTES_PER_LINE.
 DOCS: tuple[tuple[str, int], ...] = (
@@ -81,12 +85,8 @@ LAYOUT: tuple[str, ...] = (
     ".golangci.yml",
     *(f"{package}/*.go" for package in GO_PACKAGES),
     *(f"{package}/*/*.go" for package in GO_PACKAGES if package.startswith("internal/")),
-    "cmd/*/testdata/*.json",
-    "cmd/*/testdata/*.jsonl",
-    "internal/*/testdata/*.json",
-    "internal/*/testdata/*.jsonl",
-    "internal/*/*/testdata/*.json",
-    "internal/*/*/testdata/*.jsonl",
+    *(f"{package}/testdata/*.{ext}" for package in GO_PACKAGES for ext in ("json", "jsonl")),
+    *(f"{package}/*/testdata/*.{ext}" for package in GO_PACKAGES if package.startswith("internal/") for ext in ("json", "jsonl")),
     "packaging/*/PKGBUILD",
     "deploy/audit/*.rules",
     "deploy/auditd/auditd.conf",
@@ -388,8 +388,12 @@ def map_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]
 def r9_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]:
     adrs = {int(m[1]): sha for _, sha, path in entries if (m := re.fullmatch(r"adr/(\d{4})-[a-z0-9-]+\.md", path))}
     violations = []
-    for package, number in GO_PACKAGES.items():
+    if len(LEGACY_PACKAGES) > LEGACY_MAX:
+        violations.append(f"LEGACY_PACKAGES: {len(LEGACY_PACKAGES)} > {LEGACY_MAX}; a new package goes into NEW_PACKAGES")
+    violations += [f"{p}: a legacy package names ADR {n:04d}, which is new" for p, n in LEGACY_PACKAGES.items() if n >= R9_FROM]
+    for package, number in NEW_PACKAGES.items():
         if number < R9_FROM:
+            violations.append(f"{package}: a new package needs an ADR from {R9_FROM:04d} on, not {number:04d} (R9)")
             continue
         if number not in adrs:
             violations.append(f"{package}: its ADR {number:04d} is not tracked")
@@ -446,7 +450,7 @@ def check(repo: Path, rev: str | None = None) -> list[str]:
         cap = doc_cap(path)
         if cap is None:
             if not any(matches(path, pattern) for pattern in LAYOUT) and not WINDOW_FILE.fullmatch(path):
-                hint = ": a new Go package goes into GO_PACKAGES with its ADR (R9)" if path.endswith(".go") else ""
+                hint = ": a new Go package goes into NEW_PACKAGES with its ADR (R9)" if path.endswith(".go") else ""
                 violations.append(f"{path}: not in repository layout allowlist{hint}")
             continue
         data = blob(repo, sha)

@@ -14,9 +14,10 @@ line in 0000 asks for it, but nothing checks it, and `docs_budget.py` let any `c
 
 ## Decision
 
-1. `docs_budget.py` lists every Go package with the number of the ADR that chose it (`GO_PACKAGES`). A Go file in a
-   package that is not listed is outside the layout. An internal package's subpackages inherit its entry.
-2. An ADR numbered 0088 or later that a package names carries, in its Alternatives, a line
+1. `docs_budget.py` lists every Go package with the number of the ADR that chose it. A Go file or a testdata file
+   in a package that is not listed is outside the layout. An internal package's subpackages inherit its entry.
+2. The packages of 2026-12-04 are `LEGACY_PACKAGES`, a list that only shrinks (`LEGACY_MAX`). A new package goes into
+   `NEW_PACKAGES` with an ADR numbered 0088 or later, which carries in its Alternatives a line
    `- Existing tool: <name> <url>: <why not>` or `- Existing tool: none found (searched: <where>)`. CI fails without it.
 3. Older ADRs are not edited, because most of them are at the 60-line cap. For the five gaps, this ADR records what
    was not weighed then:
