@@ -26,12 +26,12 @@ from pathlib import Path
 # "- Existing tool: <name> <url>: <why not>" or "- Existing tool: none found (searched: ...)". LEGACY_PACKAGES are
 # the packages of 2026-12-04, covered by ADR 0088; that list only shrinks (LEGACY_MAX).
 R9_FROM = 88
-LEGACY_MAX = 35
+LEGACY_MAX = 34
 EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.* https?://\S+: \S.*)$", re.M)
 NEW_PACKAGES: dict[str, int] = {}
 LEGACY_PACKAGES: dict[str, int] = {
     "cmd/balistid": 48, "cmd/balistid-auditstat": 38, "cmd/balistid-collector": 16, "cmd/balistid-decoy": 85,
-    "cmd/balistid-install": 53, "cmd/balistid-judge": 74, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
+    "cmd/balistid-install": 53, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,
     "cmd/balistid-pi": 31, "cmd/balistid-range": 9, "cmd/balistid-range-guest": 9, "cmd/balistid-relay": 26,
     "cmd/balistid-runner": 11, "internal/anchor": 27, "internal/auditstat": 38, "internal/buildinfo": 3,
     "internal/collector": 16, "internal/cosign": 29, "internal/decoy": 85, "internal/detect": 77, "internal/entry": 26,
@@ -45,7 +45,7 @@ GO_PACKAGES = {**LEGACY_PACKAGES, **NEW_PACKAGES}
 DOCS: tuple[tuple[str, int], ...] = (
     ("README.md", 120),
     ("SECURITY.md", 60),
-    ("THREAT_MODEL.md", 127),  # ADR 0014, 0049, 0077, 0082, 0083
+    ("THREAT_MODEL.md", 123),  # ADR 0014, 0049, 0077, 0083, 0089
     ("ENGINEERING.md", 160),
     ("CLAUDE.md", 80),
     ("AGENTS.md", 60),
@@ -104,8 +104,6 @@ LAYOUT: tuple[str, ...] = (
     "deploy/runner/balistid-runner-tick.timer",
     # Gone since ADR 0058; --range checks older trees with this list, so the entry leaves after that merge.
     "deploy/runner/install",
-    # Gone since ADR 0089 (the judge); --range checks older trees with this list, so the entry leaves after that merge.
-    "deploy/judge/balistid-judge.service",
     # Decoys on the host, by exact name (ADR 0085).
     "deploy/decoy/sysusers.conf",
     "deploy/decoy/tmpfiles.conf",
