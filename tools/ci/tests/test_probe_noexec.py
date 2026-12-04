@@ -44,9 +44,10 @@ class ProbeArgsTest(unittest.TestCase):
         self.assertIn("RuntimeDirectory=balistid-ledger", p)
         self.assertNotIn("/var/tmp", probe_noexec.run_args(units()["balistid-ledger.service"])[1])
 
-    def test_the_judge_reads_the_store_read_only(self):
-        p = props(probe_noexec.run_args(units()["balistid-judge.service"])[0])
-        self.assertIn("ReadOnlyPaths=/var/lib/balistid/collector", p)
+    def test_a_read_only_path_stays_read_only(self):
+        # The decoys are the one unit with ReadOnlyPaths=; the probe must mount them as the unit does.
+        p = props(probe_noexec.run_args(units()["balistid-decoy.service"])[0])
+        self.assertIn("ReadOnlyPaths=/var/lib/balistid-decoy -/var/log/laurel", p)
 
     def test_every_control_puts_back_one_hole(self):
         labels = [label for label, _, _ in probe_noexec.controls()]

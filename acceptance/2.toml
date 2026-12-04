@@ -6,7 +6,7 @@
 
 [meta]
 floor = 2
-status = "proposed"          # approved with the pull request that adds this file
+status = "closed"            # ADR 0089: measured once on 2026-11-28, the probes missed; the host judge is retired
 note = "A miss blocks using the assignment of runs to agents in the next step; state.json, the recorder's state, is reported whatever the metrics give."
 
 [[metric]]

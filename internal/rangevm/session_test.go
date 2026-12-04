@@ -1479,7 +1479,7 @@ func TestImageServicesAreScoredOrUnscored(t *testing.T) {
 	}
 	for _, path := range deployed {
 		src := strings.TrimPrefix(path, "../../")
-		if strings.HasPrefix(src, "deploy/runner/") || src == "deploy/judge/balistid-judge.service" {
+		if strings.HasPrefix(src, "deploy/runner/") {
 			continue
 		}
 		scored := ExposureUnits()[filepath.Base(src)] != AuditstatUnits()[filepath.Base(src)]
