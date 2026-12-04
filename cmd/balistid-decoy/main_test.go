@@ -60,7 +60,7 @@ func stopped() context.Context {
 
 func TestRunRefusesOtherArguments(t *testing.T) {
 	h, stderr := testHost(t)
-	for _, args := range [][]string{{"serve"}, {"probe"}, {"probe", "a", "b"}, {"-h"}, {"x", testNonce}} {
+	for _, args := range [][]string{{"serve"}, {"probe"}, {"probe", "a", "b"}, {"-h"}, {"x", testNonce}, {"sleep", "x"}} {
 		stderr.Reset()
 		if got := run(t.Context(), args, h); got != 2 || !strings.Contains(stderr.String(), "usage: balistid-decoy") {
 			t.Errorf("%q: exit %d, log %s", args, got, stderr)
@@ -114,7 +114,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 	}
 	c := config(h, st, send)
 	switch {
-	case !reflect.DeepEqual(c.State, st), c.Log != h.log, c.Bin != h.bin, c.Send != send, c.Cursor != h.cursor:
+	case !reflect.DeepEqual(c.State, st), c.Log != h.log, c.Bin != h.bin, c.Send != send, c.Cursor != h.cursor,
+		c.Heartbeat != send: // the dead-man goes to the same topic as the alarms (ADR 0091)
 		t.Errorf("config %+v", c)
 	case c.UID != os.Getuid(): // the probe's records are told apart by the service's own uid
 		t.Errorf("uid %d, runs as %d", c.UID, os.Getuid())
@@ -269,5 +270,41 @@ func TestHostOfTheMachine(t *testing.T) {
 	}
 	if hostOf("x", "").cursor != "" {
 		t.Fatal("a cursor without a StateDirectory")
+	}
+}
+
+type schedule struct{ text, sequence, in string }
+
+type scheduled []schedule
+
+func (s *scheduled) Schedule(_ context.Context, text, sequence, in string) error {
+	*s = append(*s, schedule{text, sequence, in})
+	return nil
+}
+
+// Before a suspend the dead-man is pushed to the longest delay under its own sequence, so a night asleep sends nothing.
+func TestSleepPushesTheDeadmanToThreeDays(t *testing.T) {
+	var got scheduled
+	if err := sleepWith(t.Context(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (scheduled{{decoy.DeadmanText, decoy.DeadmanSequence, "3d"}}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("scheduled %+v, want %+v", got, want)
+	}
+}
+
+func TestRunSleepStopsWithoutItsTopicOrNtfy(t *testing.T) {
+	h, stderr := testHost(t)
+	if err := os.Remove(h.topic); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t.Context(), []string{"sleep"}, h); got != 1 || !strings.Contains(stderr.String(), `"msg":"decoy stopped"`) {
+		t.Fatalf("no topic: exit %d, log %s", got, stderr)
+	}
+	h, stderr = testHost(t) // a topic, but ntfy at a closed port: the schedule fails and says so
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if got := run(ctx, []string{"sleep"}, h); got != 1 || !strings.Contains(stderr.String(), `"msg":"decoy stopped"`) {
+		t.Fatalf("no ntfy: exit %d, log %s", got, stderr)
 	}
 }

@@ -43,11 +43,11 @@ var statusUnits = []string{
 
 // statusOther are the balistid units of the image that are not floor-0 units of the host: the range's own, the
 // Pi's (on the host only in local mode, ADR 0043), the suspend announcement, a oneshot of sleep.target, and the
-// decoys' (ADR 0085), in the image for its exposure score only.
+// decoys' and their sleep oneshot (ADR 0085, 0091), in the image for their exposure score only.
 func statusOther(unit string) bool {
 	return strings.HasPrefix(unit, "balistid-range-") || unit == "balistid-pi.service" ||
 		unit == "balistid-pi-failed.service" || unit == "balistid-announce-suspend.service" ||
-		unit == "balistid-decoy.service"
+		unit == "balistid-decoy.service" || unit == "balistid-decoy-sleep.service"
 }
 
 // StatusUnits are the floor-0 units the trial breaks and checks active.

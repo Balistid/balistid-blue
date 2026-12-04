@@ -67,10 +67,12 @@ func run(ctx context.Context, args []string, h host) int {
 	switch {
 	case len(args) == 0:
 		err = serve(ctx, h)
+	case len(args) == 1 && args[0] == "sleep":
+		err = sleep(ctx, h)
 	case len(args) == 2 && args[0] == "probe":
 		err = decoy.Probe(ctx, h.state, h.owner, args[1], os.Stdout) //nolint:gosec // G602: this case holds only when len(args) == 2
 	default:
-		log.Error("usage: balistid-decoy [probe <nonce>]")
+		log.Error("usage: balistid-decoy [sleep | probe <nonce>]")
 		return 2
 	}
 	if err != nil {
@@ -99,9 +101,28 @@ func serve(ctx context.Context, h host) error {
 	return decoy.Run(ctx, config(h, st, send)) //nolint:wrapcheck // as above
 }
 
-func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
+func config(h host, st decoy.State, send *decoy.Ntfy) decoy.Config {
 	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
-		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor}
+		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor, Heartbeat: send}
+}
+
+// sleep runs from the sleep unit before a suspend: the dead-man waits decoy.SleepIn instead of decoy.DeadmanIn, and
+// the service's first heartbeat after the resume brings it back (ADR 0091).
+func sleep(ctx context.Context, h host) error {
+	topic, err := decoy.LoadTopic(h.topic, h.owner)
+	if err != nil {
+		return err //nolint:wrapcheck // decoy errors carry their context
+	}
+	send, err := decoy.NewNtfy(h.base, topic, newClient())
+	if err != nil {
+		return err //nolint:wrapcheck // as above
+	}
+	return sleepWith(ctx, send)
+}
+
+// sleepWith schedules the dead-man for decoy.SleepIn under its one sequence, replacing the waiting heartbeat.
+func sleepWith(ctx context.Context, s decoy.Scheduler) error {
+	return s.Schedule(ctx, decoy.DeadmanText, decoy.DeadmanSequence, decoy.SleepIn) //nolint:wrapcheck // decoy errors carry their context
 }
 
 // cursorDir is the unit's one StateDirectory: systemd sets $STATE_DIRECTORY to its absolute path. Anything else, a

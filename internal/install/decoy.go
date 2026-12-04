@@ -28,6 +28,7 @@ import (
 var decoyTable = []target{
 	{"balistid-decoy", "usr/local/lib/balistid/balistid-decoy", 0o755},
 	{"balistid-decoy.service", "etc/systemd/system/balistid-decoy.service", 0o644},
+	{"balistid-decoy-sleep.service", "etc/systemd/system/balistid-decoy-sleep.service", 0o644},
 	{"sysusers.conf", "etc/sysusers.d/balistid-decoy.conf", 0o644},
 	{"tmpfiles.conf", "etc/tmpfiles.d/balistid-decoy.conf", 0o644},
 	{signersName, path.Join(signersDir, signersName), 0o644},
@@ -36,7 +37,7 @@ var decoyTable = []target{
 
 // decoyComponent's own directory comes from its tmpfiles.conf, root:balistid-decoy 0750: createDirs makes root:root.
 var decoyComponent = component{name: "decoy", table: decoyTable,
-	units:    []string{"balistid-decoy.service"},
+	units:    []string{"balistid-decoy.service", "balistid-decoy-sleep.service"},
 	trusted:  []string{"etc/systemd/system", "usr/local/lib", "var/lib", rulesDir},
 	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
 	tmpfiles: []string{"tmpfiles.conf"}, tmpRoot: decoyDir}
@@ -162,7 +163,8 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service",
+		"balistid-decoy-sleep.service"}); err != nil {
 		return err
 	}
 	return c.writeInstaller(host, r)

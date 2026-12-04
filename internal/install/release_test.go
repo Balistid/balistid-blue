@@ -105,7 +105,7 @@ func TestRecorderInstallsWhatReleasePyWrites(t *testing.T) {
 func TestDecoyInstallsWhatReleasePyWrites(t *testing.T) {
 	h, s := newDecoyHost(t)
 	sources := map[string]string{}
-	for _, name := range []string{"balistid-decoy.service", "sysusers.conf", "tmpfiles.conf"} {
+	for _, name := range []string{"balistid-decoy.service", "balistid-decoy-sleep.service", "sysusers.conf", "tmpfiles.conf"} {
 		sources[name] = "deploy/decoy/" + name
 	}
 	publishFromReleasePy(t, h, decoyComponent, sources, map[string][]byte{"tmpfiles.conf": decoyFiles(nil)["tmpfiles.conf"]})

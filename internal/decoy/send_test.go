@@ -24,6 +24,7 @@ type phone struct {
 	plan []int
 	got  []string
 	path []string
+	hdr  []string // each post's X-Sequence-ID and In, "seq/in"
 	ch   chan string
 	hook func(body string) // runs before the answer, outside the lock
 }
@@ -40,6 +41,7 @@ func newPhone(t *testing.T, plan ...int) *phone {
 		}
 		p.got = append(p.got, string(body))
 		p.path = append(p.path, r.Method+" "+r.URL.Path)
+		p.hdr = append(p.hdr, r.Header.Get("X-Sequence-ID")+"/"+r.Header.Get("In"))
 		hook := p.hook
 		p.mu.Unlock()
 		if hook != nil {
@@ -269,5 +271,44 @@ func TestNtfyWaitsItsBackoff(t *testing.T) {
 func TestNewNtfyTakesAnyTimeout(t *testing.T) {
 	if _, err := NewNtfy(NtfyURL, testTopic, &http.Client{Timeout: time.Nanosecond}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The dead-man's schedule carries its sequence and delay as ntfy's headers; an alarm carries neither, so it is never
+// held back or replaced.
+func TestScheduleSetsSequenceAndDelayAndSendSetsNeither(t *testing.T) {
+	p := newPhone(t)
+	n := p.sender(t)
+	if err := n.Schedule(t.Context(), DeadmanText, DeadmanSequence, DeadmanIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Send(t.Context(), "shadow: decoy 1 touched"); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if want := []string{"balistid-deadman/30m", "/"}; !slices.Equal(p.hdr, want) {
+		t.Fatalf("headers %q, want %q", p.hdr, want)
+	}
+	if !slices.Equal(p.got, []string{DeadmanText, "shadow: decoy 1 touched"}) {
+		t.Fatalf("bodies %q", p.got)
+	}
+}
+
+func TestScheduleRetriesLikeSendAndRefusesBadHeaders(t *testing.T) {
+	p := newPhone(t, http.StatusServiceUnavailable)
+	n := p.sender(t)
+	if err := n.Schedule(t.Context(), DeadmanText, DeadmanSequence, SleepIn); err != nil {
+		t.Fatalf("a 503 then 200: %v", err)
+	}
+	for _, tc := range [][2]string{{"", "30m"}, {"Deadman", "30m"}, {"balistid-deadman\r\nX: y", "30m"},
+		{DeadmanSequence, ""}, {DeadmanSequence, "0m"}, {DeadmanSequence, "30s"}, {DeadmanSequence, "30m\r\nX: y"},
+		{DeadmanSequence, "tomorrow"}} {
+		if err := n.Schedule(t.Context(), DeadmanText, tc[0], tc[1]); err == nil {
+			t.Errorf("sequence %q, in %q: accepted", tc[0], tc[1])
+		}
+	}
+	if got := len(p.posts()); got != 2 {
+		t.Fatalf("%d posts, want the 503 and its retry only", got)
 	}
 }

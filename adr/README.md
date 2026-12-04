@@ -97,3 +97,4 @@ pull request or STATUS.md (ADR 0001, amended in the pull request that added this
 | 0088 | in force | Every Go package names its ADR in docs_budget; ADRs from 0088 name the existing tool (R9) |
 | 0089 | in force | The host judge is retired; floor 0's loss and reconnect metrics wait with the other 23 |
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
+| 0091 | in force | A dead-man message waits on ntfy for the decoys, every 15 min, three days over a suspend |

@@ -108,6 +108,7 @@ LAYOUT: tuple[str, ...] = (
     "deploy/decoy/sysusers.conf",
     "deploy/decoy/tmpfiles.conf",
     "deploy/decoy/balistid-decoy.service",
+    "deploy/decoy/balistid-decoy-sleep.service",
     # The maintainer's public signing key, the first install's trust anchor (ADR 0053, 0058).
     "deploy/install/allowed_signers",
     # Collector, by exact name (ADR 0016, 0017).

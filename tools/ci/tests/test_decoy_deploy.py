@@ -15,7 +15,7 @@ from test_runner_deploy import parse_unit
 REPO = Path(__file__).resolve().parents[3]
 DECOY = REPO / "deploy" / "decoy"
 BINARY = "/usr/local/lib/balistid/balistid-decoy"
-FILES = {"sysusers.conf", "tmpfiles.conf", "balistid-decoy.service"}
+FILES = {"sysusers.conf", "tmpfiles.conf", "balistid-decoy.service", "balistid-decoy-sleep.service"}
 FORBIDDEN = COLLECTOR_FORBIDDEN - {"SupplementaryGroups"}
 
 SERVICE_UNIT = {
@@ -75,6 +75,23 @@ SERVICE = {
                          "~@keyring memfd_create execveat process_vm_readv process_vm_writev"],
     "SystemCallErrorNumber": "EPERM",
 }
+# The sleep oneshot (ADR 0091): the service's sandbox minus what only the service needs (Laurel's group, the cursor,
+# the restart), the home hidden, and the binary's `sleep`; it runs before sleep.target.
+SLEEP_UNIT = {
+    "Description": ["Balistid Blue decoys: hold the dead-man message over a suspend"],
+    "Before": ["sleep.target"],
+}
+SLEEP = {k: v for k, v in SERVICE.items() if k not in {
+    "Restart", "RestartSec", "SupplementaryGroups", "StateDirectory", "StateDirectoryMode"}}
+SLEEP.update({
+    "Type": "oneshot",
+    "TimeoutStartSec": "20s",
+    "ExecStart": BINARY + " sleep",
+    "ReadOnlyPaths": "/var/lib/balistid-decoy",
+    "NoExecPaths": "/ /var/lib/balistid-decoy /tmp /var/tmp -/dev/shm",
+    "InaccessiblePaths": "/var/log/audit -/var/log/laurel -/etc/hosts",
+    "ProtectHome": "yes",
+})
 SYSUSERS = ["u balistid-decoy - \"Balistid Blue decoys\"", "g balistid-read -"]
 # The installer writes state.json, the topic and the test decoy into it; only the service's group reads them.
 TMPFILES = ["d /var/lib/balistid-decoy 0750 root balistid-decoy -"]
@@ -85,6 +102,17 @@ def unit_problems(text: str) -> list[str]:
     problems = [f"[{s}] {k}" for s, d in sections.items() for k in d if k in FORBIDDEN]
     want = {"Unit": SERVICE_UNIT, "Service": {k: v if isinstance(v, list) else [v] for k, v in SERVICE.items()},
             "Install": {"WantedBy": ["multi-user.target"]}}
+    for section in sorted(set(sections) | set(want)):
+        if sections.get(section) != want.get(section):
+            problems.append(f"[{section}] is not exactly the decided settings")
+    return problems
+
+
+def sleep_problems(text: str) -> list[str]:
+    sections = parse_unit(text)
+    problems = [f"[{s}] {k}" for s, d in sections.items() for k in d if k in COLLECTOR_FORBIDDEN]
+    want = {"Unit": SLEEP_UNIT, "Service": {k: v if isinstance(v, list) else [v] for k, v in SLEEP.items()},
+            "Install": {"WantedBy": ["sleep.target"]}}
     for section in sorted(set(sections) | set(want)):
         if sections.get(section) != want.get(section):
             problems.append(f"[{section}] is not exactly the decided settings")
@@ -126,3 +154,25 @@ class DecoyDeployTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecoySleepDeployTest(unittest.TestCase):
+    def text(self) -> str:
+        return (DECOY / "balistid-decoy-sleep.service").read_text()
+
+    def test_sleep_unit_has_exactly_the_decided_settings(self):
+        self.assertEqual(sleep_problems(self.text()), [])
+
+    def test_widened_sleep_unit_fails(self):
+        text = self.text()
+        for old, new in (
+            ("RestrictAddressFamilies=AF_INET AF_INET6", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"),
+            ("ProtectHome=yes", "ProtectHome=read-only"),
+            ("User=balistid-decoy", "User=root"),
+            ("ExecStart=/usr/local/lib/balistid/balistid-decoy sleep", "ExecStart=/usr/local/lib/balistid/balistid-decoy"),
+            ("Group=balistid-decoy", "Group=balistid-decoy\nSupplementaryGroups=balistid-read"),
+            ("WantedBy=sleep.target", "WantedBy=multi-user.target"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertTrue(sleep_problems(text.replace(old, new, 1)))

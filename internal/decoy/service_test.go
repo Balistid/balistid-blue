@@ -1484,3 +1484,74 @@ func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
 		t.Fatal("Run went on past a symlink in Laurel's place")
 	}
 }
+
+// scheduler is a fake Scheduler that keeps each call and fails while fail is set.
+type scheduler struct {
+	calls []string
+	fail  bool
+}
+
+func (s *scheduler) Schedule(_ context.Context, text, sequence, in string) error {
+	s.calls = append(s.calls, text+"|"+sequence+"|"+in)
+	if s.fail {
+		return errors.New("no answer")
+	}
+	return nil
+}
+
+// The dead-man is scheduled at the start and again every 15 minutes, never more often; a failed try is tried again
+// a minute later; alarms and the test are untouched by it.
+func TestHeartbeatSchedulesTheDeadmanEveryFifteenMinutes(t *testing.T) {
+	u := newUnit(t)
+	hb := &scheduler{}
+	u.s.c.Heartbeat = hb
+	const call = DeadmanText + "|" + DeadmanSequence + "|" + DeadmanIn
+	expect := func(why string, n int) {
+		t.Helper()
+		if len(hb.calls) != n {
+			t.Fatalf("%s: %d schedules, want %d: %q", why, len(hb.calls), n, hb.calls)
+		}
+		for _, c := range hb.calls {
+			if c != call {
+				t.Fatalf("%s: schedule %q, want %q", why, c, call)
+			}
+		}
+	}
+	u.tick(t)
+	expect("the start", 1)
+	u.clock.add(HeartbeatEvery - time.Second)
+	u.tick(t)
+	u.tick(t)
+	expect("within 15 minutes", 1)
+	u.clock.add(time.Second)
+	u.tick(t)
+	expect("after 15 minutes", 2)
+	hb.fail = true
+	u.clock.add(HeartbeatEvery)
+	u.tick(t)
+	u.clock.add(heartbeatRetry - time.Second)
+	u.tick(t)
+	expect("a failure is not retried at every tick", 3)
+	u.clock.add(time.Second)
+	u.tick(t)
+	expect("a failure is retried after a minute", 4)
+	hb.fail = false
+	u.clock.add(heartbeatRetry)
+	u.tick(t)
+	u.clock.add(HeartbeatEvery - time.Second)
+	u.tick(t)
+	expect("after the retry took, the next is 15 minutes on", 5)
+	if got := u.out.take(); len(got) != 0 {
+		t.Fatalf("the heartbeat sent an alarm: %q", got)
+	}
+}
+
+// The dead-man's text is the shadow's and carries no path, and its delays are ntfy's form.
+func TestDeadmanMessageAndDelays(t *testing.T) {
+	if DeadmanText != "shadow: heartbeat stopped" || strings.Contains(DeadmanText, "/") {
+		t.Fatalf("text %q", DeadmanText)
+	}
+	if DeadmanIn != "30m" || SleepIn != "3d" || HeartbeatEvery != 15*time.Minute {
+		t.Fatalf("in %q, sleep %q, every %v", DeadmanIn, SleepIn, HeartbeatEvery)
+	}
+}

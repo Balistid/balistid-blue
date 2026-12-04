@@ -51,7 +51,23 @@ type Config struct {
 	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
 	// keeps none, and a start begins at the file's end.
 	Cursor string
+	// Heartbeat holds the dead-man message on the server, scheduled again every HeartbeatEvery (ADR 0091); nil sends
+	// none.
+	Heartbeat Scheduler
 }
+
+// The dead-man (ADR 0091): one message waits on the server under DeadmanSequence, due DeadmanIn after it was last
+// scheduled. The running service schedules it again every HeartbeatEvery, so it arrives only when the service, the
+// machine or its network has been silent for DeadmanIn; before a suspend the sleep unit pushes it to SleepIn, the
+// longest ntfy keeps. A stop never cancels it: a cancel would be the off switch of whoever stops the service.
+const (
+	DeadmanSequence = "balistid-deadman"
+	DeadmanText     = "shadow: heartbeat stopped"
+	DeadmanIn       = "30m"
+	SleepIn         = "3d"
+	HeartbeatEvery  = 15 * time.Minute
+	heartbeatRetry  = time.Minute
+)
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
 // a decoy has a number.
@@ -88,6 +104,8 @@ type service struct {
 	failed    bool      // a send failed since the last test message ntfy accepted
 	lastByte  time.Time // when Laurel's file last gave a byte, or the start
 	saved     time.Time // when the cursor was last written
+	beat      time.Time // when the dead-man was last scheduled, zero before the first
+	beatTry   time.Time // when it was last tried, zero before the first
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -406,6 +424,7 @@ func (s *service) gap(ctx context.Context, cause string) {
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
+	s.heartbeat(ctx, now)
 	if now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
@@ -424,6 +443,22 @@ func (s *service) tick(ctx context.Context) {
 		s.next = nextTest(now)
 		s.start(ctx, now)
 	}
+}
+
+// heartbeat schedules the dead-man again when HeartbeatEvery has passed since it was last scheduled, at once after
+// the start; a failed try is logged and tried again after heartbeatRetry, while the waiting message still counts down.
+func (s *service) heartbeat(ctx context.Context, now time.Time) {
+	if s.c.Heartbeat == nil || !s.beat.IsZero() && now.Sub(s.beat) < HeartbeatEvery ||
+		!s.beatTry.IsZero() && now.Sub(s.beatTry) < heartbeatRetry {
+		return
+	}
+	s.beatTry = now
+	if err := s.c.Heartbeat.Schedule(ctx, DeadmanText, DeadmanSequence, DeadmanIn); err != nil {
+		slog.WarnContext(ctx, "decoy: heartbeat not scheduled", "rule_version", ruleVersion, "err", err)
+		return
+	}
+	slog.InfoContext(ctx, "decoy: heartbeat scheduled", "rule_version", ruleVersion, "in", DeadmanIn)
+	s.beat = now
 }
 
 // nextTest is the first testHour:00 UTC strictly after t, on the wall clock.

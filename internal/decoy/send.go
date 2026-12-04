@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -40,10 +41,34 @@ func NewNtfy(base, topic string, c *http.Client) (*Ntfy, error) {
 	return &Ntfy{url: base + topic, http: c, Backoff: []time.Duration{2 * time.Second, 10 * time.Second}}, nil
 }
 
+// Scheduler holds one message on the server, delivered only if it is not scheduled again before it is due: ntfy's
+// sequence ID replaces the waiting one (docs.ntfy.sh/publish, "Updating scheduled notifications"; ADR 0091).
+type Scheduler interface {
+	Schedule(ctx context.Context, text, sequence, in string) error
+}
+
 // Send posts text; every failed try is logged, and the last one's error returned.
 func (n *Ntfy) Send(ctx context.Context, text string) error {
+	return n.try(ctx, text, nil)
+}
+
+// Schedule posts text for delivery after in (ntfy's duration, such as 30m or 3d) under sequence, replacing the
+// message of that sequence still waiting; retried as Send.
+func (n *Ntfy) Schedule(ctx context.Context, text, sequence, in string) error {
+	if !sequenceGrammar.MatchString(sequence) || !delayGrammar.MatchString(in) {
+		return errors.New("decoy: a schedule wants a sequence of [a-z-] and a delay of digits and m, h or d")
+	}
+	return n.try(ctx, text, map[string]string{"X-Sequence-ID": sequence, "In": in})
+}
+
+var (
+	sequenceGrammar = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
+	delayGrammar    = regexp.MustCompile(`^[1-9][0-9]{0,3}[mhd]$`)
+)
+
+func (n *Ntfy) try(ctx context.Context, text string, headers map[string]string) error {
 	for try := 0; ; try++ {
-		transient, err := n.post(ctx, text)
+		transient, err := n.post(ctx, text, headers)
 		if err == nil {
 			return nil
 		}
@@ -60,12 +85,15 @@ func (n *Ntfy) Send(ctx context.Context, text string) error {
 }
 
 // post sends text once and reports whether a failure is worth another try: no answer, 429 or 5xx.
-func (n *Ntfy) post(ctx context.Context, text string) (bool, error) {
+func (n *Ntfy) post(ctx context.Context, text string, headers map[string]string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, strings.NewReader(text))
 	if err != nil {
 		return false, fmt.Errorf("decoy: post request: %w", bare(err))
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := n.http.Do(req)
 	if err != nil {
 		return ctx.Err() == nil, fmt.Errorf("decoy: post: %w", bare(err))

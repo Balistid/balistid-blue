@@ -27,7 +27,7 @@ const fakeHome = "/home/user"
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- balistid-decoy.service"}
+	"/usr/bin/systemctl enable -- balistid-decoy.service balistid-decoy-sleep.service"}
 
 // decoyFiles is a release of the decoy component as release.py would bundle it, with the real tmpfiles.conf.
 func decoyFiles(signers []byte) map[string][]byte {
@@ -194,7 +194,8 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	want[filepath.Join(h.cfg.Root, decoyDir)] = entryOf(fs.ModeDir|0o750, s.uid, s.gid, nil)
 	files := decoyFiles(h.key.signers)
-	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-decoy.service": 0o644, "sysusers.conf": 0o644,
+	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-decoy.service": 0o644,
+		"balistid-decoy-sleep.service": 0o644, "sysusers.conf": 0o644,
 		"tmpfiles.conf": 0o644, signersName: 0o644, "balistid-install": 0o755}
 	for _, f := range decoyTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(modes[f.name], s.uid, s.gid, files[f.name])
