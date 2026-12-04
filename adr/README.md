@@ -94,3 +94,4 @@ pull request or STATUS.md (ADR 0001, amended in the pull request that added this
 | 0085 | amended 0087 | Decoys report a read to the phone in shadow, with a daily test and a random topic |
 | 0086 | in force | The pilot's data lives in the lab repository; Blue keeps the judge and its test windows |
 | 0087 | in force | Traverse-only ACL set by the maintainer, open and perm=wa rules, inode matching |
+| 0088 | in force | Every Go package names its ADR in docs_budget; ADRs from 0088 name the existing tool (R9) |
