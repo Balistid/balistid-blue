@@ -198,6 +198,18 @@ func nameLeaf(path string) detect.Leaf {
 	return detect.Leaf{Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}
 }
 
+// dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
+// one of these, so a dialog over the home reads the decoys. Its read alarms like any other and only gets a label: any
+// process of the user can open a dialog over D-Bus, so a pass by exe would be a silent path past the decoys.
+var dialogRule = detect.Rule{All: false, Leaves: []detect.Leaf{
+	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-gtk"},
+	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-gnome"},
+	{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: "/usr/lib/xdg-desktop-portal-kde"},
+}}
+
+// dialogNote is the label a file dialog's read adds to its decoy's message, never a path.
+const dialogNote = " (file dialog: did you just open a file?)"
+
 // decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
 // relative name (`cd ~; cat .x`) is the kernel's record too. No device: on btrfs the record carries the
 // filesystem's, stat each subvolume's. The decoys share the home's subvolume, so their inodes differ.
@@ -248,12 +260,15 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 		return
 	}
-	matched := false
+	matched, note := false, ""
+	if dialogRule.Holds(ev) {
+		note = dialogNote
+	}
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i])
+			s.touched(ctx, &s.decoys[i], note)
 		}
 	}
 	switch {
@@ -262,12 +277,13 @@ func (s *service) record(ctx context.Context, line []byte) {
 		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test", "rule_version", ruleVersion)
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
-		s.touched(ctx, &s.unmatched)
+		s.touched(ctx, &s.unmatched, "")
 	}
 }
 
 // touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
-func (s *service) touched(ctx context.Context, d *watched) {
+// note labels a message that reports this occurrence alone; a count of held reads may mix readers, so it has none.
+func (s *service) touched(ctx context.Context, d *watched, note string) {
 	now := s.c.Now()
 	if now.Sub(d.last) < spacing {
 		d.suppressed++
@@ -275,14 +291,14 @@ func (s *service) touched(ctx context.Context, d *watched) {
 	}
 	n := d.suppressed // a window that ended before a tick sent it
 	if n > 0 {
-		n++
+		n, note = n+1, ""
 	}
-	s.notify(ctx, d, now, n)
+	s.notify(ctx, d, now, n, note)
 }
 
-// notify sends d's message, with n reads since its last one when n is not 0, and opens its window.
-func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int) {
-	text := "shadow: " + d.label
+// notify sends d's message, with n reads since its last one when n is not 0 or else note, and opens its window.
+func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
+	text := "shadow: " + d.label + note
 	switch n {
 	case 0:
 	case 1:
@@ -300,7 +316,7 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int) 
 func (s *service) flush(ctx context.Context, now time.Time) {
 	ended := func(d *watched) {
 		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
-			s.notify(ctx, d, now, d.suppressed)
+			s.notify(ctx, d, now, d.suppressed, "")
 		}
 	}
 	for i := range s.decoys {
@@ -377,7 +393,7 @@ func (s *service) gap(ctx context.Context, cause string) {
 		s.gapWins = append(s.gapWins, watched{label: label})
 		i = len(s.gapWins) - 1
 	}
-	s.touched(ctx, &s.gapWins[i])
+	s.touched(ctx, &s.gapWins[i], "")
 }
 
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.

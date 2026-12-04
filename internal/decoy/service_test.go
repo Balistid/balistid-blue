@@ -227,6 +227,66 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	expect("a read before the window's end was sent", "shadow: decoy 2 touched 3 more times")
 }
 
+// byExe is rec with the process's executable in SYSCALL, as Laurel writes it.
+func byExe(r, exe string) string {
+	return strings.Replace(r, `"syscall":257,`, fmt.Sprintf(`"syscall":257,"exe":%q,`, exe), 1)
+}
+
+// A file dialog's read of a decoy alarms like any other, labelled; only the exact portal executables get the label,
+// and a window's count of held reads carries none.
+func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
+	const labelled = "shadow: decoy 1 touched (file dialog: did you just open a file?)"
+	for _, tc := range []struct{ exe, want string }{
+		{"/usr/lib/xdg-desktop-portal-gtk", labelled},
+		{"/usr/lib/xdg-desktop-portal-gnome", labelled},
+		{"/usr/lib/xdg-desktop-portal-kde", labelled},
+		{"/tmp/xdg-desktop-portal-gtk", "shadow: decoy 1 touched"},
+		{"/usr/lib/xdg-desktop-portal-gtk2", "shadow: decoy 1 touched"},
+		{"/usr/lib/xdg-desktop-portal", "shadow: decoy 1 touched"},
+		{"", "shadow: decoy 1 touched"},
+	} {
+		t.Run(tc.exe, func(t *testing.T) {
+			u := newUnit(t)
+			one := u.f.st.Decoys[0].Path
+			r := opened(t, one, "cat")
+			if tc.exe != "" {
+				r = byExe(r, tc.exe)
+			}
+			u.record(t, r)
+			if got := u.out.take(); !same(got, []string{tc.want}) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if strings.Contains(tc.want, "/") {
+				t.Fatalf("message carries a path: %q", tc.want)
+			}
+		})
+	}
+	t.Run("in a window", func(t *testing.T) {
+		u := newUnit(t)
+		one := u.f.st.Decoys[0].Path
+		u.record(t, opened(t, one, "rg"))
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
+		if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+			t.Fatalf("within the window: got %q", got)
+		}
+		u.clock.add(wantSpacing)
+		u.tick(t)
+		if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 2 more times"}) {
+			t.Fatalf("the window's end: got %q", got)
+		}
+		u.clock.add(wantSpacing)
+		u.tick(t)
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
+		u.clock.add(wantSpacing)
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: a count
+		if got := u.out.take(); !same(got, []string{labelled, "shadow: decoy 1 touched 2 more times"}) {
+			t.Fatalf("a count after a labelled read: got %q", got)
+		}
+	})
+}
+
 func TestUnmatchedRecordsHeldBackAreSent(t *testing.T) {
 	u := newUnit(t)
 	line := rec(auditKey, "x", 99, "00:01", "cat")
