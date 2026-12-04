@@ -133,6 +133,8 @@ def adr_state(status: str, merged: bool) -> str:
         return "proposed"
     if status.startswith("superseded"):
         return "superseded" if merged else "unmerged"
+    if status.startswith("rejected"):  # a decision not to build something, kept so it is not proposed again
+        return "rejected" if merged else "unmerged"
     if status.startswith("accepted") or status.startswith("proposed (accepted when merged"):
         return "accepted" if merged else "unmerged"
     raise ValueError(f"unknown ADR status {clean(status, 60)!r}")
@@ -372,7 +374,8 @@ def warnings(status: dict, adrs: list[dict], facts: dict, results, revs, prs, to
 
 
 NOT_ASKED = "not asked (--prs)"
-COLORS = {"accepted": "32", "proposed": "33", "unmerged": "33", "superseded": "2", "PASS": "32", "FAIL": "31"}
+COLORS = {"accepted": "32", "proposed": "33", "unmerged": "33", "superseded": "2", "rejected": "2", "PASS": "32",
+          "FAIL": "31"}
 
 
 def part_color(state: str) -> str:

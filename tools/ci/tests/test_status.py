@@ -324,8 +324,12 @@ class UnreadableTest(Fixture):
                    .replace("1. First step\n   continues here.\n2. Second step.", "None right now."))
         self.assertIn("1. None right now.", self.render())
 
+    def test_rejected_adr_counts_only_on_main(self) -> None:
+        self.assertEqual(status.adr_state("rejected (2026-12-04, see #348)", True), "rejected")
+        self.assertEqual(status.adr_state("rejected", False), "unmerged")
+
     def test_unknown_adr_status_fails(self) -> None:
-        for bad in ("rejected", "Proposed", "draft", "withdrawn", "proposed (draft)"):
+        for bad in ("Rejected", "Proposed", "draft", "withdrawn", "proposed (draft)"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "unknown ADR status"):
                 status.adr_state(bad, True)
 
