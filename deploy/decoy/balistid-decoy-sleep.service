@@ -1,16 +1,20 @@
-# Before a suspend, pushes the decoys' dead-man message to its longest delay, so a night asleep sends nothing; the
-# service's first heartbeat after the resume brings it back to 30 minutes (ADR 0091). It reads only the topic, as
-# the service's uid, and posts to ntfy over HTTPS itself.
+# Before a suspend, pushes the decoys' dead-man message to its longest delay, so a night asleep sends nothing; when
+# sleep.target stops at the resume, brings it back to 30 minutes (ADR 0091). It reads only the topic, as the
+# service's uid, and posts to ntfy over HTTPS itself.
 [Unit]
 Description=Balistid Blue decoys: hold the dead-man message over a suspend
 Before=sleep.target
+StopWhenUnneeded=yes
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 TimeoutStartSec=20s
+TimeoutStopSec=20s
 User=balistid-decoy
 Group=balistid-decoy
 ExecStart=/usr/local/lib/balistid/balistid-decoy sleep
+ExecStop=/usr/local/lib/balistid/balistid-decoy wake
 # The topic is root's, 0640, of the group balistid-decoy.
 ReadOnlyPaths=/var/lib/balistid-decoy
 UMask=0077

@@ -67,12 +67,12 @@ func run(ctx context.Context, args []string, h host) int {
 	switch {
 	case len(args) == 0:
 		err = serve(ctx, h)
-	case len(args) == 1 && args[0] == "sleep":
-		err = sleep(ctx, h)
+	case len(args) == 1 && (args[0] == "sleep" || args[0] == "wake"):
+		err = sleep(ctx, h, args[0] == "wake")
 	case len(args) == 2 && args[0] == "probe":
 		err = decoy.Probe(ctx, h.state, h.owner, args[1], os.Stdout) //nolint:gosec // G602: this case holds only when len(args) == 2
 	default:
-		log.Error("usage: balistid-decoy [sleep | probe <nonce>]")
+		log.Error("usage: balistid-decoy [sleep | wake | probe <nonce>]")
 		return 2
 	}
 	if err != nil {
@@ -106,9 +106,10 @@ func config(h host, st decoy.State, send *decoy.Ntfy) decoy.Config {
 		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor, Heartbeat: send}
 }
 
-// sleep runs from the sleep unit before a suspend: the dead-man waits decoy.SleepIn instead of decoy.DeadmanIn, and
-// the service's first heartbeat after the resume brings it back (ADR 0091).
-func sleep(ctx context.Context, h host) error {
+// sleep runs from the sleep unit: before a suspend the dead-man waits decoy.SleepIn instead of decoy.DeadmanIn, and
+// at the resume (wake) decoy.DeadmanIn again, at once rather than at the service's next heartbeat, whose clock did
+// not run while asleep (ADR 0091). One schedule gets sleepWait, so a dead network does not hold the suspend.
+func sleep(ctx context.Context, h host, wake bool) error {
 	topic, err := decoy.LoadTopic(h.topic, h.owner)
 	if err != nil {
 		return err //nolint:wrapcheck // decoy errors carry their context
@@ -117,12 +118,22 @@ func sleep(ctx context.Context, h host) error {
 	if err != nil {
 		return err //nolint:wrapcheck // as above
 	}
-	return sleepWith(ctx, send)
+	ctx, cancel := context.WithTimeout(ctx, sleepWait)
+	defer cancel()
+	return sleepWith(ctx, send, wake)
 }
 
-// sleepWith schedules the dead-man for decoy.SleepIn under its one sequence, replacing the waiting heartbeat.
-func sleepWith(ctx context.Context, s decoy.Scheduler) error {
-	return s.Schedule(ctx, decoy.DeadmanText, decoy.DeadmanSequence, decoy.SleepIn) //nolint:wrapcheck // decoy errors carry their context
+// sleepWait bounds the schedule at a suspend or a resume, under the unit's TimeoutStartSec and TimeoutStopSec.
+const sleepWait = 8 * time.Second
+
+// sleepWith schedules the dead-man under its one sequence, replacing the waiting one: decoy.SleepIn before a
+// suspend, decoy.DeadmanIn after it.
+func sleepWith(ctx context.Context, s decoy.Scheduler, wake bool) error {
+	in := decoy.SleepIn
+	if wake {
+		in = decoy.DeadmanIn
+	}
+	return s.Schedule(ctx, decoy.DeadmanText, decoy.DeadmanSequence, in) //nolint:wrapcheck // decoy errors carry their context
 }
 
 // cursorDir is the unit's one StateDirectory: systemd sets $STATE_DIRECTORY to its absolute path. Anything else, a

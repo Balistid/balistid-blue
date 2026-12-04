@@ -1489,10 +1489,14 @@ func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
 type scheduler struct {
 	calls []string
 	fail  bool
+	wait  []time.Duration // each call's deadline from now; none is a failure of the bound
 }
 
-func (s *scheduler) Schedule(_ context.Context, text, sequence, in string) error {
+func (s *scheduler) Schedule(ctx context.Context, text, sequence, in string) error {
 	s.calls = append(s.calls, text+"|"+sequence+"|"+in)
+	if d, ok := ctx.Deadline(); ok {
+		s.wait = append(s.wait, time.Until(d))
+	}
 	if s.fail {
 		return errors.New("no answer")
 	}
@@ -1543,6 +1547,9 @@ func TestHeartbeatSchedulesTheDeadmanEveryFifteenMinutes(t *testing.T) {
 	expect("after the retry took, the next is 15 minutes on", 5)
 	if got := u.out.take(); len(got) != 0 {
 		t.Fatalf("the heartbeat sent an alarm: %q", got)
+	}
+	if len(hb.wait) != len(hb.calls) || slices.ContainsFunc(hb.wait, func(w time.Duration) bool { return w > heartbeatWait }) {
+		t.Fatalf("schedules without the %v bound: %v", heartbeatWait, hb.wait) // a slow ntfy would hold the loop
 	}
 }
 

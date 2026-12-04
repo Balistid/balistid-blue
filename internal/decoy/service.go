@@ -59,7 +59,8 @@ type Config struct {
 // The dead-man (ADR 0091): one message waits on the server under DeadmanSequence, due DeadmanIn after it was last
 // scheduled. The running service schedules it again every HeartbeatEvery, so it arrives only when the service, the
 // machine or its network has been silent for DeadmanIn; before a suspend the sleep unit pushes it to SleepIn, the
-// longest ntfy keeps. A stop never cancels it: a cancel would be the off switch of whoever stops the service.
+// longest ntfy keeps, and after the resume brings it back to DeadmanIn. A stop never cancels it: a cancel would be
+// the off switch of whoever stops the service.
 const (
 	DeadmanSequence = "balistid-deadman"
 	DeadmanText     = "shadow: heartbeat stopped"
@@ -67,6 +68,9 @@ const (
 	SleepIn         = "3d"
 	HeartbeatEvery  = 15 * time.Minute
 	heartbeatRetry  = time.Minute
+	// heartbeatWait bounds one schedule, retries included, so a slow ntfy holds the loop that reads Laurel's file
+	// and sends the alarms for at most this long a minute.
+	heartbeatWait = 5 * time.Second
 )
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -453,7 +457,9 @@ func (s *service) heartbeat(ctx context.Context, now time.Time) {
 		return
 	}
 	s.beatTry = now
-	if err := s.c.Heartbeat.Schedule(ctx, DeadmanText, DeadmanSequence, DeadmanIn); err != nil {
+	bctx, cancel := context.WithTimeout(ctx, heartbeatWait)
+	defer cancel()
+	if err := s.c.Heartbeat.Schedule(bctx, DeadmanText, DeadmanSequence, DeadmanIn); err != nil {
 		slog.WarnContext(ctx, "decoy: heartbeat not scheduled", "rule_version", ruleVersion, "err", err)
 		return
 	}

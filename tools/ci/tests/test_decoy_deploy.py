@@ -80,13 +80,17 @@ SERVICE = {
 SLEEP_UNIT = {
     "Description": ["Balistid Blue decoys: hold the dead-man message over a suspend"],
     "Before": ["sleep.target"],
+    "StopWhenUnneeded": ["yes"],
 }
 SLEEP = {k: v for k, v in SERVICE.items() if k not in {
     "Restart", "RestartSec", "SupplementaryGroups", "StateDirectory", "StateDirectoryMode"}}
 SLEEP.update({
     "Type": "oneshot",
+    "RemainAfterExit": "yes",
     "TimeoutStartSec": "20s",
+    "TimeoutStopSec": "20s",
     "ExecStart": BINARY + " sleep",
+    "ExecStop": BINARY + " wake",
     "ReadOnlyPaths": "/var/lib/balistid-decoy",
     "NoExecPaths": "/ /var/lib/balistid-decoy /tmp /var/tmp -/dev/shm",
     "InaccessiblePaths": "/var/log/audit -/var/log/laurel -/etc/hosts",
@@ -110,7 +114,8 @@ def unit_problems(text: str) -> list[str]:
 
 def sleep_problems(text: str) -> list[str]:
     sections = parse_unit(text)
-    problems = [f"[{s}] {k}" for s, d in sections.items() for k in d if k in COLLECTOR_FORBIDDEN]
+    # ExecStop is its wake: the same binary, the same uid and sandbox, when sleep.target stops at the resume.
+    problems = [f"[{s}] {k}" for s, d in sections.items() for k in d if k in COLLECTOR_FORBIDDEN - {"ExecStop"}]
     want = {"Unit": SLEEP_UNIT, "Service": {k: v if isinstance(v, list) else [v] for k, v in SLEEP.items()},
             "Install": {"WantedBy": ["sleep.target"]}}
     for section in sorted(set(sections) | set(want)):
@@ -172,6 +177,8 @@ class DecoySleepDeployTest(unittest.TestCase):
             ("ExecStart=/usr/local/lib/balistid/balistid-decoy sleep", "ExecStart=/usr/local/lib/balistid/balistid-decoy"),
             ("Group=balistid-decoy", "Group=balistid-decoy\nSupplementaryGroups=balistid-read"),
             ("WantedBy=sleep.target", "WantedBy=multi-user.target"),
+            ("ExecStop=/usr/local/lib/balistid/balistid-decoy wake", "ExecStop=/bin/sh -c true"),
+            ("User=balistid-decoy", "User=balistid-decoy\nExecStopPost=/bin/true"),
         ):
             with self.subTest(new=new):
                 self.assertIn(old, text)

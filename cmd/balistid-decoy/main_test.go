@@ -60,7 +60,7 @@ func stopped() context.Context {
 
 func TestRunRefusesOtherArguments(t *testing.T) {
 	h, stderr := testHost(t)
-	for _, args := range [][]string{{"serve"}, {"probe"}, {"probe", "a", "b"}, {"-h"}, {"x", testNonce}, {"sleep", "x"}} {
+	for _, args := range [][]string{{"serve"}, {"probe"}, {"probe", "a", "b"}, {"-h"}, {"x", testNonce}, {"sleep", "x"}, {"wake", "x"}} {
 		stderr.Reset()
 		if got := run(t.Context(), args, h); got != 2 || !strings.Contains(stderr.String(), "usage: balistid-decoy") {
 			t.Errorf("%q: exit %d, log %s", args, got, stderr)
@@ -283,13 +283,20 @@ func (s *scheduled) Schedule(_ context.Context, text, sequence, in string) error
 }
 
 // Before a suspend the dead-man is pushed to the longest delay under its own sequence, so a night asleep sends nothing.
-func TestSleepPushesTheDeadmanToThreeDays(t *testing.T) {
+func TestSleepPushesTheDeadmanToThreeDaysAndWakeBringsItBack(t *testing.T) {
 	var got scheduled
-	if err := sleepWith(t.Context(), &got); err != nil {
+	if err := sleepWith(t.Context(), &got, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := (scheduled{{decoy.DeadmanText, decoy.DeadmanSequence, "3d"}}); !reflect.DeepEqual(got, want) {
+	if err := sleepWith(t.Context(), &got, true); err != nil {
+		t.Fatal(err)
+	}
+	want := scheduled{{decoy.DeadmanText, decoy.DeadmanSequence, "3d"}, {decoy.DeadmanText, decoy.DeadmanSequence, "30m"}}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("scheduled %+v, want %+v", got, want)
+	}
+	if sleepWait >= 20*time.Second {
+		t.Fatalf("sleepWait %v is not under the unit's 20 s", sleepWait)
 	}
 }
 
