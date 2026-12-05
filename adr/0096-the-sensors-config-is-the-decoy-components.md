@@ -46,7 +46,8 @@ losing their input, and a decoy-only host could not be installed.
   collector today, which does not run.
 - The bootstrap still installs the recorder first (release.py FIRST, ADR 0068 point 1) until the recorder's removal.
 - Revert: a pull request restoring the tables and release.py, and a recorder reinstall; the files are byte-identical.
-- OPEN (critic F1 on #359): the installer on the host checks a bundle against its own tables, so the installed
-  installer refuses both new bundles, and a new one would refuse the old. A route must be chosen before step 5: a
-  two-step release (first the decoy table gains the files while the recorder keeps them, then the recorder drops
-  them), or a signed manual route; decided with the maintainer at gate E.
+- The installed installer checks a bundle against its own tables, so it refuses both new bundles (critic F1 on #359).
+  This one transition takes a signed manual route (proposed by the leader on 2026-12-05, reversible; the maintainer
+  decides by approving this change): the maintainer verifies the MANIFEST with `ssh-keygen -Y verify`, then one
+  cmdcheck runs the installer from that verified bundle, which installs the decoy component and replaces
+  /usr/local/lib/balistid/balistid-install. A self-update of the installer waits until the tables change again.
