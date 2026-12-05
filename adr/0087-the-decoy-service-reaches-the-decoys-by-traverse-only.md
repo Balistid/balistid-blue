@@ -28,7 +28,7 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
    record is matched by its absolute path and the test's unique number; no record of the test path counts as a decoy,
    one outside a test is only logged. Any other record with the key sends "shadow: decoy record unmatched".
 4. The daily test runs at 11:00 UTC. Every message after a start says so ("started", and "(restarted)" on the next
-   test). Reads held back are sent when the window ends.
+   test). Reads held back are sent when the window ends; a labelled reader's reads share one (ADR 0090 point 2).
    Amended 2026-12-03: a cursor in its own StateDirectory (inode, end of the last whole line, reads held back or
    unsent, last starts; written every 10 s and at exit) lets a start read back what it missed, through `audit.log.1`
    after a rotation, and send what it owed. A gone generation or unreadable cursor is the gap "unread while stopped";

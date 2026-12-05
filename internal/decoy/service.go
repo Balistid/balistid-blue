@@ -61,6 +61,17 @@ type watched struct {
 	rule       detect.Rule
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
+	also       []int // other decoys the same reader read inside this window, counted in suppressed
+}
+
+// readerWindow is the file dialog whose read of a decoy sent its message at once, that decoy and when: the same
+// dialog process reading another decoy inside it joins it instead of sending a message of its own (ADR 0090 point 2).
+// Only a labelled read (a file dialog's or the file manager's) joins: any other process's read of each decoy sends at
+// once, as a thief's would.
+type readerWindow struct {
+	reader string // pid, exe and uid of the record; empty never joins
+	decoy  int    // index in decoys
+	start  time.Time
 }
 
 type pending struct {
@@ -78,6 +89,7 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	gapWins   []watched // one per cause seen, of the four a gap has
+	window    readerWindow
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -217,6 +229,19 @@ var dialogRule = func() detect.Rule {
 // dialogNote is the label a file dialog's read adds to its decoy's message, never a path.
 const dialogNote = " (file dialog: did you just open a file?)"
 
+// managerRule holds on a record of the desktop's file manager, which reads the files of a folder it shows through GIO
+// as the portal does (Nautilus read decoys 1 and 2 on 2026-12-04 23:15, gate S2). Like dialogRule it only labels.
+var managerRule = func() detect.Rule {
+	r := detect.Rule{All: false}
+	for _, v := range []string{"/usr/bin/nautilus", "/usr/bin/nautilus (deleted)"} {
+		r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: v})
+	}
+	return r
+}()
+
+// managerNote is the label a file manager's read adds to its decoy's message, never a path.
+const managerNote = " (file manager: did you just browse your files?)"
+
 // decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
 // relative name (`cd ~; cat .x`) is the kernel's record too. No device: on btrfs the record carries the
 // filesystem's, stat each subvolume's. The decoys share the home's subvolume, so their inodes differ.
@@ -267,15 +292,18 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 		return
 	}
-	matched, note := false, ""
-	if dialogRule.Holds(ev) {
+	matched, note, who := false, "", reader(ev)
+	switch {
+	case dialogRule.Holds(ev):
 		note = dialogNote
+	case managerRule.Holds(ev):
+		note = managerNote
 	}
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i], note)
+			s.touchedBy(ctx, i, note, who)
 		}
 	}
 	switch {
@@ -285,6 +313,51 @@ func (s *service) record(ctx context.Context, line []byte) {
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		s.touched(ctx, &s.unmatched, "")
+	}
+}
+
+// reader is the process of a record: its pid, exe and uid, or empty when any is missing, so it never joins a window,
+// and Laurel's event id of the process's exec when the record carries it (enrich pid, deploy/laurel/host.toml). Only
+// a labelled reader joins, and the portal and the file manager are long-lived; without the event id a new process
+// of the same binary, uid and recycled pid inside the 10-minute window would count as the same reader.
+func reader(ev map[string]any) string {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	var parts []string
+	for _, k := range []string{"pid", "exe", "uid"} {
+		v := sc[k] // a missing key and JSON null are both nil
+		if v == nil || fmt.Sprint(v) == "" {
+			return ""
+		}
+		parts = append(parts, fmt.Sprint(v))
+	}
+	pid, _ := sc["PID"].(map[string]any)
+	if id := pid["EVENT_ID"]; id != nil {
+		parts = append(parts, fmt.Sprint(id))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// touchedBy counts one occurrence of decoy i read by who: within the decoy's own window it is held as before; a
+// labelled read (note) by the process of the open reader window joins that window's decoy; any other read sends at
+// once (touched).
+func (s *service) touchedBy(ctx context.Context, i int, note, who string) {
+	d, now, w := &s.decoys[i], s.c.Now(), s.window
+	// Only a labelled reader with a full identity opens the window (below), and its key holds the exe the label is
+	// for, so the same key is a labelled read again; the zero window has expired.
+	if w.reader == who && now.Sub(w.start) < spacing && now.Sub(d.last) >= spacing {
+		o := &s.decoys[w.decoy]
+		o.suppressed++
+		if !slices.Contains(o.also, d.number) {
+			o.also = append(o.also, d.number)
+		}
+		return
+	}
+	before := d.last
+	s.touched(ctx, d, note)
+	// Only a message that went out opens a reader window: after a failed send the next read of another decoy must
+	// still send at once (critic F1 on #358).
+	if d.last != before && d.suppressed == 0 && who != "" && note != "" {
+		s.window = readerWindow{reader: who, decoy: i, start: d.last}
 	}
 }
 
@@ -313,10 +386,27 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
+	if len(d.also) > 0 { // only a held count has joined decoys
+		text += alsoText(d.also)
+	}
 	d.last, d.suppressed = now, 0
 	if !s.send(ctx, text) {
 		d.suppressed = max(n, 1) // sent again at the window's end, by flush
+		return
 	}
+	d.also = nil
+}
+
+// alsoText names the other decoys a window's reader read, by number: ", also decoy 2" or ", also decoys 2, 3".
+func alsoText(numbers []int) string {
+	s := make([]string, len(numbers))
+	for i, n := range numbers {
+		s[i] = strconv.Itoa(n)
+	}
+	if len(s) == 1 {
+		return ", also decoy " + s[0]
+	}
+	return ", also decoys " + strings.Join(s, ", ")
 }
 
 // flush sends the reads held back in each window that has ended.
@@ -345,13 +435,19 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
-	c.Held, c.Failed = nil, s.failed
+	c.Held, c.Also, c.Failed = nil, nil, s.failed
 	for _, d := range s.watchedAll() { // labels are unique; at most the decoys, the unmatched record and the gap causes
 		if d.suppressed > 0 {
 			if c.Held == nil {
 				c.Held = map[string]int{}
 			}
 			c.Held[d.label] = d.suppressed
+			if len(d.also) > 0 {
+				if c.Also == nil {
+					c.Also = map[string][]int{}
+				}
+				c.Also[d.label] = slices.Clone(d.also)
+			}
 		}
 	}
 	s.saved = s.c.Now()
@@ -381,7 +477,7 @@ func (s *service) owe(c *cursor) {
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
-			all[i].suppressed = c.Held[label]
+			all[i].suppressed, all[i].also = c.Held[label], c.Also[label]
 			continue
 		}
 		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})
