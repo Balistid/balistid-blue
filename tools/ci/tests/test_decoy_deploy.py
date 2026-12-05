@@ -75,7 +75,7 @@ SERVICE = {
                          "~@keyring memfd_create execveat process_vm_readv process_vm_writev"],
     "SystemCallErrorNumber": "EPERM",
 }
-SYSUSERS = ["u balistid-decoy - \"Balistid Blue decoys\"", "g balistid-read -"]
+SYSUSERS = ["u balistid-decoy - \"Balistid Blue decoys\"", "g balistid-read -", "g balistid-auditlog -"]
 # The installer writes state.json, the topic and the test decoy into it; only the service's group reads them.
 TMPFILES = ["d /var/lib/balistid-decoy 0750 root balistid-decoy -"]
 

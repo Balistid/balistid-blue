@@ -21,13 +21,12 @@ import (
 	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
-// RecorderNotice is what the recorder's install changes beyond its files, said before it writes (ADR 0068, point 3).
-const RecorderNotice = "installing the recorder turns io_uring off for the whole host at the next boot " +
-	"(kernel.io_uring_disabled = 2) and locks the audit rules from that boot until the one after it (-e 2): " +
-	"reboot to start recording"
+// SensorNotice is what the decoy install changes beyond its files, said before it writes (ADR 0068 point 3, 0096).
+const SensorNotice = "installing the decoys' sensor turns io_uring off for the whole host at the next boot " +
+	"(kernel.io_uring_disabled = 2) and locks the audit rules from that boot until the one after it (-e 2) (ADR 0096)"
 
 // recorderTable is the recorder component (ADR 0068, point 2): units, sysusers and tmpfiles under /etc as every
-// component's, the sensor's files where the range image puts them (internal/rangevm imageFiles).
+// component's; the sensor's files are the decoy component's (ADR 0096).
 var recorderTable = []target{
 	{"balistid-collector", "usr/local/lib/balistid/balistid-collector", 0o755},
 	{"balistid-ledger", "usr/local/lib/balistid/balistid-ledger", 0o755},
@@ -42,11 +41,6 @@ var recorderTable = []target{
 	{"auditstat-sysusers.conf", "etc/sysusers.d/balistid-auditstat.conf", 0o644},
 	{"collector-tmpfiles.conf", "etc/tmpfiles.d/balistid-collector.conf", 0o644},
 	{"ledger-tmpfiles.conf", "etc/tmpfiles.d/balistid-ledger.conf", 0o644},
-	{"balistid.rules", rulesDir + "/balistid.rules", 0o640},
-	{"auditd.conf", auditdConf, 0o640},
-	{"laurel-plugin.conf", "etc/audit/plugins.d/laurel.conf", 0o640},
-	{"laurel-config.toml", "etc/laurel/config.toml", 0o644},
-	{"sysctl.conf", "etc/sysctl.d/90-balistid.conf", 0o644},
 	{signersName, path.Join(signersDir, signersName), 0o644},
 	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
 }
@@ -56,10 +50,8 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 		"balistid-auditstat.service"},
 	trusted: []string{"etc/systemd/system", "usr/local/lib", "usr/local/bin", "var/lib", "etc/audit", rulesDir,
 		"etc/audit/plugins.d", "etc/sysctl.d"},
-	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir, "etc/laurel"},
-	tmpfiles: []string{"collector-tmpfiles.conf", "ledger-tmpfiles.conf"},
-	// The sensor's files change the next boot: locked rules, io_uring off, Laurel writing its own file (ADR 0083).
-	late: []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"}}
+	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
+	tmpfiles: []string{"collector-tmpfiles.conf", "ledger-tmpfiles.conf"}}
 
 const (
 	rulesDir = "etc/audit/rules.d"
@@ -120,9 +112,6 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err != nil {
 		return err
 	}
-	if err := hostReady(cfg, host); err != nil {
-		return err
-	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
@@ -134,18 +123,9 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err != nil {
 		return err
 	}
-	orig, err := originalAuditdConf(cfg, host)
-	if err != nil {
-		return err
-	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
-	}
-	if orig != nil {
-		if err := wholefile.WriteIn(host, auditdOrig, orig, 0o640); err != nil {
-			return fmt.Errorf("step write /%s: %w", auditdOrig, err)
-		}
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
@@ -165,14 +145,8 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
-	// Only auditd is enabled (ADR 0083): on the host Laurel writes its own file, so the collector, the ledger and
-	// auditstat, whose only reader was the collector, are installed and checked above but not enabled.
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
-		return err
-	}
-	if err := c.writeFiles(host, r, absent, true); err != nil {
-		return err
-	}
+	// Nothing is enabled (ADR 0083, 0096): the collector, the ledger and auditstat are installed and checked above, and
+	// the sensor's config and auditd are the decoy component's.
 	return c.writeInstaller(host, r)
 }
 
@@ -425,7 +399,7 @@ func otherRules(cfg Config, host *os.Root) error {
 	}
 	if len(other) > 0 {
 		slices.Sort(other)
-		return fmt.Errorf("/%s holds rules the recorder does not own; move them out first: %s", rulesDir,
+		return fmt.Errorf("/%s holds rules Balistid does not own; move them out first: %s", rulesDir,
 			strings.Join(other, " "))
 	}
 	return nil

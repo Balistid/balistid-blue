@@ -30,7 +30,18 @@ func newRecorderHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 	t.Helper()
 	h, s := newComponentHost(t)
 	h.bundle = recorderComponent.bundle()
-	for _, dir := range append(slices.Clone(recorderComponent.trusted), "usr/bin", "proc") {
+	h.readyForSensor(t, recorderComponent.trusted)
+	files := recorderFiles(h.key.signers)
+	m := manifestFor("recorder", files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	return h, s, files
+}
+
+// readyForSensor gives h what a host with audit, gawk and Laurel's package has, booted for audit, with the
+// distribution's auditd.conf: what hostReady wants before the decoy or the recorder installs (ADR 0068, 0096).
+func (h *fakeHost) readyForSensor(t *testing.T, trusted []string) {
+	t.Helper()
+	for _, dir := range append(slices.Clone(trusted), "usr/bin", "usr/local/bin", "proc") {
 		h.mkdir(t, dir, 0o755)
 	}
 	for _, p := range append(slices.Clone(hostPrograms), "usr/bin/gawk", "usr/bin/bash") {
@@ -45,10 +56,6 @@ func newRecorderHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 	h.symlink(t, "bash", "usr/bin/sh")
 	h.put(t, "proc/cmdline", []byte(bootedCmdline), 0o644)
 	h.put(t, auditdConf, []byte(distroAuditd), 0o640)
-	files := recorderFiles(h.key.signers)
-	m := manifestFor("recorder", files)
-	h.publish(t, files, m, h.key.sign(t, m, Namespace))
-	return h, s, files
 }
 
 // recorderFiles is a release of the recorder as release.py bundles it, with the real tmpfiles.conf files.
@@ -98,7 +105,6 @@ var wantRecorderCmds = []string{
 		"/etc/sysusers.d/balistid-auditstat.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-collector.conf /etc/tmpfiles.d/balistid-ledger.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- auditd.service",
 }
 
 // The success case: exactly the table, the created directories, a new ledger key pair and the distribution's
@@ -123,7 +129,6 @@ func TestRecorderInstallsExactlyTheRecorder(t *testing.T) {
 	for _, f := range recorderTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
 	}
-	want[filepath.Join(h.cfg.Root, auditdOrig)] = entryOf(0o640, s.uid, s.gid, []byte(distroAuditd))
 	want[filepath.Join(h.cfg.Root, ledgerKey)] = entryOf(0o600, s.uid, s.gid, skey)
 	want[filepath.Join(h.cfg.Root, ledgerPub)] = entryOf(0o644, s.uid, s.gid, vkey)
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
@@ -145,8 +150,8 @@ func TestRecorderInstallsExactlyTheRecorder(t *testing.T) {
 	}
 }
 
-// A second install keeps the ledger's key and the first auditd.conf, now the recorder's, out of auditd.conf.orig.
-func TestRecorderReinstallKeepsTheKeyAndTheFirstAuditdConf(t *testing.T) {
+// A second install keeps the ledger's key.
+func TestRecorderReinstallKeepsTheKey(t *testing.T) {
 	h, s, _ := newRecorderHost(t)
 	must(t, h.installRecorder(t, s, ""))
 	skey, vkey := readFile(t, h, ledgerKey), readFile(t, h, ledgerPub)
@@ -156,9 +161,6 @@ func TestRecorderReinstallKeepsTheKeyAndTheFirstAuditdConf(t *testing.T) {
 	}
 	if string(readFile(t, h, ledgerKey)) != string(skey) || string(readFile(t, h, ledgerPub)) != string(vkey) {
 		t.Fatal("the reinstall replaced the ledger's key")
-	}
-	if got := string(readFile(t, h, auditdOrig)); got != distroAuditd {
-		t.Fatalf("auditd.conf.orig is %q, not the distribution's", got)
 	}
 }
 
@@ -187,7 +189,7 @@ func TestRecorderFirstInstallPlacesBothKeys(t *testing.T) {
 }
 
 // Each precondition of ADR 0068 point 2 refuses alone, before any write or command.
-func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
+func TestInstallsRefuseAHostNotReadyForTheSensor(t *testing.T) {
 	sk1, vk1, err := note.GenerateKey(rand.Reader, "balistid.dev/log/0000000000000001")
 	must(t, err)
 	_, vk2, err := note.GenerateKey(rand.Reader, "balistid.dev/log/0000000000000001")
@@ -240,10 +242,6 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 			h.mkdir(t, "tmp", 0o777)
 			h.symlink(t, "../tmp", "usr/sbin")
 		}, "/usr/sbin is a link"},
-		"auditd.conf missing beside a kept original": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.put(t, auditdOrig, []byte(distroAuditd), 0o640)
-			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
-		}, "/etc/audit/auditd.conf: missing"},
 		"no xargs": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
 			must(t, os.Remove(filepath.Join(h.cfg.Root, "usr/bin/xargs")))
 		}, "/usr/bin/xargs"},
@@ -283,18 +281,6 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 		"audit=1 inside quotes": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
 			h.put(t, "proc/cmdline", []byte("x=\"a audit=1 audit_backlog_limit=65536\"\n"), 0o644)
 		}, "exactly audit=1"},
-		"no auditd.conf": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
-		}, "/etc/audit/auditd.conf: missing"},
-		"a kept original that is a directory": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.mkdir(t, auditdOrig, 0o755)
-		}, "/" + auditdOrig},
-		"a kept original that is a link": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.symlink(t, "../audit/auditd.conf", auditdOrig)
-		}, "/" + auditdOrig},
-		"a kept original others may write": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.put(t, auditdOrig, []byte(distroAuditd), 0o666)
-		}, "not -rw-r-----"},
 		"laurel others may write": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
 			h.chmod(t, "usr/bin/laurel", 0o757)
 		}, "not an executable regular file"},
@@ -312,10 +298,6 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 		"a running unit": {func(_ *testing.T, _ *fakeHost, s *fakeSystem) {
 			s.units["balistid-ledger.service"] = map[string]string{"ActiveState": "active"}
 		}, "balistid-ledger.service is \"active\""},
-		"auditd.conf a link": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
-			h.symlink(t, "../../proc/cmdline", auditdConf)
-		}, "not a regular file"},
 		"only a private key": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
 			h.put(t, ledgerKey, []byte(sk1+"\n"), 0o600)
 		}, "private key is installed without its public key"},
@@ -376,12 +358,24 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 		}, "not a note signing key"},
 	} {
 		t.Run(label, func(t *testing.T) {
-			h, s, _ := newRecorderHost(t)
+			// The ledger's key and the recorder's units are the recorder's; the sensor's host is the decoy
+			// install's to check since ADR 0096.
+			if recorderOnly[label] {
+				h, s, _ := newRecorderHost(t)
+				c.change(t, h, s)
+				h.refusedRecorder(t, s, label, c.want)
+				return
+			}
+			h, s := newDecoyHost(t)
 			c.change(t, h, s)
-			h.refusedRecorder(t, s, label, c.want)
+			h.refusedDecoys(t, s, label, c.want)
 		})
 	}
 }
+
+var recorderOnly = map[string]bool{"a running unit": true, "only a private key": true,
+	"only a public key beside a log": true, "a public key that is a directory": true, "a readable private key": true,
+	"keys of two pairs": true, "not a key": true}
 
 // A stopped install's lone public key, before the ledger's log exists, is replaced by a new pair; the recorder's own
 // sysctl file and a file systemd-sysctl does not read do not refuse.
@@ -403,22 +397,6 @@ func TestRecorderReplacesALonePublicKeyAndKeepsItsOwnSysctl(t *testing.T) {
 	}
 	if absent, err := installedLedgerKey(h.cfg, mustRoot(t, h)); absent || err != nil {
 		t.Fatalf("no new pair: %v %v", absent, err)
-	}
-}
-
-// A stop before the units are enabled leaves the next boot as it was: no rules to lock, no io_uring setting, the
-// distribution's auditd.conf and no Laurel plugin.
-func TestRecorderStoppedBeforeEnablingLeavesTheSensorAlone(t *testing.T) {
-	h, s, _ := newRecorderHost(t)
-	s.failCmd = "systemctl"
-	if err := h.installRecorder(t, s, ""); err == nil || !strings.Contains(s.logs[0], "outcome=stopped") {
-		t.Fatalf("%v, logged %q", err, s.logs)
-	}
-	for _, name := range recorderComponent.late {
-		dest := recorderTable[slices.IndexFunc(recorderTable, func(f target) bool { return f.name == name })].dest
-		if b, err := os.ReadFile(filepath.Join(h.cfg.Root, dest)); err == nil && string(b) != distroAuditd { //nolint:gosec // test temp dir
-			t.Errorf("/%s was written before the units were enabled", dest)
-		}
 	}
 }
 
@@ -459,7 +437,7 @@ func TestRecorderRefusesAnotherComponentOrFileSet(t *testing.T) {
 	extra := recorderFiles(h.key.signers)
 	extra["balistid-relay"] = []byte("x")
 	short := recorderFiles(h.key.signers)
-	delete(short, "auditd.conf")
+	delete(short, "collector-sysusers.conf")
 	for label, c := range map[string]struct {
 		files    map[string][]byte
 		manifest []byte

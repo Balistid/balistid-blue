@@ -206,7 +206,8 @@ class ManifestTest(unittest.TestCase):
                 release.manifest(*self.inputs, commit, self.tmp / f"out-{len(commit)}")
 
     def test_manifest_covers_exactly_deploy_decoy(self):
-        self.assertEqual({rel.removeprefix("deploy/decoy/") for rel in release.COMPONENTS["decoy"][1].values()},
+        self.assertEqual({rel.removeprefix("deploy/decoy/") for rel in release.COMPONENTS["decoy"][1].values()
+                          if rel.startswith("deploy/decoy/")},
                          {p.name for p in (REPO / "deploy" / "decoy").iterdir()})
 
     def test_every_deploy_source_is_a_tracked_file(self):
@@ -227,7 +228,9 @@ class ManifestTest(unittest.TestCase):
             table = code[code.index(f"var {component}Table = []target{{"):]
             table = table[:table.index("\n}\n")]
             rows = re.findall(r'^\t\{"([a-z0-9._-]+)", "([a-z0-9/._-]+)", (0o[0-7]+)\},$', table, re.M)
-            consts = dict(re.findall(r'^\t([a-zA-Z]+) += "([a-z0-9/._-]+)"$', code, re.M))
+            # The package's path constants live in either file (rulesDir and auditdConf in recorder.go).
+            pkg = "".join(go_code((REPO / "internal/install" / f).read_text()) for f in ("recorder.go", "decoy.go"))
+            consts = dict(re.findall(r'^\t([a-zA-Z]+) += "([a-z0-9/._-]+)"$', pkg, re.M))
             for name, dest, mode in re.findall(r'^\t\{"([a-z0-9._-]+)", ([a-zA-Z]+ \+ "[^"]+"|[a-zA-Z]+), (0o[0-7]+)\},$', table, re.M):
                 head, _, tail = dest.partition(' + "')
                 rows.append((name, consts[head] + tail.rstrip('"'), mode))
@@ -247,7 +250,7 @@ class ManifestTest(unittest.TestCase):
                     with self.subTest(component=component, name=name):
                         self.assertEqual((dest, mode), (programs[name], "0o755"))
                     checked += 1
-            self.assertEqual(checked, {"recorder": 9, "decoy": 0}[component])
+            self.assertEqual(checked, {"recorder": 4, "decoy": 5}[component])
         self.assertIn('return "balistid-" + c.name + "-bundle.tar"',
                       go_code((REPO / "internal/install/component.go").read_text()))
         self.assertEqual(release.BUNDLE, "balistid-recorder-bundle.tar")
@@ -338,8 +341,8 @@ class LaurelConfigTest(unittest.TestCase):
     READER = "deploy/decoy/balistid-decoy.service"
     AUDITLOG = {"file": "audit.log", "size": 512 * 1024 * 1024, "generations": 40, "read-groups": [GROUP]}
 
-    def test_the_recorder_bundle_writes_a_rotated_file_its_group_reads(self):
-        host = tomllib.loads((REPO / release.COMPONENTS["recorder"][1]["laurel-config.toml"]).read_text())
+    def test_the_decoy_bundle_writes_a_rotated_file_its_group_reads(self):
+        host = tomllib.loads((REPO / release.COMPONENTS["decoy"][1]["laurel-config.toml"]).read_text())
         lab = tomllib.loads((REPO / self.RANGE).read_text())
         log = host["auditlog"]
         # The whole section, as ADR 0083 point 1 decides it: any other file name, size, number of generations, key
@@ -349,7 +352,7 @@ class LaurelConfigTest(unittest.TestCase):
         for key, value in self.AUDITLOG.items():
             self.assertIs(type(log[key]), type(value), key)      # true == 1 in Python, and Laurel refuses a Boolean
         # Laurel only warns and leaves a group out of the file's ACL when it does not exist.
-        sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["recorder"][1].items()
+        sysusers = "".join((REPO / rel).read_text() for name, rel in release.COMPONENTS["decoy"][1].items()
                            if name.endswith("sysusers.conf"))
         self.assertRegex(sysusers, rf"(?m)^g {self.GROUP} -$")
         # No member anywhere under deploy/, however the line is spaced; one unit takes the group, the decoys' (ADR 0085),
@@ -373,7 +376,7 @@ class LaurelConfigTest(unittest.TestCase):
         self.assertEqual(host, lab)
 
     def test_the_range_image_keeps_the_collectors_socket(self):
-        self.assertNotEqual(release.COMPONENTS["recorder"][1]["laurel-config.toml"], self.RANGE)
+        self.assertNotEqual(release.COMPONENTS["decoy"][1]["laurel-config.toml"], self.RANGE)
         session = go_code((REPO / "internal/rangevm/session.go").read_text())
         self.assertIn(f'\t{{"{self.RANGE}", "etc/laurel/config.toml", 0o644}},\n', session)
         # One source for that destination: a second entry would be copied over the first.
@@ -400,8 +403,8 @@ class BundleTest(unittest.TestCase):
         self.assertTrue(all(m.isreg() and m.uid == 0 and m.mtime == 0 for m in members))
 
     def test_a_link_in_the_directory_fails(self):
-        (self.tmp / "files" / "auditd.conf").unlink()
-        (self.tmp / "files" / "auditd.conf").symlink_to("/etc/passwd")
+        (self.tmp / "files" / "collector-sysusers.conf").unlink()
+        (self.tmp / "files" / "collector-sysusers.conf").symlink_to("/etc/passwd")
         with self.assertRaises(ValueError):
             release.bundle(self.tmp / "files", self.tmp / "a.tar")
 
@@ -578,7 +581,7 @@ class BootstrapTest(unittest.TestCase):
     def test_a_malformed_bundle_runs_nothing(self):
         data = bytearray(self.bundle.read_bytes())
         with tarfile.open(self.bundle) as tar:
-            offset = next(m.offset for m in tar.getmembers() if m.name == "auditd.conf")
+            offset = next(m.offset for m in tar.getmembers() if m.name == "collector-sysusers.conf")
         data[offset + 148] ^= 0x01  # the header checksum of a member root does not extract
         self.bundle.write_bytes(bytes(data))
         r = self.run_bootstrap(str(self.stage))

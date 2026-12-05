@@ -244,16 +244,16 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 	}{
 		{"verify", home, []string{"verify", "decoy", dir, fp}, false,
 			"verified: component decoy, commit c0ffee, signed by " + fpOf + "\n" +
-				"0100000000000000000000000000000000000000000000000000000000000000  balistid-decoy\n", ""},
+				"0100000000000000000000000000000000000000000000000000000000000000  balistid-decoy\n" +
+				install.SensorNotice + "\n", ""},
 		{"recorder", home, []string{"recorder", dir, fp}, false,
-			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
-			"balistid-install: " + install.RecorderNotice + "\n"},
+			"installed, nothing enabled or started (ADR 0083, 0096).\n", ""},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", ""},
+			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", "balistid-install: " + install.SensorNotice + "\n"},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
-			decoyLoaded + "\n" + decoyTraverse("/home/m") + "\n", ""},
+			decoyLoaded + "\n" + decoyTraverse("/home/m") + "\n", "balistid-install: " + install.SensorNotice + "\n"},
 		{"decoy, no passwd entry", noHome, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("~maint") + "\n", ""},
+			decoyDone + "\n" + decoyTraverse("~maint") + "\n", "balistid-install: " + install.SensorNotice + "\n"},
 	} {
 		in, calls := fakeInstallers(t, dir, user, fp, c.loaded, nil)
 		want := []string{c.args[0]}
@@ -273,8 +273,8 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 		switch c.args[0] {
 		case "verify":
 			wantErr = "balistid-install: refused: boom\n"
-		case "recorder":
-			wantErr = c.errText
+		case "recorder", "decoy":
+			wantErr = c.errText // the notice is said before the install runs
 		}
 		if code != 1 || out != "" || errs != wantErr {
 			t.Errorf("%s, failed: exit %d, stdout %q, stderr %q", c.name, code, out, errs)
@@ -282,8 +282,8 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 	}
 }
 
-// A verified recorder release names what installing it does to the host.
-func TestVerifyOfARecorderPrintsItsNotice(t *testing.T) {
+// A verified recorder release says nothing about the sensor: the decoy component installs it now (ADR 0096).
+func TestVerifyOfARecorderPrintsNoSensorNotice(t *testing.T) {
 	in, _ := fakeInstallers(t, "/bundle", "", "", false, nil)
 	inner := in.check
 	in.check = func(ctx context.Context, cfg install.Config, name, dir, fp string) (install.Release, error) {
@@ -292,7 +292,7 @@ func TestVerifyOfARecorderPrintsItsNotice(t *testing.T) {
 		return r, err
 	}
 	_, out, _ := outputWith(t, install.Config{Root: testRoot}, in, []string{"verify", "recorder", "/bundle"}, 1000)
-	if !strings.HasSuffix(out, "\n"+install.RecorderNotice+"\n") {
+	if strings.Contains(out, install.SensorNotice) {
 		t.Fatalf("stdout %q", out)
 	}
 }

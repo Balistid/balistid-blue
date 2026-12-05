@@ -61,11 +61,6 @@ func TestRecorderInstallsWhatReleasePyWrites(t *testing.T) {
 		"auditstat-sysusers.conf":    "deploy/auditstat/sysusers.conf",
 		"collector-tmpfiles.conf":    "deploy/collector/tmpfiles.conf",
 		"ledger-tmpfiles.conf":       "deploy/ledger/tmpfiles.conf",
-		"balistid.rules":             "deploy/audit/balistid.rules",
-		"auditd.conf":                "deploy/auditd/auditd.conf",
-		"laurel-plugin.conf":         "deploy/auditd/laurel-plugin.conf",
-		"laurel-config.toml":         "deploy/laurel/host.toml",
-		"sysctl.conf":                "deploy/sysctl/balistid.conf",
 	}
 	tmpfiles := map[string][]byte{"collector-tmpfiles.conf": real["collector-tmpfiles.conf"],
 		"ledger-tmpfiles.conf": real["ledger-tmpfiles.conf"]}
@@ -76,8 +71,8 @@ func TestRecorderInstallsWhatReleasePyWrites(t *testing.T) {
 	if !slices.Equal(s.cmds, wantRecorderCmds) {
 		t.Fatalf("ran %q", s.cmds)
 	}
-	got, err := os.ReadFile(filepath.Join(h.cfg.Root, "etc/sysctl.d/90-balistid.conf"))
-	if err != nil || string(got) != "sysctl.conf from release.py\n" {
+	got, err := os.ReadFile(filepath.Join(h.cfg.Root, "etc/sysusers.d/balistid-ledger.conf"))
+	if err != nil || string(got) != "ledger-sysusers.conf from release.py\n" {
 		t.Fatalf("%q, %v", got, err)
 	}
 }
@@ -87,6 +82,11 @@ func TestDecoyInstallsWhatReleasePyWrites(t *testing.T) {
 	sources := map[string]string{}
 	for _, name := range []string{"balistid-decoy.service", "sysusers.conf", "tmpfiles.conf"} {
 		sources[name] = "deploy/decoy/" + name
+	}
+	for name, src := range map[string]string{"balistid.rules": "deploy/audit/balistid.rules",
+		"auditd.conf": "deploy/auditd/auditd.conf", "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
+		"laurel-config.toml": "deploy/laurel/host.toml", "sysctl.conf": "deploy/sysctl/balistid.conf"} {
+		sources[name] = src
 	}
 	publishFromReleasePy(t, h, decoyComponent, sources, map[string][]byte{"tmpfiles.conf": decoyFiles(nil)["tmpfiles.conf"]})
 	if err := h.installDecoys(t, s); err != nil {
