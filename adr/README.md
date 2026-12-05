@@ -1,5 +1,4 @@
 # Decisions in force
-
 One line per ADR: what of it still holds. "amended" names the later ADRs that changed part of it; "frozen" is code
 ADR 0076 froze unmet; "dormant" is decided but not built. A new ADR is only for a hard-to-reverse decision (root,
 install, threat model, what and how we measure); the rest goes into the pull request or STATUS.md (ADR 0001).
@@ -64,7 +63,7 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0056 | amended 0076 | Only the maintainer's host installs the recorder |
 | 0057 | in force | Guest steal is judged per 1-2 s span; over 1 % voids the run |
 | 0058 | amended 0068, 0093 | balistid-install verifies the signature and installs only manifest files to a fixed table |
-| 0059 | amended 0061, 0070 | auditstat digests the loaded rules and the collector reports rules-differ |
+| 0059 | amended 0061, 0070, 0095 | auditstat digests the loaded rules and the collector reports rules-differ |
 | 0060 | amended 0061, 0062, 0064 | A hole is accepted only if it needs the witness, detection or upstream |
 | 0061 | in force | Rules v3 record root covering its tracks; the range self-test exercises them |
 | 0062 | dormant | Counting gaps in the kernel's serials as loss stage 9; not built |
@@ -98,3 +97,4 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
 | 0092 | rejected | No scheduled-message dead-man on a laptop: NetworkManager is down before sleep.target, and a suspend opens a silent window |
 | 0093 | proposed | The host runner is retired: its code, component and units go; the installer's shared checks move to the decoy and recorder tests |
+| 0095 | proposed | The range's self-test reads a random decoy: its rules load first, the rest stay the shipped pin |

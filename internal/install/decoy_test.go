@@ -232,7 +232,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
 	}
-	if string(rules) != string(decoyRulesText(st)) {
+	if string(rules) != string(decoy.RulesText(st)) {
 		t.Errorf("rules %q", rules)
 	}
 	if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=installed component=decoy") ||
@@ -262,7 +262,7 @@ func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
 // a listing or an xattr read is no record; the test decoy on an open only; all under the service's key.
 func TestDecoyRulesStartWithContinue(t *testing.T) {
 	st := decoy.State{TestPath: "/var/lib/balistid-decoy/test-ab", Decoys: []decoy.Decoy{{Path: "/home/user/.a"}, {Path: "/home/user/b"}}}
-	lines := strings.Split(strings.TrimSuffix(string(decoyRulesText(st)), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(string(decoy.RulesText(st)), "\n"), "\n")
 	if lines[0] != "-c" {
 		t.Fatalf("first line %q", lines[0])
 	}
