@@ -30,16 +30,26 @@ var decoyTable = []target{
 	{"balistid-decoy.service", "etc/systemd/system/balistid-decoy.service", 0o644},
 	{"sysusers.conf", "etc/sysusers.d/balistid-decoy.conf", 0o644},
 	{"tmpfiles.conf", "etc/tmpfiles.d/balistid-decoy.conf", 0o644},
+	// The sensor's config, whose only reader on the host is the decoy service (ADR 0083, 0096).
+	{"balistid.rules", rulesDir + "/balistid.rules", 0o640},
+	{"auditd.conf", auditdConf, 0o640},
+	{"laurel-plugin.conf", "etc/audit/plugins.d/laurel.conf", 0o640},
+	{"laurel-config.toml", "etc/laurel/config.toml", 0o644},
+	{"sysctl.conf", "etc/sysctl.d/90-balistid.conf", 0o644},
 	{signersName, path.Join(signersDir, signersName), 0o644},
 	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
 }
 
 // decoyComponent's own directory comes from its tmpfiles.conf, root:balistid-decoy 0750: createDirs makes root:root.
 var decoyComponent = component{name: "decoy", table: decoyTable,
-	units:    []string{"balistid-decoy.service"},
-	trusted:  []string{"etc/systemd/system", "usr/local/lib", "var/lib", rulesDir},
-	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
-	tmpfiles: []string{"tmpfiles.conf"}, tmpRoot: decoyDir}
+	units: []string{"balistid-decoy.service"},
+	trusted: []string{"etc/systemd/system", "usr/local/lib", "var/lib", "etc/audit", rulesDir, "etc/audit/plugins.d",
+		"etc/sysctl.d"},
+	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir, "etc/laurel"},
+	tmpfiles: []string{"tmpfiles.conf"}, tmpRoot: decoyDir,
+	// The sensor's files change the next boot: locked rules, io_uring off, Laurel writing its own file (ADR 0083,
+	// 0096). Written after the unit is enabled: a stop before them leaves the next boot as it was.
+	late: []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"}}
 
 const (
 	decoyDir   = "var/lib/balistid-decoy"
@@ -125,6 +135,11 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 			return err
 		}
 	}
+	// The sensor the decoys read must be able to run as installed (ADR 0068, 0096): Laurel, auditd, the boot path,
+	// audit=1 and no other rules or sysctl files.
+	if err := hostReady(cfg, host); err != nil {
+		return err
+	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
@@ -141,10 +156,19 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
+	orig, err := originalAuditdConf(cfg, host)
+	if err != nil {
+		return err
+	}
 	*rulesLoaded = p.loaded
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
+	}
+	if orig != nil {
+		if err := wholefile.WriteIn(host, auditdOrig, orig, 0o640); err != nil {
+			return fmt.Errorf("step write /%s: %w", auditdOrig, err)
+		}
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
@@ -162,7 +186,10 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service", "auditd.service"}); err != nil {
+		return err
+	}
+	if err := c.writeFiles(host, r, absent, true); err != nil {
 		return err
 	}
 	return c.writeInstaller(host, r)

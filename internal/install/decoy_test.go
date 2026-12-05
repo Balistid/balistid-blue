@@ -27,7 +27,7 @@ const fakeHome = "/home/user"
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- balistid-decoy.service"}
+	"/usr/bin/systemctl enable -- balistid-decoy.service auditd.service"}
 
 // decoyFiles is a release of the decoy component as release.py would bundle it, with the real tmpfiles.conf.
 func decoyFiles(signers []byte) map[string][]byte {
@@ -51,8 +51,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 	t.Helper()
 	h, s := newComponentHost(t)
 	h.bundle = decoyComponent.bundle()
-	h.mkdir(t, rulesDir, 0o755)
-	h.mkdir(t, "usr/bin", 0o755)
+	h.readyForSensor(t, decoyComponent.trusted)
 	for _, prog := range decoyPrograms {
 		h.put(t, prog, []byte("#!/bin/sh\n"), 0o755)
 	}
@@ -194,11 +193,10 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	want[filepath.Join(h.cfg.Root, decoyDir)] = entryOf(fs.ModeDir|0o750, s.uid, s.gid, nil)
 	files := decoyFiles(h.key.signers)
-	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-decoy.service": 0o644, "sysusers.conf": 0o644,
-		"tmpfiles.conf": 0o644, signersName: 0o644, "balistid-install": 0o755}
 	for _, f := range decoyTable {
-		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(modes[f.name], s.uid, s.gid, files[f.name])
+		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
 	}
+	want[filepath.Join(h.cfg.Root, auditdOrig)] = entryOf(0o640, s.uid, s.gid, []byte(distroAuditd))
 	for i, d := range st.Decoys {
 		name := path.Base(d.Path)
 		if d.Number != i+1 || path.Dir(d.Path) != fakeHome || !composedName.MatchString(name) {
@@ -781,6 +779,105 @@ func TestDecoyInstallsDrawDifferentNames(t *testing.T) {
 	for n := range first {
 		if second[n] {
 			t.Fatalf("both installs drew %q: %v, %v", n, first, second)
+		}
+	}
+}
+
+// The decoy install refuses a host the sensor cannot run on, before any write (ADR 0068, 0096): the auditd.conf it
+// would replace and keep, and a sample of hostReady's checks (the rest run in the recorder's table).
+func TestDecoyRefusesAHostNotReadyForTheSensor(t *testing.T) {
+	for label, c := range map[string]struct {
+		change func(t *testing.T, h *fakeHost, s *fakeSystem)
+		want   string
+	}{
+		"auditd.conf missing beside a kept original": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, auditdOrig, []byte(distroAuditd), 0o640)
+			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
+		}, "/etc/audit/auditd.conf: missing"},
+		"no auditd.conf": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
+		}, "/etc/audit/auditd.conf: missing"},
+		"a kept original that is a directory": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, auditdOrig, 0o755)
+		}, "/" + auditdOrig},
+		"a kept original that is a link": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.symlink(t, "../audit/auditd.conf", auditdOrig)
+		}, "/" + auditdOrig},
+		"a kept original others may write": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, auditdOrig, []byte(distroAuditd), 0o666)
+		}, "not -rw-r-----"},
+		"auditd.conf a link": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			must(t, os.Remove(filepath.Join(h.cfg.Root, auditdConf)))
+			h.symlink(t, "../../proc/cmdline", auditdConf)
+		}, "not a regular file"},
+		"laurel missing": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			must(t, os.Remove(filepath.Join(h.cfg.Root, "usr/bin/laurel")))
+		}, "/usr/bin/laurel"},
+		"booted without audit=1": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, "proc/cmdline", []byte("rw audit_backlog_limit=65536\n"), 0o644)
+		}, "audit=1"},
+		"another rules file": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, rulesDir+"/50-x.rules", []byte("-w /tmp\n"), 0o640)
+		}, "50-x.rules"},
+		"io_uring set again later": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, "etc/sysctl.d/99-local.conf", []byte("kernel.io_uring_disabled = 0\n"), 0o644)
+		}, "sets io_uring_disabled"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			h, s := newDecoyHost(t)
+			c.change(t, h, s)
+			h.refusedDecoys(t, s, label, c.want)
+		})
+	}
+}
+
+// The decoy install writes the sensor's five files as the release has them, keeps the distribution's auditd.conf once
+// and a reinstall does not overwrite that copy (ADR 0096; the recorder did this before).
+func TestDecoyInstallsTheSensorsConfig(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	for _, f := range decoyTable {
+		if !slices.Contains(decoyComponent.late, f.name) {
+			continue
+		}
+		if got, want := string(readFile(t, h, f.dest)), f.name+" of the decoy release\n"; got != want {
+			t.Errorf("/%s is %q, want %q", f.dest, got, want)
+		}
+	}
+	if got := string(readFile(t, h, auditdOrig)); got != distroAuditd {
+		t.Fatalf("auditd.conf.orig is %q, not the distribution's", got)
+	}
+	must(t, h.installDecoys(t, s))
+	if got := string(readFile(t, h, auditdOrig)); got != distroAuditd {
+		t.Fatalf("after a reinstall auditd.conf.orig is %q, not the distribution's", got)
+	}
+}
+
+// The recorder's release and install no longer carry the sensor's files: they are the decoy component's alone.
+func TestTheSensorsConfigIsTheDecoysAlone(t *testing.T) {
+	for _, name := range []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"} {
+		if slices.ContainsFunc(recorderTable, func(f target) bool { return f.name == name }) {
+			t.Errorf("%s is still in the recorder's table", name)
+		}
+		if !slices.ContainsFunc(decoyTable, func(f target) bool { return f.name == name }) ||
+			!slices.Contains(decoyComponent.late, name) {
+			t.Errorf("%s is not a late file of the decoy component", name)
+		}
+	}
+}
+
+// A decoy install stopped before the units are enabled leaves the next boot as it was: no rules to lock, no io_uring setting, the
+// distribution's auditd.conf and no Laurel plugin.
+func TestDecoyStoppedBeforeEnablingLeavesTheSensorAlone(t *testing.T) {
+	h, s := newDecoyHost(t)
+	s.failCmd = "systemctl"
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(s.logs[0], "outcome=stopped") {
+		t.Fatalf("%v, logged %q", err, s.logs)
+	}
+	for _, name := range decoyComponent.late {
+		dest := decoyTable[slices.IndexFunc(decoyTable, func(f target) bool { return f.name == name })].dest
+		if b, err := os.ReadFile(filepath.Join(h.cfg.Root, dest)); err == nil && string(b) != distroAuditd { //nolint:gosec // test temp dir
+			t.Errorf("/%s was written before the units were enabled", dest)
 		}
 	}
 }

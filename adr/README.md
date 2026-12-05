@@ -1,5 +1,4 @@
 # Decisions in force
-
 One line per ADR: what of it still holds. "amended" names the later ADRs that changed part of it; "frozen" is code
 ADR 0076 froze unmet; "dormant" is decided but not built. A new ADR is only for a hard-to-reverse decision (root,
 install, threat model, what and how we measure); the rest goes into the pull request or STATUS.md (ADR 0001).
@@ -73,7 +72,7 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0065 | amended 0076 | A product PR is a merged feat/fix/perf/refactor/test/security PR; the K1 gate is stopped |
 | 0066 | in force | CI mutates changed lines of security packages and fails on escaped mutants |
 | 0067 | dormant | A red-team pass before floor 0 closes, waiting with the store and witness |
-| 0068 | amended 0083 | The recorder installs first from its signed bundle; only auditd is enabled |
+| 0068 | amended 0083, 0096 | The recorder installs first from its signed bundle; only auditd is enabled |
 | 0069 | frozen | Anchor-gap and truncation trials stay defined, unmeasured |
 | 0070 | in force | The collector is "UNKNOWN starting" for 15 s before audit-stale |
 | 0071 | in force | The range trusts the guest image it builds |
@@ -88,7 +87,7 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0080 | amended 0086 | eq and contains compare strings as Laurel decodes them |
 | 0081 | in force | range-kvm skips prose-only pull requests; push and the weekly run always build |
 | 0082 | superseded by 0089 | balistid-judge wrote state.json and exec.jsonl; retired, its input ended |
-| 0083 | amended 0084 | Laurel writes one rotated 512 MiB file with the session id on the host |
+| 0083 | amended 0084, 0096 | Laurel writes one rotated 512 MiB file with the session id on the host |
 | 0084 | in force | balistid status record answers whether Laurel's file is written now |
 | 0085 | amended 0087 | Decoys report a read to the phone in shadow, with a daily test and a random topic |
 | 0086 | in force | The pilot's data lives in the lab repository; Blue keeps the judge and its test windows |
@@ -98,3 +97,4 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
 | 0092 | rejected | No scheduled-message dead-man on a laptop: NetworkManager is down before sleep.target, and a suspend opens a silent window |
 | 0093 | proposed | The host runner is retired: its code, component and units go; the installer's shared checks move to the decoy and recorder tests |
+| 0096 | proposed | The decoy component installs the sensor's config and enables auditd; the recorder only its daemons |

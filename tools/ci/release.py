@@ -46,14 +46,16 @@ COMPONENTS = {
         "auditstat-sysusers.conf": "deploy/auditstat/sysusers.conf",
         "collector-tmpfiles.conf": "deploy/collector/tmpfiles.conf",
         "ledger-tmpfiles.conf": "deploy/ledger/tmpfiles.conf",
+    }),
+    "decoy": (("balistid-decoy",), {
+        **{name: f"deploy/decoy/{name}" for name in ("balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")},
+        # The sensor's config, the decoy component's since ADR 0096.
         "balistid.rules": "deploy/audit/balistid.rules",
         "auditd.conf": "deploy/auditd/auditd.conf",
         "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
         "laurel-config.toml": "deploy/laurel/host.toml",
         "sysctl.conf": "deploy/sysctl/balistid.conf",
     }),
-    "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
-        "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }
 FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
 

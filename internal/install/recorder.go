@@ -42,11 +42,6 @@ var recorderTable = []target{
 	{"auditstat-sysusers.conf", "etc/sysusers.d/balistid-auditstat.conf", 0o644},
 	{"collector-tmpfiles.conf", "etc/tmpfiles.d/balistid-collector.conf", 0o644},
 	{"ledger-tmpfiles.conf", "etc/tmpfiles.d/balistid-ledger.conf", 0o644},
-	{"balistid.rules", rulesDir + "/balistid.rules", 0o640},
-	{"auditd.conf", auditdConf, 0o640},
-	{"laurel-plugin.conf", "etc/audit/plugins.d/laurel.conf", 0o640},
-	{"laurel-config.toml", "etc/laurel/config.toml", 0o644},
-	{"sysctl.conf", "etc/sysctl.d/90-balistid.conf", 0o644},
 	{signersName, path.Join(signersDir, signersName), 0o644},
 	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
 }
@@ -56,10 +51,8 @@ var recorderComponent = component{name: "recorder", table: recorderTable,
 		"balistid-auditstat.service"},
 	trusted: []string{"etc/systemd/system", "usr/local/lib", "usr/local/bin", "var/lib", "etc/audit", rulesDir,
 		"etc/audit/plugins.d", "etc/sysctl.d"},
-	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir, "etc/laurel"},
-	tmpfiles: []string{"collector-tmpfiles.conf", "ledger-tmpfiles.conf"},
-	// The sensor's files change the next boot: locked rules, io_uring off, Laurel writing its own file (ADR 0083).
-	late: []string{"balistid.rules", "auditd.conf", "laurel-plugin.conf", "laurel-config.toml", "sysctl.conf"}}
+	created:  []string{"usr/local/lib/balistid", "etc/sysusers.d", "etc/tmpfiles.d", signersDir},
+	tmpfiles: []string{"collector-tmpfiles.conf", "ledger-tmpfiles.conf"}}
 
 const (
 	rulesDir = "etc/audit/rules.d"
@@ -134,18 +127,9 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err != nil {
 		return err
 	}
-	orig, err := originalAuditdConf(cfg, host)
-	if err != nil {
-		return err
-	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
-	}
-	if orig != nil {
-		if err := wholefile.WriteIn(host, auditdOrig, orig, 0o640); err != nil {
-			return fmt.Errorf("step write /%s: %w", auditdOrig, err)
-		}
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
@@ -165,14 +149,8 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
-	// Only auditd is enabled (ADR 0083): on the host Laurel writes its own file, so the collector, the ledger and
-	// auditstat, whose only reader was the collector, are installed and checked above but not enabled.
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
-		return err
-	}
-	if err := c.writeFiles(host, r, absent, true); err != nil {
-		return err
-	}
+	// Nothing is enabled (ADR 0083, 0096): the collector, the ledger and auditstat are installed and checked above, and
+	// the sensor's config and auditd are the decoy component's.
 	return c.writeInstaller(host, r)
 }
 
