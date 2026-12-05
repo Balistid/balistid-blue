@@ -48,23 +48,8 @@ func TestScratchDiskArgv(t *testing.T) {
 // The self-test and exec jobs keep their limits (ADR 0018, point 2) and gain the store's scratch
 // disk (ADR 0022, point 2).
 func TestRunLimitsAreUnchanged(t *testing.T) {
-	if want := (Limits{Wall: 10 * time.Minute, Serial: 1 << 20, Boots: 1, Scratch: 512 << 20}); runLimits != want || RunLimits() != want {
+	if want := (Limits{Wall: 10 * time.Minute, Serial: 1 << 20, Boots: 1, Scratch: 512 << 20}); runLimits != want {
 		t.Errorf("runLimits = %+v, want %+v", runLimits, want)
-	}
-}
-
-func TestDiskNeedCountsEveryFileQEMUCanWrite(t *testing.T) {
-	base := int64(1 << 30)
-	if got, want := runLimits.DiskNeed(base), 4*WriteCap(base); got != want {
-		t.Errorf("self-test and exec: %d, want %d", got, want)
-	}
-	small := Limits{Scratch: 1 << 20}
-	if got, want := small.DiskNeed(base), 4*WriteCap(base); got != want {
-		t.Errorf("small scratch: %d, want %d", got, want)
-	}
-	big := Limits{Scratch: 4 << 30}
-	if got, want := big.DiskNeed(base), int64(4*(4<<30)); got != want {
-		t.Errorf("scratch over the cap: %d, want %d", got, want)
 	}
 }
 

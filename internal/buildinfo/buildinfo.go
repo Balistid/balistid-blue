@@ -2,7 +2,6 @@
 package buildinfo
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 )
@@ -19,12 +18,3 @@ func String() string {
 
 // IsCommitID reports whether s is a full lower-case commit id.
 func IsCommitID(s string) bool { return commitID.MatchString(s) }
-
-// Commit returns Version if it is a full lower-case commit id, which CI sets for the range runner
-// (ADR 0011, point 2), and an error for any other build.
-func Commit() (string, error) {
-	if !IsCommitID(Version) {
-		return "", errors.New("this binary was not built with a full commit id as its version")
-	}
-	return Version, nil
-}

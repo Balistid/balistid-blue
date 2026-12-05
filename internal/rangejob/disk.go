@@ -8,6 +8,9 @@ import (
 	"fmt"
 )
 
+// MaxProgramBytes caps the program of an exec job; it must fit the job disk.
+const MaxProgramBytes = 1 << 20
+
 // The job disk carries an exec job's program and time limit into the VM (ADR 0011, point 3). It is
 // a raw image of fixed size, attached read-only, and the guest reads it as data, never as a file
 // system: a header block, then the program, then zeros. Its sha256 field lets the host check that
