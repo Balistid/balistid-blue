@@ -61,6 +61,15 @@ type watched struct {
 	rule       detect.Rule
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
+	also       []int // other decoys the same reader read inside this window, counted in suppressed
+}
+
+// readerWindow is the reader whose read of a decoy sent its message at once, that decoy and when: the same process
+// reading another decoy inside it joins it instead of sending a message of its own (FALSE-ALARMS, ADR 0090 point 2).
+type readerWindow struct {
+	reader string // pid, exe and uid of the record; empty never joins
+	decoy  int    // index in decoys
+	start  time.Time
 }
 
 type pending struct {
@@ -78,6 +87,7 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	gapWins   []watched // one per cause seen, of the four a gap has
+	window    readerWindow
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -267,7 +277,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 		return
 	}
-	matched, note := false, ""
+	matched, note, who := false, "", reader(ev)
 	if dialogRule.Holds(ev) {
 		note = dialogNote
 	}
@@ -275,7 +285,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i], note)
+			s.touchedBy(ctx, i, note, who)
 		}
 	}
 	switch {
@@ -285,6 +295,41 @@ func (s *service) record(ctx context.Context, line []byte) {
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		s.touched(ctx, &s.unmatched, "")
+	}
+}
+
+// reader is the process of a record: its pid, exe and uid, or empty when any is missing, so it never joins a window.
+// A pid is reused only after its process ended, and the window is 10 minutes: a new process with the same pid, exe and
+// uid inside it is counted as the same reader (FALSE-ALARMS, residual).
+func reader(ev map[string]any) string {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	var parts []string
+	for _, k := range []string{"pid", "exe", "uid"} {
+		v, ok := sc[k]
+		if !ok || v == nil || fmt.Sprint(v) == "" {
+			return ""
+		}
+		parts = append(parts, fmt.Sprint(v))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// touchedBy counts one occurrence of decoy i read by who: within the decoy's own window it is held as before; a read
+// by the reader of the open reader window joins that window's decoy; any other read sends at once (touched).
+func (s *service) touchedBy(ctx context.Context, i int, note, who string) {
+	d, now, w := &s.decoys[i], s.c.Now(), s.window
+	if now.Sub(d.last) >= spacing && who != "" && w.reader == who && w.decoy != i && now.Sub(w.start) < spacing {
+		o := &s.decoys[w.decoy]
+		o.suppressed++
+		if !slices.Contains(o.also, d.number) {
+			o.also = append(o.also, d.number)
+		}
+		return
+	}
+	before := d.last
+	s.touched(ctx, d, note)
+	if d.last != before && who != "" {
+		s.window = readerWindow{reader: who, decoy: i, start: d.last}
 	}
 }
 
@@ -313,10 +358,27 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
+	if n > 0 && len(d.also) > 0 {
+		text += alsoText(d.also)
+	}
 	d.last, d.suppressed = now, 0
 	if !s.send(ctx, text) {
 		d.suppressed = max(n, 1) // sent again at the window's end, by flush
+		return
 	}
+	d.also = nil
+}
+
+// alsoText names the other decoys a window's reader read, by number: ", also decoy 2" or ", also decoys 2, 3".
+func alsoText(numbers []int) string {
+	s := make([]string, len(numbers))
+	for i, n := range numbers {
+		s[i] = strconv.Itoa(n)
+	}
+	if len(s) == 1 {
+		return ", also decoy " + s[0]
+	}
+	return ", also decoys " + strings.Join(s, ", ")
 }
 
 // flush sends the reads held back in each window that has ended.
