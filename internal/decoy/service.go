@@ -330,8 +330,9 @@ func reader(ev map[string]any) string {
 		}
 		parts = append(parts, fmt.Sprint(v))
 	}
-	if pid, ok := sc["PID"].(map[string]any); ok && pid["EVENT_ID"] != nil {
-		parts = append(parts, fmt.Sprint(pid["EVENT_ID"]))
+	pid, _ := sc["PID"].(map[string]any)
+	if id := pid["EVENT_ID"]; id != nil {
+		parts = append(parts, fmt.Sprint(id))
 	}
 	return strings.Join(parts, "\x00")
 }
@@ -341,7 +342,9 @@ func reader(ev map[string]any) string {
 // once (touched).
 func (s *service) touchedBy(ctx context.Context, i int, note, who string) {
 	d, now, w := &s.decoys[i], s.c.Now(), s.window
-	if note != "" && who != "" && now.Sub(d.last) >= spacing && w.reader == who && now.Sub(w.start) < spacing {
+	// Only a labelled reader with a full identity opens the window (below), and its key holds the exe the label is
+	// for, so the same key is a labelled read again; the zero window has expired.
+	if w.reader == who && now.Sub(w.start) < spacing && now.Sub(d.last) >= spacing {
 		o := &s.decoys[w.decoy]
 		o.suppressed++
 		if !slices.Contains(o.also, d.number) {
@@ -383,7 +386,7 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
-	if n > 0 && len(d.also) > 0 {
+	if len(d.also) > 0 { // only a held count has joined decoys
 		text += alsoText(d.also)
 	}
 	d.last, d.suppressed = now, 0

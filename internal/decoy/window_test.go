@@ -121,16 +121,16 @@ func TestKeepAndOweCarryTheJoinedDecoys(t *testing.T) {
 	f := newFixture(t)
 	c := Config{State: f.st, Log: f.log, Now: (&clock{t: at(3, 9, 0, 0)}).Now, Cursor: t.TempDir()}
 	s := newService(c)
-	s.decoys[0].suppressed, s.decoys[0].also = 3, []int{2, 3}
+	s.decoys[0].suppressed, s.decoys[0].also = 3, []int{2}
 	cur := &cursor{SchemaVersion: cursorSchema}
 	s.keep(t.Context(), nil, cur)
 	got := cursorNow(t, c.Cursor)
-	if !maps.EqualFunc(got.Also, map[string][]int{"decoy 1 touched": {2, 3}}, slices.Equal) {
+	if !maps.EqualFunc(got.Also, map[string][]int{"decoy 1 touched": {2}}, slices.Equal) {
 		t.Fatalf("written %+v", got)
 	}
 	n := newService(c)
 	n.owe(got)
-	if n.decoys[0].suppressed != 3 || !slices.Equal(n.decoys[0].also, []int{2, 3}) {
+	if n.decoys[0].suppressed != 3 || !slices.Equal(n.decoys[0].also, []int{2}) {
 		t.Fatalf("owed %+v", n.decoys[0])
 	}
 }
@@ -224,5 +224,67 @@ func TestAnEmptyFieldIsNoReader(t *testing.T) {
 		if got := reader(ev); got != "" {
 			t.Errorf("%s: reader %q", field, got)
 		}
+	}
+}
+
+// The window belongs to the decoy whose read opened it, whichever that is (decoy 2 here).
+func TestTheWindowIsTheOpeningDecoys(t *testing.T) {
+	u := newUnit(t)
+	d := u.f.st.Decoys
+	u.record(t, by(opened(t, d[1].Path, "x"), 4242, portal, 1000))
+	u.record(t, by(opened(t, d[0].Path, "x"), 4242, portal, 1000))
+	u.out.take()
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched 1 more time, also decoy 1"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A decoy whose own window ended exactly now joins the open reader window.
+func TestADecoyWhoseWindowJustEndedJoins(t *testing.T) {
+	u := newUnit(t)
+	d := u.f.st.Decoys
+	u.record(t, by(opened(t, d[1].Path, "x"), 7, "/usr/bin/cat", 1000)) // decoy 2's own window opens
+	u.clock.add(wantSpacing / 2)
+	u.record(t, by(opened(t, d[0].Path, "x"), 4242, portal, 1000)) // the dialog's window opens
+	u.clock.add(wantSpacing / 2)
+	u.record(t, by(opened(t, d[1].Path, "x"), 4242, portal, 1000)) // decoy 2's window ended this instant
+	if got := u.out.take(); len(got) != 2 {
+		t.Fatalf("got %q, want only the two first messages", got)
+	}
+}
+
+// The reader is pid, exe and uid, and the event id only when there is one.
+func TestTheReaderKey(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"SYSCALL":{"pid":1,"exe":"/x","uid":2}}`:                            "1\x00/x\x002",
+		`{"SYSCALL":{"pid":1,"exe":"/x","uid":2,"PID":{}}}`:                   "1\x00/x\x002",
+		`{"SYSCALL":{"pid":1,"exe":"/x","uid":2,"PID":{"EVENT_ID":"9.1:3"}}}`: "1\x00/x\x002\x009.1:3",
+	} {
+		ev := map[string]any{}
+		must(t, json.Unmarshal([]byte(in), &ev))
+		if got := reader(ev); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A sent end message clears the joined decoys: the next window of the same decoy names only its own reads.
+func TestASentWindowForgetsItsJoinedDecoys(t *testing.T) {
+	u := newUnit(t)
+	d := u.f.st.Decoys
+	u.record(t, by(opened(t, d[0].Path, "x"), 4242, portal, 1000))
+	u.record(t, by(opened(t, d[1].Path, "x"), 4242, portal, 1000))
+	u.clock.add(wantSpacing)
+	u.tick(t) // "decoy 1 touched 1 more time, also decoy 2"
+	u.clock.add(wantSpacing)
+	u.record(t, by(opened(t, d[0].Path, "x"), 7, "/usr/bin/cat", 1000))
+	u.record(t, by(opened(t, d[0].Path, "x"), 7, "/usr/bin/cat", 1000))
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	got := u.out.take()
+	if last := got[len(got)-1]; last != "shadow: decoy 1 touched 1 more time" {
+		t.Fatalf("got %q", got)
 	}
 }
