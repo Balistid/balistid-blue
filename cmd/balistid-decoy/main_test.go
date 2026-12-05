@@ -81,7 +81,7 @@ func TestRunProbeReadsTheTestDecoy(t *testing.T) {
 
 func TestRunServesUntilItsContextEnds(t *testing.T) {
 	h, stderr := testHost(t)
-	if got := run(stopped(), nil, h); got != 0 || !strings.Contains(stderr.String(), `"text":"shadow: started, no cursor"`) {
+	if got := run(stopped(), nil, h); got != 0 || !strings.Contains(stderr.String(), `"text":"started, no cursor"`) {
 		t.Errorf("serve: exit %d, log %s", got, stderr)
 	}
 }

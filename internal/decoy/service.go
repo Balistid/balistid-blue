@@ -127,7 +127,7 @@ const SilenceLimit = 60 * time.Second
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
 const ruleVersion = "decoy/1"
 
-// Run opens Laurel's file where its cursor stopped, or at its end, sends "shadow: started", then follows the file
+// Run opens Laurel's file where its cursor stopped, or at its end, sends "started", then follows the file
 // until ctx ends: the reads it missed while stopped, and those its last run still owed the phone, are reported after
 // the start (ADR 0087 point 4, amended 2026-12-03). A cursor it cannot resume, and a restart storm, are gaps. A file
 // it cannot open is a gap, tried again at every poll, so the service starts before the recorder and says so.
@@ -149,9 +149,9 @@ func Run(ctx context.Context, c Config) error {
 	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	if c.Cursor == "" {
-		s.send(ctx, "shadow: started, no cursor") // a restart of this run will not read back what it missed
+		s.send(ctx, "started, no cursor") // a restart of this run will not read back what it missed
 	} else {
-		s.send(ctx, "shadow: started")
+		s.send(ctx, "started")
 	}
 	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
@@ -532,7 +532,10 @@ func (s *service) touched(ctx context.Context, d *watched, note string) {
 
 // notify sends d's message, note and then n more reads when n is not 0, and opens its window.
 func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
-	text := "shadow: " + d.label + note
+	text := d.label + note
+	if strings.HasPrefix(d.label, persistLabel) { // persistence stays in shadow for its own week (ADR 0094, 0097)
+		text = "shadow: " + text
+	}
 	switch n {
 	case 0:
 	case 1:
@@ -850,12 +853,12 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.failed = !s.post(ctx, "shadow: test passed "+t.nonce+suffix)
+		s.failed = !s.post(ctx, "test passed "+t.nonce+suffix)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.failed = !s.post(ctx, "shadow: test failed "+t.nonce+" "+cause+suffix)
+	s.failed = !s.post(ctx, "test failed "+t.nonce+" "+cause+suffix)
 }
 
 // send sends text; a failure fails the next test, whose own accepted message alone clears it.

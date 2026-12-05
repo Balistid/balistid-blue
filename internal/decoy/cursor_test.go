@@ -49,7 +49,7 @@ func startStint(t *testing.T, f *fixture, dir string, clk *clock) *stint {
 func (s *stint) expect(f *fixture, sentinel int, want ...string) {
 	s.t.Helper()
 	var got []string
-	isStart := func(m string) bool { return strings.HasPrefix(m, "shadow: started") }
+	isStart := func(m string) bool { return strings.HasPrefix(m, "started") }
 	if slices.ContainsFunc(want, isStart) { // sent after the file is open: a sentinel before it could be before the start
 		for !slices.ContainsFunc(got, isStart) {
 			select {
@@ -61,7 +61,7 @@ func (s *stint) expect(f *fixture, sentinel int, want ...string) {
 		}
 	}
 	appendTo(s.t, f.log, opened(s.t, f.st.Decoys[sentinel].Path, "sentinel")+"\n")
-	end := fmt.Sprintf("shadow: decoy %d touched", f.st.Decoys[sentinel].Number)
+	end := fmt.Sprintf("decoy %d touched", f.st.Decoys[sentinel].Number)
 	for {
 		select {
 		case m := <-s.msgs:
@@ -99,7 +99,7 @@ func (s *stint) stop() {
 	}
 }
 
-const gapOutageMsg = "shadow: gap in laurel's file " + gapOutage
+const gapOutageMsg = "gap in laurel's file " + gapOutage
 
 func TestRunReadsBackWhatItMissedWhileStopped(t *testing.T) {
 	f := newFixture(t)
@@ -107,16 +107,16 @@ func TestRunReadsBackWhatItMissedWhileStopped(t *testing.T) {
 	clk := &clock{t: at(3, 9, 0, 0)}
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "before the first start")+"\n")
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 2, "shadow: started") // the first start begins at the end: the read before it is not this service's
+	s.expect(f, 2, "started") // the first start begins at the end: the read before it is not this service's
 	s.stop()
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // while stopped
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 2, "shadow: started", "shadow: decoy 2 touched")
+	s.expect(f, 2, "started", "decoy 2 touched")
 	s.stop()
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk) // nothing new: nothing read twice
-	s.expect(f, 2, "shadow: started")
+	s.expect(f, 2, "started")
 	s.stop()
 }
 
@@ -125,14 +125,14 @@ func TestRunReadsBackAcrossARotationWhileStopped(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 1, "shadow: started")
+	s.expect(f, 1, "started")
 	s.stop()
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	rename(t, f.log, f.log+".1")
 	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "rg")+"\n")
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 1, "shadow: started", "shadow: decoy 1 touched", "shadow: decoy 3 touched")
+	s.expect(f, 1, "started", "decoy 1 touched", "decoy 3 touched")
 	s.stop()
 }
 
@@ -141,14 +141,14 @@ func TestRunWhoseGenerationIsGoneSaysSo(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 2, "shadow: started")
+	s.expect(f, 2, "started")
 	s.stop()
 	rename(t, f.log, f.log+".2") // two rotations while stopped: the cursor's file is neither audit.log nor .1
 	appendTo(t, f.log+".1", "b\n")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n") // before the start: unread, the gap says so
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 1, "shadow: started", gapOutageMsg) // followed from the end on
+	s.expect(f, 1, "started", gapOutageMsg) // followed from the end on
 	s.stop()
 }
 
@@ -173,12 +173,12 @@ func TestRunWithACursorPastTheEndOrUnreadableSaysSo(t *testing.T) {
 			dir := t.TempDir()
 			clk := &clock{t: at(3, 9, 0, 0)}
 			s := startStint(t, f, dir, clk)
-			s.expect(f, 2, "shadow: started")
+			s.expect(f, 2, "started")
 			s.stop()
 			spoil(t, f, dir)
 			clk.add(time.Hour)
 			s = startStint(t, f, dir, clk)
-			s.expect(f, 2, "shadow: started", gapOutageMsg)
+			s.expect(f, 2, "started", gapOutageMsg)
 			s.stop()
 		})
 	}
@@ -193,7 +193,7 @@ func TestRunResumingInsideALineDropsIt(t *testing.T) {
 	c := &cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, f.log).Ino, Offset: 1}
 	must(t, c.save(dir))
 	s := startStint(t, f, dir, &clock{t: at(3, 9, 0, 0)})
-	s.expect(f, 1, "shadow: started")
+	s.expect(f, 1, "started")
 	s.stop()
 }
 
@@ -204,7 +204,7 @@ func TestRunWritesTheCursorAtTheStartAndEveryTenSeconds(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "started")
 	c := cursorNow(t, dir)
 	if len(c.Starts) != 1 || c.Starts[0] != at(3, 9, 0, 0).Unix() || c.Ino != statDecoy(t, 0, f.log).Ino || c.Offset != 0 {
 		t.Fatalf("at the start: %+v", c)
@@ -235,18 +235,18 @@ func TestRestartStormResumesNothing(t *testing.T) {
 	clk := &clock{t: at(3, 9, 0, 0)}
 	for range 2 {
 		s := startStint(t, f, dir, clk)
-		s.expect(f, 0, "shadow: started")
+		s.expect(f, 0, "started")
 		s.stop()
 		clk.add(2 * time.Minute)
 	}
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // while stopped, before the third start
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started", "shadow: gap in laurel's file "+gapStorm)
+	s.expect(f, 0, "started", "gap in laurel's file "+gapStorm)
 	s.stop()
 	clk.add(time.Hour)
 	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "cat")+"\n")
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started", "shadow: decoy 3 touched")
+	s.expect(f, 0, "started", "decoy 3 touched")
 	s.stop()
 }
 
@@ -262,9 +262,9 @@ func TestRunSendsAfterARestartWhatItCouldNotSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	waitFor(t, tries, "shadow: started")
+	waitFor(t, tries, "started")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
-	waitFor(t, tries, "shadow: decoy 1 touched")
+	waitFor(t, tries, "decoy 1 touched")
 	cancel()
 	must(t, <-done)
 	if got := cursorNow(t, dir); got.Held["decoy 1 touched"] != 1 || !got.Failed {
@@ -272,7 +272,7 @@ func TestRunSendsAfterARestartWhatItCouldNotSend(t *testing.T) {
 	}
 	clk.add(time.Hour)
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 1, "shadow: started", "shadow: decoy 1 touched 1 more time")
+	s.expect(f, 1, "started", "decoy 1 touched 1 more time")
 	s.stop()
 }
 
@@ -282,13 +282,13 @@ func TestRunSendsAfterARestartWhatItHeldBack(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started") // decoy 1's window is open from here
+	s.expect(f, 0, "started") // decoy 1's window is open from here
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "again")+"\n")
 	s.expect(f, 1)
 	s.stop()
 	clk.add(time.Minute)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 2, "shadow: started", "shadow: decoy 1 touched 1 more time")
+	s.expect(f, 2, "started", "decoy 1 touched 1 more time")
 	s.stop()
 }
 
@@ -299,23 +299,23 @@ func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	clk := &clock{t: at(3, 9, 0, 0)}
 	must(t, os.Remove(f.log))
 	s := startStint(t, f, dir, clk)
-	waitFor(t, s.msgs, "shadow: started")
-	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	waitFor(t, s.msgs, "started")
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	s.stop()
 	if c := cursorNow(t, dir); c.Ino != 0 {
 		t.Fatalf("a place without a file: %+v", c)
 	}
 	s = startStint(t, f, dir, clk) // again before the file: the same gap, no place
-	waitFor(t, s.msgs, "shadow: started")
-	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	waitFor(t, s.msgs, "started")
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	s.stop()
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // Laurel's first file, while stopped
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started", "shadow: decoy 2 touched")
+	s.expect(f, 0, "started", "decoy 2 touched")
 	rename(t, f.log, f.log+".1") // and that follower follows Laurel's next rotation
 	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "cat")+"\n")
-	waitFor(t, s.msgs, "shadow: decoy 3 touched")
+	waitFor(t, s.msgs, "decoy 3 touched")
 	s.stop()
 }
 
@@ -325,16 +325,16 @@ func TestRunUnreadableAtTheStartReadsBackLater(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "started")
 	s.stop()
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n")
 	must(t, os.Chmod(f.log, 0))
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
-	waitFor(t, s.msgs, "shadow: started")
-	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	waitFor(t, s.msgs, "started")
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
-	s.expect(f, 2, "shadow: decoy 2 touched")
+	s.expect(f, 2, "decoy 2 touched")
 	s.stop()
 }
 
@@ -570,7 +570,7 @@ func TestRunWithoutACursorWritesNothing(t *testing.T) {
 	f := newFixture(t)
 	t.Chdir(t.TempDir())
 	s := startStint(t, f, "", &clock{t: at(3, 9, 0, 0)})
-	s.expect(f, 0, "shadow: started, no cursor") // said, so a degraded run is never silent
+	s.expect(f, 0, "started, no cursor") // said, so a degraded run is never silent
 	s.stop()
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 		t.Fatalf("wrote %v %v", entries, err)
@@ -588,7 +588,7 @@ func TestRunLogsACursorItCannotWriteOrRead(t *testing.T) {
 	must(t, os.Chmod(dir, 0o500)) //nolint:gosec // a directory the service cannot write
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "started")
 	clk.add(cursorEvery)
 	s.expect(f, 1)
 	// The 10 s write follows the sentinel's message, after the poll that read it: wait for it, or a stop in between
@@ -606,7 +606,7 @@ func TestRunLogsACursorItCannotWriteOrRead(t *testing.T) {
 	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // the StateDirectory's mode
 	writeFile(t, filepath.Join(dir, cursorName), "{", 0o600)
 	s = startStint(t, f, dir, clk)
-	s.expect(f, 2, "shadow: started", gapOutageMsg)
+	s.expect(f, 2, "started", gapOutageMsg)
 	s.stop()
 	if !strings.Contains(logs.String(), `"msg":"decoy: cursor","rule_version":"decoy/1","err":"decoy: cursor: not this service's"`) {
 		t.Fatalf("logs: %s", logs.String())
@@ -620,7 +620,7 @@ func TestRunResumesFromTheFirstByte(t *testing.T) {
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	must(t, (&cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, f.log).Ino}).save(dir))
 	s := startStint(t, f, dir, &clock{t: at(3, 9, 0, 0)})
-	s.expect(f, 1, "shadow: started", "shadow: decoy 1 touched")
+	s.expect(f, 1, "started", "decoy 1 touched")
 	s.stop()
 }
 
@@ -632,7 +632,7 @@ func TestRunKeepsTheResumedPlace(t *testing.T) {
 	appendTo(t, f.log, line+line)
 	must(t, (&cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, f.log).Ino, Offset: int64(len(line))}).save(dir))
 	s := startStint(t, f, dir, &clock{t: at(3, 9, 0, 0)})
-	waitFor(t, s.msgs, "shadow: started")
+	waitFor(t, s.msgs, "started")
 	if c := cursorNow(t, dir); c.Offset != int64(len(line)) {
 		t.Fatalf("at the start: %+v", c)
 	}
@@ -645,14 +645,14 @@ func TestRunRetryAfterUnreadableSaysWhatWasLost(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: at(3, 9, 0, 0)}
 	s := startStint(t, f, dir, clk)
-	s.expect(f, 0, "shadow: started")
+	s.expect(f, 0, "started")
 	s.stop()
 	rename(t, f.log, f.log+".2")
 	appendTo(t, f.log, "new generation\n")
 	must(t, os.Chmod(f.log, 0))
 	s = startStint(t, f, dir, clk)
-	waitFor(t, s.msgs, "shadow: started")
-	waitFor(t, s.msgs, "shadow: gap in laurel's file "+gapUnread)
+	waitFor(t, s.msgs, "started")
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
 	waitFor(t, s.msgs, gapOutageMsg)
 	s.stop()
