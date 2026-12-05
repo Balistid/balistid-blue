@@ -44,7 +44,6 @@ func decoySetup() error {
 		}
 	}
 	text := decoy.RulesText(decoy.State{Decoys: []decoy.Decoy{{Number: 1, Path: filepath.Join(decoyDir, name)}}})
-	text = []byte("-c\n## mutant: no decoy rule loads\n")
 	if err := os.WriteFile(decoyRulesFile, text, 0o640); err != nil { //nolint:gosec // augenrules' own mode for rules.d
 		return fmt.Errorf("decoy rules file: %w", err)
 	}
