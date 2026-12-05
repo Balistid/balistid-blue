@@ -36,12 +36,25 @@ var injectedRules = map[string]string{
 	rangejob.InjectRulesStatus:  "-b 8192\n",
 }
 
-// rulesSetup writes the rules file of a rules trial's boot; any other boot only proves there is none, so no other
-// trial runs with rules that are not the repository's.
+// rulesSetup writes the rules file of a rules trial's boot, and the self-test boot's decoy and its rules file; any
+// other boot only proves there is neither, so no job or other trial runs with rules that are not the repository's.
 func rulesSetup() error {
 	name, phase, err := rangeguest.TrialCredentials(credentials())
 	if err != nil {
 		return fmt.Errorf("trial: %w", err)
+	}
+	dev, err := rangeguest.JobDevice(os.DirFS("/sys"))
+	if err != nil {
+		return fmt.Errorf("job disk: %w", err)
+	}
+	if name == "" && dev == "" {
+		if _, err := os.Lstat(rulesFile); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s exists outside a rules trial: %w", rulesFile, err)
+		}
+		return decoySetup()
+	}
+	if err := noDecoyFile(); err != nil {
+		return err
 	}
 	tr := rangejob.Trial{}
 	if name != "" {
