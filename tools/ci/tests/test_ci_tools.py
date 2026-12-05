@@ -519,11 +519,6 @@ class GoLayoutTest(unittest.TestCase):
             "deploy/sysctl/balistid.conf": "kernel.io_uring_disabled = 2\n",
             "deploy/systemd/balistid-collector.service": "[Service]\n",
             "deploy/systemd/balistid-verify.timer": "[Timer]\n",
-            "deploy/runner/sysusers.conf": "g x -\n",
-            "deploy/runner/tmpfiles.conf": "d /x 0755 root root -\n",
-            "deploy/runner/balistid-runner-build.service": "[Service]\n",
-            "deploy/runner/balistid-runner-tick.service": "[Service]\n",
-            "deploy/runner/balistid-runner-tick.timer": "[Timer]\n",
             "deploy/install/allowed_signers": "maintainer@balistid.dev\n",
             "deploy/collector/sysusers.conf": "u x -\n",
             "deploy/collector/tmpfiles.conf": "d /x 0700 x x -\n",
@@ -594,7 +589,7 @@ class GoLayoutTest(unittest.TestCase):
                 self.assert_budget({path: dark}, 1)
 
     def test_line_outside_the_allowlist_in_a_root_installed_file_fails(self):
-        for name in ("deploy/collector/tmpfiles.conf", "deploy/runner/balistid-runner-tick.service",
+        for name in ("deploy/collector/tmpfiles.conf", "deploy/decoy/balistid-decoy.service",
                      "deploy/audit/balistid.rules", "range/mkosi.conf", "packaging/laurel/PKGBUILD"):
             too_long = "# " + "x" * (299 if name.startswith("range/") else 199)
             for line in ("# x\x00User=root", "# x\rUser=root", "# x\x1bUser=root", "# c\u2028NoNewPrivileges=yes",
