@@ -21,9 +21,11 @@ alarm the maintainer cannot tell from a theft at a glance.
 2. Only a message that reports that read alone carries the label; a window's count of held reads may mix readers and
    carries none, so a dialog's read that ends a window no tick sent is counted without it. The label never mutes or
    delays a message, and it carries no path.
-   Amended 2026-12-05 (false alarms, gate S2): a read of another decoy by the same process (pid, exe and uid) inside
-   the window its read opened joins that window and is named in its end message ("also decoy 2"), so one dialog's
-   episode is 2 messages, not 4. Any other reader's first read, and a record without pid, exe or uid, sends at once.
+   Amended 2026-12-05 (false alarms, gate S2): `/usr/bin/nautilus` (the file manager, which read decoys 1 and 2 on
+   2026-12-04 23:15) is labelled the same way, "(file manager: did you just browse your files?)". A labelled read of
+   another decoy by the same process (pid, exe and uid) inside the window its labelled read opened joins that window
+   and is named in its end message ("also decoy 2"), so one episode is 2 messages, not 4. Every other read, a
+   thief's sweep by one process included, sends at once as before. The joined decoys are kept in the cursor.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
 
 ## Alternatives considered

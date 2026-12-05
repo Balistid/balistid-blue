@@ -484,15 +484,20 @@ func TestCursorRefusesWhatItDidNotWrite(t *testing.T) {
 		text string
 		ok   bool
 	}{
-		"64 held labels":     {held(64), true},
-		"65 held labels":     {held(65), false},
-		"a held count of 0":  {`{"schema_version":1,"held":{"decoy 1 touched":0}}`, false},
-		"5 starts":           {`{"schema_version":1,"starts":[1,2,3,4,5]}`, true},
-		"6 starts":           {`{"schema_version":1,"starts":[1,2,3,4,5,6]}`, false},
-		"exactly the cap":    {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-20), true},
-		"one byte over":      {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-19), false},
-		"offset 0":           {`{"schema_version":1,"offset":0}`, true},
-		"an unknown version": {`{"schema_version":0}`, false},
+		"64 held labels":            {held(64), true},
+		"65 held labels":            {held(65), false},
+		"a held count of 0":         {`{"schema_version":1,"held":{"decoy 1 touched":0}}`, false},
+		"5 starts":                  {`{"schema_version":1,"starts":[1,2,3,4,5]}`, true},
+		"6 starts":                  {`{"schema_version":1,"starts":[1,2,3,4,5,6]}`, false},
+		"exactly the cap":           {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-20), true},
+		"one byte over":             {`{"schema_version":1}` + strings.Repeat(" ", maxCursor-19), false},
+		"offset 0":                  {`{"schema_version":1,"offset":0}`, true},
+		"an unknown version":        {`{"schema_version":0}`, false},
+		"also with its held count":  {`{"schema_version":1,"held":{"decoy 1 touched":2},"also":{"decoy 1 touched":[2,3]}}`, true},
+		"also without a held count": {`{"schema_version":1,"also":{"decoy 1 touched":[2]}}`, false},
+		"also naming decoy 6":       {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[6]}}`, false},
+		"also naming decoy 0":       {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[0]}}`, false},
+		"an empty also":             {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[]}}`, false},
 	} {
 		writeFile(t, filepath.Join(dir, cursorName), c.text, 0o600)
 		got, err := loadCursor(dir)

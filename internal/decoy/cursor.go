@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -33,8 +34,10 @@ type cursor struct {
 	Ino           uint64         `json:"ino"`
 	Offset        int64          `json:"offset"`
 	Held          map[string]int `json:"held,omitempty"`
-	Failed        bool           `json:"failed,omitempty"`
-	Starts        []int64        `json:"starts"` // unix seconds, the newest last
+	// Also names, per held label, the other decoys a file dialog read inside that window (ADR 0090 point 2).
+	Also   map[string][]int `json:"also,omitempty"`
+	Failed bool             `json:"failed,omitempty"`
+	Starts []int64          `json:"starts"` // unix seconds, the newest last
 }
 
 // loadCursor reads dir's cursor: nil and no error when there is none (the first start after an install).
@@ -58,6 +61,11 @@ func loadCursor(dir string) (*cursor, error) {
 	}
 	for _, n := range c.Held {
 		if n < 1 {
+			return nil, errors.New("decoy: cursor: not this service's")
+		}
+	}
+	for label, numbers := range c.Also {
+		if c.Held[label] < 1 || len(numbers) == 0 || len(numbers) > maxDecoys || slices.ContainsFunc(numbers, func(n int) bool { return n < 1 || n > maxDecoys }) {
 			return nil, errors.New("decoy: cursor: not this service's")
 		}
 	}

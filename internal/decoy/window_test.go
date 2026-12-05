@@ -2,6 +2,8 @@ package decoy
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,8 +89,8 @@ func TestAnotherReaderSendsAtOnce(t *testing.T) {
 func TestAJoinedCountIsResent(t *testing.T) {
 	u := newUnit(t)
 	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
-	u.record(t, by(opened(t, one, "x"), 7, "/usr/bin/cat", 1000))
-	u.record(t, by(opened(t, two, "x"), 7, "/usr/bin/cat", 1000))
+	u.record(t, by(opened(t, one, "x"), 7, portal, 1000))
+	u.record(t, by(opened(t, two, "x"), 7, portal, 1000))
 	u.out.take()
 	u.clock.add(wantSpacing)
 	u.out.fail = true
@@ -98,5 +100,61 @@ func TestAJoinedCountIsResent(t *testing.T) {
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 1 more time, also decoy 2"}) {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// One process that is no file dialog, a script or a thief's sweep, reading every decoy sends a message for each at
+// once: only a dialog's reads join (the review's finding on the first draft).
+func TestAnotherProcessesSweepSendsEachAtOnce(t *testing.T) {
+	u := newUnit(t)
+	for _, d := range u.f.st.Decoys {
+		u.record(t, by(opened(t, d.Path, "x"), 4242, "/usr/bin/cat", 1000))
+	}
+	if got := u.out.take(); len(got) != len(u.f.st.Decoys) {
+		t.Fatalf("got %q, want one message per decoy at once", got)
+	}
+}
+
+// The decoys a dialog's window names survive a restart with its held count.
+func TestKeepAndOweCarryTheJoinedDecoys(t *testing.T) {
+	f := newFixture(t)
+	c := Config{State: f.st, Log: f.log, Now: (&clock{t: at(3, 9, 0, 0)}).Now, Cursor: t.TempDir()}
+	s := newService(c)
+	s.decoys[0].suppressed, s.decoys[0].also = 3, []int{2, 3}
+	cur := &cursor{SchemaVersion: cursorSchema}
+	s.keep(t.Context(), nil, cur)
+	got := cursorNow(t, c.Cursor)
+	if !maps.EqualFunc(got.Also, map[string][]int{"decoy 1 touched": {2, 3}}, slices.Equal) {
+		t.Fatalf("written %+v", got)
+	}
+	n := newService(c)
+	n.owe(got)
+	if n.decoys[0].suppressed != 3 || !slices.Equal(n.decoys[0].also, []int{2, 3}) {
+		t.Fatalf("owed %+v", n.decoys[0])
+	}
+}
+
+// The file manager's reads are labelled and join like a dialog's: Nautilus read decoys 1 and 2 twice each on
+// 2026-12-04 23:15 (gate S2), 4 messages then, 2 now. A process merely named like it elsewhere gets nothing.
+func TestTheFileManagersEpisodeIsOneWindow(t *testing.T) {
+	u := newUnit(t)
+	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
+	for range 2 {
+		u.record(t, by(opened(t, one, "x"), 392256, "/usr/bin/nautilus", 1000))
+		u.record(t, by(opened(t, two, "x"), 392256, "/usr/bin/nautilus", 1000))
+	}
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched" + managerNote}) {
+		t.Fatalf("at once: got %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 3 more times, also decoy 2"}) {
+		t.Fatalf("the window's end: got %q", got)
+	}
+	v := newUnit(t)
+	v.record(t, by(opened(t, v.f.st.Decoys[0].Path, "x"), 7, "/tmp/nautilus", 1000))
+	v.record(t, by(opened(t, v.f.st.Decoys[1].Path, "x"), 7, "/tmp/nautilus", 1000))
+	if got := v.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: decoy 2 touched"}) {
+		t.Fatalf("not the file manager: got %q", got)
 	}
 }
