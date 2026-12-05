@@ -25,7 +25,9 @@ alarm the maintainer cannot tell from a theft at a glance.
    2026-12-04 23:15) is labelled the same way, "(file manager: did you just browse your files?)". A labelled read of
    another decoy by the same process (pid, exe and uid) inside the window its labelled read opened joins that window
    and is named in its end message ("also decoy 2"), so one episode is 2 messages, not 4. Every other read, a
-   thief's sweep by one process included, sends at once as before. The joined decoys are kept in the cursor.
+   thief's sweep by one process included, sends at once as before. The joined decoys are kept in the cursor. Cost:
+   a labelled reader's later decoys arrive up to 10 minutes late in one line whose count mixes decoys; a window
+   opens only on a message that went out; Laurel's process event id, when present, keeps a recycled pid out.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
 
 ## Alternatives considered

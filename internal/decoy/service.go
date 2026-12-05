@@ -316,9 +316,10 @@ func (s *service) record(ctx context.Context, line []byte) {
 	}
 }
 
-// reader is the process of a record: its pid, exe and uid, or empty when any is missing, so it never joins a window.
-// A pid is reused only after its process ended, and the window is 10 minutes: a new process with the same pid, exe and
-// uid inside it is counted as the same reader (FALSE-ALARMS, residual).
+// reader is the process of a record: its pid, exe and uid, or empty when any is missing, so it never joins a window,
+// and Laurel's event id of the process's exec when the record carries it (enrich pid, deploy/laurel/host.toml). Only
+// a labelled reader joins, and the portal and the file manager are long-lived; without the event id a new process
+// of the same binary, uid and recycled pid inside the 10-minute window would count as the same reader.
 func reader(ev map[string]any) string {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	var parts []string
@@ -329,6 +330,9 @@ func reader(ev map[string]any) string {
 		}
 		parts = append(parts, fmt.Sprint(v))
 	}
+	if pid, ok := sc["PID"].(map[string]any); ok && pid["EVENT_ID"] != nil {
+		parts = append(parts, fmt.Sprint(pid["EVENT_ID"]))
+	}
 	return strings.Join(parts, "\x00")
 }
 
@@ -337,8 +341,7 @@ func reader(ev map[string]any) string {
 // once (touched).
 func (s *service) touchedBy(ctx context.Context, i int, note, who string) {
 	d, now, w := &s.decoys[i], s.c.Now(), s.window
-	if note != "" && who != "" && now.Sub(d.last) >= spacing && w.reader == who && w.decoy != i &&
-		now.Sub(w.start) < spacing {
+	if note != "" && who != "" && now.Sub(d.last) >= spacing && w.reader == who && now.Sub(w.start) < spacing {
 		o := &s.decoys[w.decoy]
 		o.suppressed++
 		if !slices.Contains(o.also, d.number) {
@@ -348,7 +351,9 @@ func (s *service) touchedBy(ctx context.Context, i int, note, who string) {
 	}
 	before := d.last
 	s.touched(ctx, d, note)
-	if d.last != before && who != "" && note != "" {
+	// Only a message that went out opens a reader window: after a failed send the next read of another decoy must
+	// still send at once (critic F1 on #358).
+	if d.last != before && d.suppressed == 0 && who != "" && note != "" {
 		s.window = readerWindow{reader: who, decoy: i, start: d.last}
 	}
 }

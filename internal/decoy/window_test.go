@@ -158,3 +158,38 @@ func TestTheFileManagersEpisodeIsOneWindow(t *testing.T) {
 		t.Fatalf("not the file manager: got %q", got)
 	}
 }
+
+// A first message that fails to send opens no reader window: the same reader's read of another decoy still sends at
+// once (critic F1). A record without exe is no labelled reader and sends at once.
+func TestOnlyASentMessageOpensAReaderWindow(t *testing.T) {
+	u := newUnit(t)
+	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
+	u.out.fail = true
+	u.record(t, by(opened(t, one, "x"), 4242, portal, 1000))
+	u.out.fail = false
+	u.record(t, by(opened(t, two, "x"), 4242, portal, 1000))
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched" + dialogNote}) {
+		t.Fatalf("got %q, want decoy 2 at once", got)
+	}
+	v := newUnit(t)
+	v.record(t, by(opened(t, v.f.st.Decoys[0].Path, "x"), 4242, "", 1000))
+	v.record(t, by(opened(t, v.f.st.Decoys[1].Path, "x"), 4242, "", 1000))
+	if got := v.out.take(); len(got) != 2 {
+		t.Fatalf("no exe: got %q", got)
+	}
+}
+
+// Laurel's process event id, when present, is part of the reader: another exec of the portal with a recycled pid
+// does not join (critic F3).
+func TestTheEventIDSeparatesProcesses(t *testing.T) {
+	withID := func(r, id string) string {
+		return strings.Replace(r, `"syscall":257,`, `"syscall":257,"PID":{"EVENT_ID":"`+id+`"},`, 1)
+	}
+	u := newUnit(t)
+	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
+	u.record(t, withID(by(opened(t, one, "x"), 4242, portal, 1000), "1794933833.971:186"))
+	u.record(t, withID(by(opened(t, two, "x"), 4242, portal, 1000), "1794934000.001:999"))
+	if got := u.out.take(); len(got) != 2 {
+		t.Fatalf("another exec joined: got %q", got)
+	}
+}
