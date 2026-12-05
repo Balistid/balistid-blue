@@ -26,6 +26,16 @@ func by(r string, pid int, exe string, uid int) string {
 
 const portal = "/usr/lib/xdg-desktop-portal-gtk"
 
+// plain is the messages without the shadow prefix: these tests judge the window, not the prefix, so they hold before
+// and after the go-live (ADR 0094), whose own tests pin the prefix.
+func plain(msgs []string) []string {
+	out := make([]string, len(msgs))
+	for i, m := range msgs {
+		out[i] = strings.TrimPrefix(m, "shadow: ")
+	}
+	return out
+}
+
 // A file dialog's episode, decoys 1 and 2 read twice each by one process, is one message at once and one at the
 // window's end, naming the other decoy (4 messages before).
 func TestOneReadersEpisodeIsOneWindow(t *testing.T) {
@@ -35,12 +45,12 @@ func TestOneReadersEpisodeIsOneWindow(t *testing.T) {
 		u.record(t, by(opened(t, one, "x"), 4242, portal, 1000))
 		u.record(t, by(opened(t, two, "x"), 4242, portal, 1000))
 	}
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched" + dialogNote}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 1 touched" + dialogNote}) {
 		t.Fatalf("at once: got %q", got)
 	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 3 more times, also decoy 2"}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 1 touched 3 more times, also decoy 2"}) {
 		t.Fatalf("the window's end: got %q", got)
 	}
 }
@@ -60,7 +70,7 @@ func TestAnotherReaderSendsAtOnce(t *testing.T) {
 			one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
 			u.record(t, by(opened(t, one, "x"), 4242, portal, 1000))
 			u.record(t, second(opened(t, two, "x")))
-			if got := u.out.take(); len(got) != 2 || !strings.HasPrefix(got[1], "shadow: decoy 2 touched") {
+			if got := u.out.take(); len(got) != 2 || !strings.HasPrefix(plain(got)[1], "decoy 2 touched") {
 				t.Fatalf("got %q, want decoy 2's own message at once", got)
 			}
 		})
@@ -80,7 +90,7 @@ func TestAnotherReaderSendsAtOnce(t *testing.T) {
 		u.record(t, by(opened(t, one, "x"), 4242, portal, 1000))
 		u.clock.add(wantSpacing)
 		u.record(t, by(opened(t, two, "x"), 4242, portal, 1000))
-		if got := u.out.take(); len(got) != 2 || !strings.HasPrefix(got[1], "shadow: decoy 2 touched") {
+		if got := u.out.take(); len(got) != 2 || !strings.HasPrefix(plain(got)[1], "decoy 2 touched") {
 			t.Fatalf("got %q", got)
 		}
 	})
@@ -99,7 +109,7 @@ func TestAJoinedCountIsResent(t *testing.T) {
 	u.out.fail = false
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 1 more time, also decoy 2"}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 1 touched 1 more time, also decoy 2"}) {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -144,18 +154,18 @@ func TestTheFileManagersEpisodeIsOneWindow(t *testing.T) {
 		u.record(t, by(opened(t, one, "x"), 392256, "/usr/bin/nautilus", 1000))
 		u.record(t, by(opened(t, two, "x"), 392256, "/usr/bin/nautilus", 1000))
 	}
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched" + managerNote}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 1 touched" + managerNote}) {
 		t.Fatalf("at once: got %q", got)
 	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 3 more times, also decoy 2"}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 1 touched 3 more times, also decoy 2"}) {
 		t.Fatalf("the window's end: got %q", got)
 	}
 	v := newUnit(t)
 	v.record(t, by(opened(t, v.f.st.Decoys[0].Path, "x"), 7, "/tmp/nautilus", 1000))
 	v.record(t, by(opened(t, v.f.st.Decoys[1].Path, "x"), 7, "/tmp/nautilus", 1000))
-	if got := v.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: decoy 2 touched"}) {
+	if got := v.out.take(); !same(plain(got), []string{"decoy 1 touched", "decoy 2 touched"}) {
 		t.Fatalf("not the file manager: got %q", got)
 	}
 }
@@ -169,7 +179,7 @@ func TestOnlyASentMessageOpensAReaderWindow(t *testing.T) {
 	u.record(t, by(opened(t, one, "x"), 4242, portal, 1000))
 	u.out.fail = false
 	u.record(t, by(opened(t, two, "x"), 4242, portal, 1000))
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched" + dialogNote}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 2 touched" + dialogNote}) {
 		t.Fatalf("got %q, want decoy 2 at once", got)
 	}
 	v := newUnit(t)
@@ -236,7 +246,7 @@ func TestTheWindowIsTheOpeningDecoys(t *testing.T) {
 	u.out.take()
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 2 touched 1 more time, also decoy 1"}) {
+	if got := u.out.take(); !same(plain(got), []string{"decoy 2 touched 1 more time, also decoy 1"}) {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -284,7 +294,7 @@ func TestASentWindowForgetsItsJoinedDecoys(t *testing.T) {
 	u.clock.add(wantSpacing)
 	u.tick(t)
 	got := u.out.take()
-	if last := got[len(got)-1]; last != "shadow: decoy 1 touched 1 more time" {
+	if last := plain(got)[len(got)-1]; last != "decoy 1 touched 1 more time" {
 		t.Fatalf("got %q", got)
 	}
 }
