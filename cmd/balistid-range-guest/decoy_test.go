@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,5 +63,34 @@ func TestDecoyRulesFileNamesOneDecoy(t *testing.T) {
 	text := string(decoy.RulesText(decoy.State{Decoys: []decoy.Decoy{{Number: 1, Path: filepath.Join(decoyDir, "key-ab")}}}))
 	if strings.Count(text, "\n-a ") != 3 || strings.Contains(text, decoySibling) || strings.Contains(text, "path= ") {
 		t.Fatalf("rules %q", text)
+	}
+}
+
+// A decoy rules file without a rule, or with rules but no path, is no decoy: audit_rules and decoy_read both fail on it
+// rather than pass the shipped list alone (the mutant of range-kvm check run 145692408030).
+func TestDecoyRulesFileWithoutARuleIsNoDecoy(t *testing.T) {
+	dir := t.TempDir()
+	for label, text := range map[string]string{
+		"empty":       "-c\n## nothing\n",
+		"no path":     "-c\n-a always,exit -F arch=b64 -S openat -k balistid-decoy\n",
+		"no file yet": "",
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(label, " ", "-"))
+		if text != "" {
+			if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, path, err := decoyRulesIn(p); err == nil {
+			t.Errorf("%s: %d rules, path %q", label, n, path)
+		}
+	}
+	good := filepath.Join(dir, "good")
+	text := decoy.RulesText(decoy.State{Decoys: []decoy.Decoy{{Number: 1, Path: "/var/lib/balistid-range-decoy/key-ab"}}})
+	if err := os.WriteFile(good, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, path, err := decoyRulesIn(good); err != nil || n != 3 || path != "/var/lib/balistid-range-decoy/key-ab" {
+		t.Errorf("good: %d %q %v", n, path, err)
 	}
 }
