@@ -161,7 +161,7 @@ const moduleProxy = "https://proxy.golang.org"
 const maxModuleCache = 1 << 30
 
 // buildConfig is what a build takes besides its inputs. Tests shorten the copy limit, serve
-// modules from a local proxy or lower the module cache cap; Build and BuildCommit use defaultBuild.
+// modules from a local proxy or lower the module cache cap; Build uses defaultBuild.
 type buildConfig struct {
 	copyTimeout time.Duration
 	proxy       string
@@ -174,17 +174,6 @@ type buildConfig struct {
 func defaultBuild() buildConfig {
 	return buildConfig{copyTimeout: fetchTimeout, proxy: moduleProxy, moduleCache: maxModuleCache,
 		programs: slices.Concat(guestPrograms, witnessPrograms)}
-}
-
-// BuildCommit is Build for a commit named by the caller instead of the launcher's VCS stamp: the
-// range runner, whose commit is set at build time (ADR 0011, point 2), builds its own image this
-// way. root is laid out like a repository (root/.git/objects) and is read only as Build reads it.
-// On a retention error the image is stored and its path returned with the error.
-func BuildCommit(ctx context.Context, root, cache string, log io.Writer, commit string) (string, error) {
-	if !buildinfo.IsCommitID(commit) {
-		return "", errors.New("commit is not 40 lower-case hex digits")
-	}
-	return buildCommit(ctx, root, cache, log, commit, defaultBuild())
 }
 
 // buildCommit is Build for a given commit and configuration.
@@ -1127,7 +1116,7 @@ func JudgeSelftest(o Outcome, launcher, image string) (verdict, reason string) {
 // Lock lets one holder at a time own the cache, then removes the staging, build and run
 // directories a killed earlier holder left behind (R5). The lock lives as long as the open file:
 // Build passes it to mkosi, and a run's QEMU dies with its caller (bwrap --die-with-parent), so a
-// crash never leaves it held. Build, BuildCommit and Check take it themselves, so a caller holding
+// crash never leaves it held. Build and Check take it themselves, so a caller holding
 // it must not call them.
 func Lock(cache string) (*os.File, error) {
 	runs := filepath.Join(cache, "runs")

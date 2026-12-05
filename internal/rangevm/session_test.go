@@ -982,22 +982,6 @@ func TestObjectStoreCopyStopsAtTheDeadline(t *testing.T) {
 	}
 }
 
-// The runner names its commit (ADR 0011, point 2); anything that is not a full lower-case commit
-// id is refused before the cache is even locked.
-func TestBuildCommitRefusesANonCommitFirst(t *testing.T) {
-	root, git := testRepo(t)
-	head := git("rev-parse", "HEAD")
-	for _, c := range []string{"", "dev", strings.ToUpper(head), head[:39], head + "0", "-" + head[1:]} {
-		cache := t.TempDir()
-		if _, err := BuildCommit(t.Context(), root, cache, io.Discard, c); err == nil || !strings.Contains(err.Error(), "not 40 lower-case hex") {
-			t.Errorf("BuildCommit(%q) = %v, want a refusal", c, err)
-		}
-		if got := names(t, cache); len(got) != 0 {
-			t.Errorf("BuildCommit(%q) left %q in the cache", c, got)
-		}
-	}
-}
-
 // mkosi gets every writable directory inside the stage, which the build creates and removes: its
 // workspace defaults to /var/tmp and, at a system uid, its package cache to /var/cache (T34). It
 // maps one uid, so a killed build leaves only files the next Lock can remove.
@@ -1189,23 +1173,23 @@ func TestOpenDirsReturnsItsErrors(t *testing.T) {
 	}
 }
 
-// BuildCommit builds the commit it is given, not HEAD and not the launcher's: an older commit of
+// buildCommit builds the commit it is given, not HEAD and not the launcher's: an older commit of
 // the repository exports and reaches the first step after the copy, reading its go.mod (which this
 // test repository lacks), and a commit missing from it does not.
-func TestBuildCommitBuildsTheNamedCommit(t *testing.T) {
+func TestBuildBuildsTheNamedCommit(t *testing.T) {
 	root, git := testRepo(t)
 	old := git("rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(root, "range", "mkosi.conf"), []byte("[Distribution]\nRelease=x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("commit", "-q", "-am", "y")
-	_, err := BuildCommit(t.Context(), root, t.TempDir(), io.Discard, old)
+	_, err := buildCommit(t.Context(), root, t.TempDir(), io.Discard, old, defaultBuild())
 	if err == nil || !strings.Contains(err.Error(), "read go.mod") {
-		t.Fatalf("BuildCommit(older commit) = %v, want it to reach the go.mod check", err)
+		t.Fatalf("buildCommit(older commit) = %v, want it to reach the go.mod check", err)
 	}
-	_, err = BuildCommit(t.Context(), root, t.TempDir(), io.Discard, strings.Repeat("ab", 20))
+	_, err = buildCommit(t.Context(), root, t.TempDir(), io.Discard, strings.Repeat("ab", 20), defaultBuild())
 	if err == nil || strings.Contains(err.Error(), "read go.mod") {
-		t.Fatalf("BuildCommit(missing commit) = %v, want the copy to refuse it", err)
+		t.Fatalf("buildCommit(missing commit) = %v, want the copy to refuse it", err)
 	}
 }
 
@@ -1875,8 +1859,8 @@ func TestLockExcludesBuildAndCheck(t *testing.T) {
 	if _, err := Check(t.Context(), filepath.Join(cache, "none"), cache, t.TempDir()); err == nil || !strings.Contains(err.Error(), "another balistid-range") {
 		t.Errorf("Check under the lock = %v", err)
 	}
-	if _, err := BuildCommit(t.Context(), root, cache, io.Discard, git("rev-parse", "HEAD")); err == nil || !strings.Contains(err.Error(), "another balistid-range") {
-		t.Errorf("BuildCommit under the lock = %v", err)
+	if _, err := buildCommit(t.Context(), root, cache, io.Discard, git("rev-parse", "HEAD"), defaultBuild()); err == nil || !strings.Contains(err.Error(), "another balistid-range") {
+		t.Errorf("buildCommit under the lock = %v", err)
 	}
 	if err := held.Close(); err != nil {
 		t.Fatal(err)

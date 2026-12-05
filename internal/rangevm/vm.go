@@ -78,9 +78,6 @@ const (
 // size of a rate trial's (ADR 0022, point 2).
 var runLimits = Limits{Wall: RunTimeout, Serial: SerialBudget, Boots: 1, Scratch: rangejob.StoreScratch}
 
-// RunLimits returns the limits of the self-test and an exec job, for the runner's disk admission.
-func RunLimits() Limits { return runLimits }
-
 // Facts of a trial boot: it opens with the trial and phase it read (ADR 0018, point 1), and a first
 // boot of two says reset_armed=yes before it resets itself.
 const (
@@ -117,10 +114,6 @@ func (l Limits) fileCap(baseSize int64) int64 { return max(WriteCap(baseSize), l
 func TrialLimits(tr rangejob.Trial) Limits {
 	return Limits{Trial: tr.Name, Wall: tr.Wall, Serial: tr.Serial, Boots: tr.Boots, Scratch: tr.Scratch, Failure: tr.Failure}
 }
-
-// DiskNeed is all a run under l can write in its run directory: the scratch disk is a fourth file and
-// raises the one per-file cap for all four (ADR 0011, point 6; ADR 0018, point 2).
-func (l Limits) DiskNeed(baseSize int64) int64 { return 4 * l.fileCap(baseSize) }
 
 // sandboxArgv wraps prog in prlimit and bwrap (ADR 0009, point 3): no network, no host $HOME,
 // read-only /usr, base image and run directory, and only the three run files writable, plus the
@@ -355,7 +348,7 @@ func removeRunDir(runDir string, runErr error) error {
 
 // WriteCap is the size limit of each of the three files QEMU can write besides the scratch disk
 // (overlay, results, firmware variables) for a base image of baseSize bytes; prlimit applies the
-// larger of it and the scratch size per file (Limits.DiskNeed, ADR 0011, point 6).
+// larger of it and the scratch size per file (Limits.fileCap, ADR 0011, point 6).
 func WriteCap(baseSize int64) int64 { return baseSize + ResultsBytes }
 
 // readResults treats every problem with the results disk as INVALID: a compromised QEMU can
