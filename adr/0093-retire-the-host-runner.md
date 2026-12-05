@@ -53,7 +53,7 @@ bwrap and QEMU).
 - Follow-ups (docs_budget's runner entries left on 2026-12-05): tools/ci/seccomp_exec.py with
   BALISTID_REQUIRE_SECCOMP_TEST (they served only rangerun's tripwire test); status.py's runner row once the host is
   archived; whether cmd/balistid-lab stays; internal/rangejob's request parser and the range code only the runner
-  called (removed after the S2 gate's range decision); the runner exemptions left in internal/collector/cpu_test.go
+  called (removed as dead code in #355, 2026-12-05); the runner exemptions left in internal/collector/cpu_test.go
   and the empty EXECUTING skip in the noexec checks; THREAT_MODEL rows T31 and T35-T37 and acceptance/0.toml's runner
   memory metrics, which still describe the runner as live.
 - No range evidence is recorded until a later decision names how (range-kvm stays advisory, ADR 0028).
