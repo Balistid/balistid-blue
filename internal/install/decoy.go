@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -14,6 +15,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -135,11 +137,6 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 			return err
 		}
 	}
-	// The sensor the decoys read must be able to run as installed (ADR 0068, 0096): Laurel, auditd, the boot path,
-	// audit=1 and no other rules or sysctl files.
-	if err := hostReady(cfg, host); err != nil {
-		return err
-	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
@@ -147,6 +144,12 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
+	// The sensor the decoys read must be able to run as installed (ADR 0068, 0096): Laurel, auditd, the boot path,
+	// audit=1 and no other rules or sysctl files.
+	if err := hostReady(cfg, host); err != nil {
+		return err
+	}
+	sensorSame := sameLate(host, c, r, absent)
 	home, err := openHome(cfg, host, acct)
 	if err != nil {
 		return err
@@ -160,7 +163,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
-	*rulesLoaded = p.loaded
+	*rulesLoaded = p.loaded && sensorSame // a changed sensor file takes effect only at the next boot
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
@@ -186,13 +189,34 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := unitsAsWritten(ctx, cfg, c.units, true); err != nil {
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service", "auditd.service"}); err != nil {
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
 		return err
 	}
 	if err := c.writeFiles(host, r, absent, true); err != nil {
 		return err
 	}
+	// auditd last: a stop before this leaves the next boot's auditd as it was, enabled or not, with its old config.
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
+		return err
+	}
 	return c.writeInstaller(host, r)
+}
+
+// sameLate is whether every late file of c is installed with exactly the release's bytes: then the install changes
+// nothing the next boot would load anew, and a restart of the service suffices. Absent or unreadable is not the same.
+func sameLate(host *os.Root, c component, r Release, absent map[string]bool) bool {
+	for _, f := range c.table {
+		if !slices.Contains(c.late, f.name) {
+			continue
+		}
+		if absent[f.dest] {
+			return false
+		}
+		if b, err := wholefile.ReadIn(host, f.dest, maxConfBytes); err != nil || !bytes.Equal(b, r.Files[f.name]) {
+			return false
+		}
+	}
+	return true
 }
 
 // decoyAccount is a regular user by a plain name, never root or a system account, whose home the audit rules can

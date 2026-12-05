@@ -331,3 +331,20 @@ func TestDecoyRulesLoadedOnlyWhenOlderThanTheBoot(t *testing.T) {
 		}
 	}
 }
+
+// A restart suffices only when the sensor's files are already the release's too: a reinstall that writes or changes
+// one of them (a decoy-only host, or a file changed since) leaves the reboot, since they load only at boot (ADR 0096).
+func TestDecoyReinstallChangingTheSensorWantsTheReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil } // a boot after any file
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded {
+		t.Fatal("nothing changed since the boot, and yet the reboot")
+	}
+	h.put(t, "etc/sysctl.d/90-balistid.conf", []byte("kernel.io_uring_disabled = 2\n# changed\n"), 0o644)
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a changed sensor file written again reports the restart")
+	}
+}

@@ -235,7 +235,7 @@ func TestChecksRefuseARedirectedOrWritablePath(t *testing.T) {
 		"the state directory 0700":                  {func(h *fakeHost) { h.mkdir(t, stateDir, 0o700) }, "/" + stateDir + ": mode"},
 		"a target a directory":                      {func(h *fakeHost) { h.mkdir(t, unit, 0o755) }, "not a regular file"},
 		"a target a link":                           {func(h *fakeHost) { h.symlink(t, "/dev/null", unit) }, "not a regular file"},
-		"a stat error is not absent":                {func(h *fakeHost) { h.chmod(t, "usr/local/lib", 0o600) }, "usr/local/lib/sysctl.d: permission denied"},
+		"a stat error is not absent":                {func(h *fakeHost) { h.chmod(t, "usr/local/lib", 0o600) }, "cannot stat /usr/local/lib/balistid"},
 	} {
 		h, s := newDecoyHost(t)
 		c.spoil(h)

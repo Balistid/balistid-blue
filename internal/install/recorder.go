@@ -113,9 +113,6 @@ func recorder(ctx context.Context, cfg Config, dir, fingerprint string, d *Decis
 	if err != nil {
 		return err
 	}
-	if err := hostReady(cfg, host); err != nil {
-		return err
-	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
 	}
@@ -403,7 +400,7 @@ func otherRules(cfg Config, host *os.Root) error {
 	}
 	if len(other) > 0 {
 		slices.Sort(other)
-		return fmt.Errorf("/%s holds rules the recorder does not own; move them out first: %s", rulesDir,
+		return fmt.Errorf("/%s holds rules Balistid does not own; move them out first: %s", rulesDir,
 			strings.Join(other, " "))
 	}
 	return nil

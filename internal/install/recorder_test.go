@@ -41,7 +41,7 @@ func newRecorderHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 // distribution's auditd.conf: what hostReady wants before the decoy or the recorder installs (ADR 0068, 0096).
 func (h *fakeHost) readyForSensor(t *testing.T, trusted []string) {
 	t.Helper()
-	for _, dir := range append(slices.Clone(trusted), "usr/bin", "proc") {
+	for _, dir := range append(slices.Clone(trusted), "usr/bin", "usr/local/bin", "proc") {
 		h.mkdir(t, dir, 0o755)
 	}
 	for _, p := range append(slices.Clone(hostPrograms), "usr/bin/gawk", "usr/bin/bash") {
@@ -189,7 +189,7 @@ func TestRecorderFirstInstallPlacesBothKeys(t *testing.T) {
 }
 
 // Each precondition of ADR 0068 point 2 refuses alone, before any write or command.
-func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
+func TestInstallsRefuseAHostNotReadyForTheSensor(t *testing.T) {
 	sk1, vk1, err := note.GenerateKey(rand.Reader, "balistid.dev/log/0000000000000001")
 	must(t, err)
 	_, vk2, err := note.GenerateKey(rand.Reader, "balistid.dev/log/0000000000000001")
@@ -358,12 +358,24 @@ func TestRecorderRefusesAHostNotReadyForTheSensor(t *testing.T) {
 		}, "not a note signing key"},
 	} {
 		t.Run(label, func(t *testing.T) {
-			h, s, _ := newRecorderHost(t)
+			// The ledger's key and the recorder's units are the recorder's; the sensor's host is the decoy
+			// install's to check since ADR 0096.
+			if recorderOnly[label] {
+				h, s, _ := newRecorderHost(t)
+				c.change(t, h, s)
+				h.refusedRecorder(t, s, label, c.want)
+				return
+			}
+			h, s := newDecoyHost(t)
 			c.change(t, h, s)
-			h.refusedRecorder(t, s, label, c.want)
+			h.refusedDecoys(t, s, label, c.want)
 		})
 	}
 }
+
+var recorderOnly = map[string]bool{"a running unit": true, "only a private key": true,
+	"only a public key beside a log": true, "a public key that is a directory": true, "a readable private key": true,
+	"keys of two pairs": true, "not a key": true}
 
 // A stopped install's lone public key, before the ledger's log exists, is replaced by a new pair; the recorder's own
 // sysctl file and a file systemd-sysctl does not read do not refuse.

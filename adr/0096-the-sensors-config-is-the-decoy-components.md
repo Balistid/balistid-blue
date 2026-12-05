@@ -17,15 +17,17 @@ losing their input, and a decoy-only host could not be installed.
 
 ## Decision
 
-1. The decoy component installs the five files, unchanged, under the same paths and modes, after it enables its unit
-   (a stop before them leaves the next boot as it was), keeps the distribution's auditd.conf once in
-   /etc/balistid/auditd.conf.orig, and enables auditd.service with its own unit.
+1. The decoy component installs the five files, unchanged, under the same paths and modes, after it enables its unit,
+   and enables auditd.service last (a stop before them leaves the next boot as it was); it keeps the distribution's
+   auditd.conf once in /etc/balistid/auditd.conf.orig. It says "restart" only when its rules were loaded by the last
+   boot and the five files are already the release's; any change to them asks for the reboot.
 2. Before any write it runs the recorder's host checks (ADR 0068): the sensor's programs root's and not writable by
    others, the boot path augenrules uses, `_laurel`, audit=1 with the backlog limit on the kernel command line, and no
    other rules or io_uring sysctl files.
 3. Its sysusers makes `balistid-auditlog` (auditd's log_group) as well as `balistid-read`. The collector's sysusers
    keeps both until the recorder is removed.
-4. The recorder component keeps installing its daemons and the ledger key, and enables nothing.
+4. The recorder component keeps installing its daemons and the ledger key, enables nothing, and no longer runs the
+   sensor's host checks, so the bootstrap can install it on a decoy-only host.
 5. Order on the host: this change, a decoy reinstall and a reboot (`-e 2`), the next daily test passing; only then a
    separate decision removes the recorder (collector, ledger, auditstat) and archives its files.
 

@@ -27,7 +27,8 @@ const fakeHome = "/home/user"
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
 	"/usr/bin/systemctl daemon-reload",
-	"/usr/bin/systemctl enable -- balistid-decoy.service auditd.service"}
+	"/usr/bin/systemctl enable -- balistid-decoy.service",
+	"/usr/bin/systemctl enable -- auditd.service"}
 
 // decoyFiles is a release of the decoy component as release.py would bundle it, with the real tmpfiles.conf.
 func decoyFiles(signers []byte) map[string][]byte {
