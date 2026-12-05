@@ -48,7 +48,7 @@ func TestDailyTestProvesEachPersistenceTarget(t *testing.T) {
 	u, _ := persistUnit(t, "")
 	u.startTest(t)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+	if got := u.out.take(); !same(got, []string{"test passed " + u.execs[0] + " (restarted)"}) {
 		t.Fatalf("all proofs: %q", got)
 	}
 	v, _ := persistUnit(t, "autostart")
@@ -186,7 +186,7 @@ func TestDailyTestWaitsForThePersistenceProofs(t *testing.T) {
 	}
 	u.record(t, persistProofRec("rc", targets[0].Path, u.execs[0], serviceUID, "no"))
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+	if got := u.out.take(); !same(got, []string{"test passed " + u.execs[0] + " (restarted)"}) {
 		t.Fatalf("got %q", got)
 	}
 }

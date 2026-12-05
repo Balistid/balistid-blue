@@ -1,5 +1,5 @@
 // Package decoy is balistid-decoy (ADR 0085): it follows Laurel's file on the host, matches each record that
-// names a decoy with the lab's rules (internal/detect), and tells the phone over ntfy, in shadow. It writes no file.
+// names a decoy with the lab's rules (internal/detect), and tells the phone over ntfy. It writes no file.
 package decoy
 
 import (

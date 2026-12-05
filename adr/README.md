@@ -89,7 +89,7 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0082 | superseded by 0089 | balistid-judge wrote state.json and exec.jsonl; retired, its input ended |
 | 0083 | amended 0084 | Laurel writes one rotated 512 MiB file with the session id on the host |
 | 0084 | in force | balistid status record answers whether Laurel's file is written now |
-| 0085 | amended 0087 | Decoys report a read to the phone in shadow, with a daily test and a random topic |
+| 0085, 0094 | amended 0087; 0094 proposed | Decoys report a read to the phone, with a daily test and a random topic; 0094: their messages lose "shadow", persistence (0097) keeps it |
 | 0086 | in force | The pilot's data lives in the lab repository; Blue keeps the judge and its test windows |
 | 0087 | in force | Traverse-only ACL set by the maintainer, open and perm=wa rules, inode matching |
 | 0088 | in force | Every Go package names its ADR in docs_budget; ADRs from 0088 name the existing tool (R9) |
