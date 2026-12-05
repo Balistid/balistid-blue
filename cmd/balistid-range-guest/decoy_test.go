@@ -1,0 +1,66 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Balistid/balistid-blue/internal/decoy"
+)
+
+// rec is Laurel's record of an open of inode ino under key, in the shape the decoy service matches.
+func rec(key string, ino uint64) string {
+	return fmt.Sprintf(`{"ID":"1794933833.971:186","SYSCALL":{"syscall":257,"key":%q,"SYSCALL":"openat"},`+
+		`"CWD":{"cwd":"/"},"PATH":[{"item":0,"name":"/","inode":2,"dev":"00:01","nametype":"PARENT"},`+
+		`{"item":1,"name":"x","inode":%d,"dev":"00:1f","nametype":"NORMAL"}],"PROCTITLE":{"ARGV":["head"]}}`, key, ino)
+}
+
+// The decoy's read is caught by the product's match and the sibling's is quiet; a missing record, a sibling under the
+// decoy key, or an unread store says so.
+func TestDecoyReadIsTheProductsMatch(t *testing.T) {
+	both := rec("balistid-decoy", 11) + "\n" + rec("balistid-state", 12) + "\n"
+	for label, c := range map[string]struct {
+		lines string
+		err   error
+		want  string
+	}{
+		"caught, quiet":        {both, nil, "caught,quiet"},
+		"no record":            {rec("balistid-state", 12) + "\n", nil, "missed,quiet"},
+		"another key's record": {rec("balistid-state", 11) + "\n", nil, "missed,quiet"},
+		"the sibling alarmed":  {both + rec("balistid-decoy", 12) + "\n", nil, "caught,alarmed"},
+		"unread":               {"", errors.New("x"), "unread: "},
+	} {
+		if got := decoyRead([]byte(c.lines), 11, 12, c.err); !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: %q, want %q", label, got, c.want)
+		}
+	}
+}
+
+// The rules are the decoy file's first, by position: too few, another rule first, or the rest not the shipped ones
+// is no pin.
+func TestDecoyRulesPinnedByPosition(t *testing.T) {
+	d := []byte("....balistid-decoy")
+	other := []byte("....balistid-exec")
+	for label, c := range map[string]struct {
+		payloads [][]byte
+		want     string
+	}{
+		"too few":              {[][]byte{d}, "1 rules loaded, fewer than the decoy file's 2"},
+		"another rule first":   {[][]byte{d, other, other}, "rule 2 is not the decoys'"},
+		"the rest not shipped": {[][]byte{d, d, other}, "decoy rules 2 first, then count 1 digest "},
+	} {
+		if got := decoyRulesPinned(c.payloads, 2); !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: %q, want %q", label, got, c.want)
+		}
+	}
+}
+
+// The boot's rules file names one decoy in the directory and loads its three rules; the sibling is not in it.
+func TestDecoyRulesFileNamesOneDecoy(t *testing.T) {
+	text := string(decoy.RulesText(decoy.State{Decoys: []decoy.Decoy{{Number: 1, Path: filepath.Join(decoyDir, "key-ab")}}}))
+	if strings.Count(text, "\n-a ") != 3 || strings.Contains(text, decoySibling) || strings.Contains(text, "path= ") {
+		t.Fatalf("rules %q", text)
+	}
+}

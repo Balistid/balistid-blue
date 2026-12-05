@@ -292,7 +292,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	if err != nil {
 		return p, err
 	}
-	if string(rules) != string(decoyRulesText(st)) {
+	if string(rules) != string(decoy.RulesText(st)) {
 		return p, errors.New("/" + decoyRules + " is not the installed state's: the state was changed by hand")
 	}
 	fi, err := host.Lstat(decoyRules)
@@ -588,7 +588,7 @@ func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileI
 	if p.rules {
 		return nil
 	}
-	if err := wholefile.WriteIn(host, decoyRules, decoyRulesText(st), 0o640); err != nil {
+	if err := wholefile.WriteIn(host, decoyRules, decoy.RulesText(st), 0o640); err != nil {
 		return fmt.Errorf("step write /%s: %w", decoyRules, err)
 	}
 	return nil
@@ -669,26 +669,6 @@ func writeShared(cfg Config, host *os.Root, name string, data []byte, gid int) e
 		return fmt.Errorf("step write /%s: %w", name, err)
 	}
 	return nil
-}
-
-// decoyRulesText is the decoys' audit rules (ADR 0085, 0087), merged first by augenrules (decoyRulesName): -c first,
-// so a line that fails to load (a decoy removed before the boot) stops none after it. Each decoy is watched on an open
-// of either ABI and on write and attribute change; perm=r would add getxattr and listxattr, so every `ls -l` of the
-// home would be a record of each decoy. The test decoy is watched on an open only.
-func decoyRulesText(st decoy.State) []byte {
-	var b strings.Builder
-	b.WriteString("-c\n## Balistid Blue decoys (ADR 0085, 0087), drawn by balistid-install; root's only.\n")
-	open := func(p string) {
-		for _, arch := range []string{"b64", "b32"} {
-			fmt.Fprintf(&b, "-a always,exit -F arch=%s -S open,openat,openat2 -F path=%s -k %s\n", arch, p, decoyGroup)
-		}
-	}
-	for _, d := range st.Decoys {
-		open(d.Path)
-		fmt.Fprintf(&b, "-a always,exit -F path=%s -F perm=wa -k %s\n", d.Path, decoyGroup)
-	}
-	open(st.TestPath)
-	return []byte(b.String())
 }
 
 // decoyName composes one name from the parts and a tag: a date of the last four years or a version, as a key a user

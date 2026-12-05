@@ -91,14 +91,16 @@ var expected = map[string]string{
 	"auditstat_cap_amb":   capsAuditControl,
 	"auditstat_report":    "yes",
 	"audit_rules":         "pinned",
-	"collector_canary":    "yes",
-	"ledger_anchored":     "yes",
-	"ledger_cosigned":     "yes",
-	"fork_refused":        "yes",
-	"shard_cosigned":      "yes",
-	"announce_cosigned":   "yes",
-	"suspend_announced":   "yes",
-	"pi_verified":         "yes",
+	// The self-test's decoy (range variant b): its read is the product's match, its sibling's is not.
+	"decoy_read":        "caught,quiet",
+	"collector_canary":  "yes",
+	"ledger_anchored":   "yes",
+	"ledger_cosigned":   "yes",
+	"fork_refused":      "yes",
+	"shard_cosigned":    "yes",
+	"announce_cosigned": "yes",
+	"suspend_announced": "yes",
+	"pi_verified":       "yes",
 	// Only the relay's uid reaches the Pi (T21): a dropped SYN times out, a dropped datagram is refused.
 	// The input rules show in their counters: the host's answers to the Pi are dropped on output anyway.
 	"pi_reach": "relay_tcp=open,job_tcp=timeout,job_udp=EPERM,job_endpoint=EPERM,root_tcp=timeout," +

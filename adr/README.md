@@ -63,9 +63,9 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0056 | amended 0076 | Only the maintainer's host installs the recorder |
 | 0057 | in force | Guest steal is judged per 1-2 s span; over 1 % voids the run |
 | 0058 | amended 0068, 0093 | balistid-install verifies the signature and installs only manifest files to a fixed table |
-| 0059 | amended 0061, 0070 | auditstat digests the loaded rules and the collector reports rules-differ |
+| 0059 | amended 0061, 0070, 0095 | auditstat digests the loaded rules and the collector reports rules-differ |
 | 0060 | amended 0061, 0062, 0064 | A hole is accepted only if it needs the witness, detection or upstream |
-| 0061 | in force | Rules v3 record root covering its tracks; the range self-test exercises them |
+| 0061, 0095 | in force; 0095 proposed | Rules v3 record root covering its tracks; the range self-test exercises them and reads a random decoy whose rules load first (0095) |
 | 0062 | dormant | Counting gaps in the kernel's serials as loss stage 9; not built |
 | 0063 | in force | The maintainer is named by the handle jvc0n |
 | 0064 | amended 0068, 0076 | New floor-0 holes only on the install path, the product bar or under a day |

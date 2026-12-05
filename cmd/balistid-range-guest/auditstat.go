@@ -41,20 +41,6 @@ func auditstatReport(ctx context.Context) string {
 	return reportAgrees(first, second, rangeguest.AuditStatus(output(ctx, "/usr/bin/auditctl", "-s")))
 }
 
-// auditRules is "pinned" when auditstat's report shows the rules and status fields auditstat.Shipped pins, read
-// after auditstatReport waited for a report; else what it shows, the values a renewed pin takes (ADR 0059, point 3).
-func auditRules() string {
-	uid, err := unixsock.LookupUID("balistid-auditstat")
-	if err != nil {
-		return err.Error()
-	}
-	r, err := auditstat.ReadReport(auditstat.ReportPath, uid)
-	if err != nil {
-		return err.Error()
-	}
-	return loadedAgrees(r.Loaded())
-}
-
 func loadedAgrees(l auditstat.Loaded) string {
 	if l == auditstat.Shipped() {
 		return "pinned"
