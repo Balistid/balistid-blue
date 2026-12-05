@@ -21,10 +21,13 @@ first step, a draft that closes if the gate picks variant (a).
    name exists in the repository or the image. A job or trial boot refuses the file.
 2. The self-test's `audit_rules` reads the kernel's list itself: the decoy file's rules first, by position, then
    exactly the shipped rules (Shipped's count and digest), and auditstat's report equal to that list. The order and
-   the count are checked, never a rule's key alone, so no rule under the decoys' key hides in the pin. The
-   collector's pin is unchanged: in the range it reads `rules-differ`, which no fact judges.
-3. A new fact `decoy_read`, expected `caught,quiet`: a plain process reads the decoy and the sibling before the store
-   is read, and the decoy service's own match (`decoy.ReadRule`) finds the first and not the second.
+   the count are checked, never a rule's key alone, so no rule under the decoys' key hides in the pin; each of the
+   first N payloads is only checked to carry the bytes `balistid-decoy`, what they watch is pinned by the generator's
+   tests. The collector's pin is unchanged: in the range it reads `rules-differ`, which no fact judges.
+3. A new fact `decoy_read`, expected `caught,quiet`: before the store is read, `head` (as root: the guest's unit has
+   no User=) reads the decoy and the sibling and `ls -l` looks at the decoy; the service's matcher (`decoy.ReadRule`,
+   not its marker filter or size limit) must find head's read of the decoy and nothing for the sibling or for ls: a
+   stat, listing or xattr read of a decoy makes no record (ADR 0085, 0087).
 
 ## Alternatives considered
 
@@ -38,4 +41,8 @@ first step, a draft that closes if the gate picks variant (a).
 
 - Not proven here: the host's Laurel writes a file (host.toml), the range's writes the collector's socket, so a break
   in host.toml passes; the service, its state and ntfy stay the host's daily test.
+- Only the b64 open rule is shown to fire; the b32 open and the write watch are shown to load.
+- On the host the collector compares the whole loaded list with Shipped, so a host with the decoys' rules reads
+  `rules-differ` (critic P1 on #354, from before this change; the host's collector does not run now). The recorder's
+  sensor-config move at gate E has to settle it.
 - The rules trials' own proof is stale (it expects 7 rules); unchanged here.

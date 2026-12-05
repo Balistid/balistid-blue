@@ -102,8 +102,9 @@ func decoyRulesPinned(payloads [][]byte, n int) string {
 	return "pinned"
 }
 
-// decoyRead is "caught,quiet" when the store holds the product's match for the decoy's read and none for the
-// sibling's, both read by a plain process before the store was read.
+// decoyRead is "caught,quiet" when the store holds the decoy rules' match (decoy.ReadRule, the service's matcher) for
+// head's read of the decoy, and none for the sibling's read or for ls -l of the decoy: a stat, listing or xattr read
+// of a decoy must make no record (ADR 0085, 0087), or every look at the home would alarm.
 func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string {
 	if readErr != nil {
 		return "unread: " + readStatus(readErr)
@@ -116,17 +117,32 @@ func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string 
 		if err != nil {
 			continue
 		}
-		if decoy.ReadRule(decoyIno).Holds(ev) {
-			caught = "caught"
-		}
-		if decoy.ReadRule(siblingIno).Holds(ev) {
+		switch {
+		case decoy.ReadRule(siblingIno).Holds(ev):
 			quiet = "alarmed"
+		case !decoy.ReadRule(decoyIno).Holds(ev):
+		case program(ev) == "ls":
+			quiet = "alarmed"
+		case program(ev) == "head":
+			caught = "caught"
 		}
 	}
 	return caught + "," + quiet
 }
 
-// readDecoys reads the decoy and its sibling with head, as any process would, and returns their inodes.
+// program is the base name of the record's process title's first argument.
+func program(ev map[string]any) string {
+	pt, _ := ev["PROCTITLE"].(map[string]any)
+	argv, _ := pt["ARGV"].([]any)
+	if len(argv) == 0 {
+		return ""
+	}
+	a, _ := argv[0].(string)
+	return filepath.Base(a)
+}
+
+// readDecoys reads the decoy and its sibling with head (as root: the guest's unit has no User=), lists the decoy
+// with ls -l, and returns their inodes.
 func readDecoys(ctx context.Context) (uint64, uint64, error) {
 	_, path, err := decoyRules()
 	if err != nil {
@@ -146,6 +162,10 @@ func readDecoys(ctx context.Context) (uint64, uint64, error) {
 		if err := exec.CommandContext(ctx, "/usr/bin/head", "-c", "1", p).Run(); err != nil { //nolint:gosec // our own files
 			return 0, 0, fmt.Errorf("decoy read: %w", err)
 		}
+	}
+	// A look at the decoy that is no read: stat, the listing and its xattrs.
+	if err := exec.CommandContext(ctx, "/usr/bin/ls", "-l", path).Run(); err != nil { //nolint:gosec // our own file
+		return 0, 0, fmt.Errorf("decoy ls: %w", err)
 	}
 	return inos[0], inos[1], nil
 }
@@ -170,15 +190,11 @@ func auditRulesWithDecoy() string {
 	if err != nil {
 		return err.Error()
 	}
-	l, want := r.Loaded(), auditstat.Shipped()
-	if l.Failure != want.Failure || l.RateLimit != want.RateLimit || l.BacklogLimit != want.BacklogLimit ||
-		l.BacklogWaitTime != want.BacklogWaitTime {
-		return loadedAgrees(l)
-	}
 	payloads, err := auditstat.Payloads()
 	if err != nil {
 		return err.Error()
 	}
+	l := r.Loaded()
 	if auditstat.DigestOf(payloads) != l.Rules {
 		return "auditstat's report is not the kernel's list"
 	}
@@ -186,5 +202,10 @@ func auditRulesWithDecoy() string {
 	if err != nil {
 		return err.Error()
 	}
-	return decoyRulesPinned(payloads, n)
+	if v := decoyRulesPinned(payloads, n); v != "pinned" {
+		return v
+	}
+	// The status fields against Shipped's, with the rules the pin covers: what a renewed pin would take.
+	l.Rules = auditstat.DigestOf(payloads[n:])
+	return loadedAgrees(l)
 }
