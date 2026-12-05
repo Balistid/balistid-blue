@@ -1,8 +1,9 @@
 # 0093 — Retire the host runner
 
-- Status: proposed (accepted when merged with the maintainer's approval, after S2 gate decision E)
+- Status: proposed (accepted when merged with the maintainer's approval)
 - Date: 2026-12-04
-- Decided-by: jvc0n (by approving this change after gate decision E)
+- Decided-by: jvc0n (by approving this change; the leader decided on 2026-12-04 that the runner goes now, and only the
+  rest of the range and the recorder wait for S2 gate decision E)
 - Agent: claude/opus-5.5
 - Supersedes ADR 0011 (the runner itself; internal/rangejob and the range stay). Amends ADR 0058: the component
   `runner` is gone.
