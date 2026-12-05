@@ -606,8 +606,23 @@ class GoLayoutTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assert_budget({name: "# " + "x" * 199 + "\n"}, 1)
 
+    # Source files carry no invisible or line-breaking character raw (docs_budget.INVISIBLE); as an escape it passes.
+    def test_invisible_characters_in_source_fail(self):
+        for name, cp in (("internal/x/x.go", 0x2028), ("tools/ci/x.py", 0xA0), (".github/workflows/x.yml", 0xFEFF),
+                         ("tools/x.sh", 0x202E), ("go.toml", 0x200B), ("internal/x/x.go", 0x2066)):
+            with self.subTest(name=name, cp=hex(cp)):
+                self.assertIsNotNone(docs_budget.invisible_violation(name, ("a = 1" + chr(cp) + "\n").encode()))
+                escaped = "a = " + chr(34) + chr(92) + "u%04x" % cp + chr(34) + "\n"
+                self.assertIsNone(docs_budget.invisible_violation(name, escaped.encode()))
+        self.assertIsNone(docs_budget.invisible_violation("STATUS.md", ("a" + chr(0xA0)).encode()))
+        self.assertIn("line 2", docs_budget.invisible_violation("x.go", ("a\nb" + chr(0x2029)).encode()))
+
+    def test_invisible_character_fails_the_budget(self):
+        self.assert_budget({"tools/ci/x.py": "x = 1\n"}, 0)
+        self.assert_budget({"tools/ci/x.py": "x = 1" + chr(0x200D) + "\n"}, 1)
+
     def test_non_ascii_go_mod_fails(self):
-        self.assert_budget({"go.mod": GO_MOD + "​\n"}, 1)
+        self.assert_budget({"go.mod": GO_MOD + "\u200b\n"}, 1)
 
     # range/witness is under range/ (root-installed): its go.mod and go.sum take the root's grammar
     # instead of the printable-line rule, so a tab passes and anything outside the grammar fails.

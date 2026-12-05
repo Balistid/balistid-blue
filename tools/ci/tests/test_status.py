@@ -348,7 +348,7 @@ class HostileInputTest(Fixture):
     ESC = "\x1b]0;owned\x07\x1b[2J"
 
     def test_clean_removes_control_and_format_characters(self) -> None:
-        self.assertEqual(status.clean("a\x1b[31mb‮c\u0007d\x9be"), "a?[31mb?c?d?e")
+        self.assertEqual(status.clean("a\x1b[31mb\u202ec\u0007d\x9be"), "a?[31mb?c?d?e")
         self.assertEqual(status.clean("x" * 10, 5), "xxxx…")
 
     def test_no_input_reaches_the_terminal_raw(self) -> None:

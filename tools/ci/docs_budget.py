@@ -185,6 +185,14 @@ LAB_CONTENT = re.compile(rb"[\x20-\x7e\n]*")
 # tools/ci/mutation-blacklist by checksum instead.
 MUTATION_DIRECTIVE = re.compile(rb"mutator-disable")
 LAB_BYTES = 16 << 20
+# Characters a source file never needs raw and a reader cannot see or that end a line for some readers: no-break
+# space, line and paragraph separators, BOM, zero-width ones and bidi controls (Trojan Source). A tool that
+# decodes escapes on write leaves them in code unseen; written as an escape they pass.
+INVISIBLE_CODEPOINTS = (0xA0, 0x200B, 0x200C, 0x200D, 0x2028, 0x2029, 0x2060, 0xFEFF, *range(0x202A, 0x202F),
+                        *range(0x2066, 0x206A))
+INVISIBLE = re.compile("[" + "".join(map(chr, INVISIBLE_CODEPOINTS)) + "]")
+# testdata/ holds only .json and .jsonl (LAYOUT), so no source file there is exempt.
+SOURCE_SUFFIXES = (".go", ".py", ".sh", ".toml", ".yml", ".yaml")
 
 # Path patterns that the default config of the pinned gitleaks (v8.30.1, config/gitleaks.toml)
 # exempts from scanning, minus those the name grammar already blocks (dot or uppercase segments,
@@ -394,6 +402,18 @@ def r9_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]:
     return violations
 
 
+def invisible_violation(path: str, data: bytes) -> str | None:
+    """The first invisible character of a source file, as a violation."""
+    if not path.endswith(SOURCE_SUFFIXES):
+        return None
+    text = data.decode("utf-8", errors="replace")
+    found = INVISIBLE.search(text)
+    if not found:
+        return None
+    line = text.count("\n", 0, found.start()) + 1
+    return f"line {line} has U+{ord(found.group()):04X} raw; write it as an escape"
+
+
 def check(repo: Path, rev: str | None = None) -> list[str]:
     violations = []
     lab_bytes = 0
@@ -428,6 +448,9 @@ def check(repo: Path, rev: str | None = None) -> list[str]:
         # a file with a content grammar (range/witness/go.mod) is checked by it, tabs included
         if path.startswith(ROOT_INSTALLED) and path not in CONTENT_GRAMMAR and (number := unreadable_line(blob(repo, sha), path)):
             violations.append(f"{path}: line {number} is not printable ASCII of at most {line_cap(path)} bytes")
+            continue
+        if problem := invisible_violation(path, blob(repo, sha)):
+            violations.append(f"{path}: {problem}")
             continue
         if path.endswith(".go") and MUTATION_DIRECTIVE.search(blob(repo, sha)):
             violations.append(f"{path}: a go-mutesting directive would let the source skip its own mutants (ADR 0066)")
