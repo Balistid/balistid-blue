@@ -51,8 +51,9 @@ bwrap and QEMU).
   group balistid-agents and the maintainer's membership in it. With `-e 2`, the rules without the runner's never
   rule load at the boot after the recorder's next reinstall.
 - Follow-ups (docs_budget's runner entries left on 2026-12-05): tools/ci/seccomp_exec.py with
-  BALISTID_REQUIRE_SECCOMP_TEST (they served only rangerun's tripwire test); status.py's runner row once the host is archived; whether cmd/balistid-lab stays; internal/rangejob's request
-  parser, which has no caller left (the range decision at the S2 gate decides it); the runner exemptions left in
-  internal/collector/cpu_test.go and the empty EXECUTING skip in the noexec checks; THREAT_MODEL rows T31 and
-  T35-T37 and acceptance/0.toml's runner memory metrics, which still describe the runner as live.
+  BALISTID_REQUIRE_SECCOMP_TEST (they served only rangerun's tripwire test); status.py's runner row once the host is
+  archived; whether cmd/balistid-lab stays; internal/rangejob's request parser, which has no caller left (the range
+  decision at the S2 gate decides it); the runner exemptions left in internal/collector/cpu_test.go and the empty
+  EXECUTING skip in the noexec checks; THREAT_MODEL rows T31 and T35-T37 and acceptance/0.toml's runner memory
+  metrics, which still describe the runner as live.
 - No range evidence is recorded until a later decision names how (range-kvm stays advisory, ADR 0028).
