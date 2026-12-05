@@ -498,6 +498,7 @@ func TestCursorRefusesWhatItDidNotWrite(t *testing.T) {
 		"also naming decoy 6":       {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[6]}}`, false},
 		"also naming decoy 0":       {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[0]}}`, false},
 		"an empty also":             {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[]}}`, false},
+		"also naming six decoys":    {`{"schema_version":1,"held":{"decoy 1 touched":1},"also":{"decoy 1 touched":[1,2,3,4,5,1]}}`, false},
 	} {
 		writeFile(t, filepath.Join(dir, cursorName), c.text, 0o600)
 		got, err := loadCursor(dir)

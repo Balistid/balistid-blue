@@ -1,6 +1,7 @@
 package decoy
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -191,5 +192,37 @@ func TestTheEventIDSeparatesProcesses(t *testing.T) {
 	u.record(t, withID(by(opened(t, two, "x"), 4242, portal, 1000), "1794934000.001:999"))
 	if got := u.out.take(); len(got) != 2 {
 		t.Fatalf("another exec joined: got %q", got)
+	}
+}
+
+// Only a labelled reader with a full identity opens the reader window: an unlabelled reader's message, or a labelled
+// record without pid, in between leaves the dialog's window open (the mutants of #358's first CI run).
+func TestOtherMessagesLeaveTheReaderWindowOpen(t *testing.T) {
+	for label, between := range map[string]func(string) string{
+		"an unlabelled reader":          func(r string) string { return by(r, 7, "/usr/bin/cat", 1000) },
+		"a labelled record without pid": func(r string) string { return by(r, 0, portal, 1000) },
+	} {
+		t.Run(label, func(t *testing.T) {
+			u := newUnit(t)
+			d := u.f.st.Decoys
+			u.record(t, by(opened(t, d[0].Path, "x"), 4242, portal, 1000))
+			u.record(t, between(opened(t, d[2].Path, "x")))
+			u.record(t, by(opened(t, d[1].Path, "x"), 4242, portal, 1000))
+			if got := u.out.take(); len(got) != 2 {
+				t.Fatalf("got %q, want decoy 1's and decoy 3's messages only", got)
+			}
+		})
+	}
+}
+
+// A null or empty pid, exe or uid is no reader.
+func TestAnEmptyFieldIsNoReader(t *testing.T) {
+	for _, field := range []string{`"pid":null,"exe":"/usr/lib/xdg-desktop-portal-gtk","uid":1000`,
+		`"pid":4242,"exe":"","uid":1000`, `"pid":4242,"exe":"/usr/lib/xdg-desktop-portal-gtk","uid":null`} {
+		ev := map[string]any{}
+		must(t, json.Unmarshal([]byte(`{"SYSCALL":{`+field+`}}`), &ev))
+		if got := reader(ev); got != "" {
+			t.Errorf("%s: reader %q", field, got)
+		}
 	}
 }

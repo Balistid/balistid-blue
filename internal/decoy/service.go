@@ -324,8 +324,8 @@ func reader(ev map[string]any) string {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	var parts []string
 	for _, k := range []string{"pid", "exe", "uid"} {
-		v, ok := sc[k]
-		if !ok || v == nil || fmt.Sprint(v) == "" {
+		v := sc[k] // a missing key and JSON null are both nil
+		if v == nil || fmt.Sprint(v) == "" {
 			return ""
 		}
 		parts = append(parts, fmt.Sprint(v))
@@ -382,9 +382,6 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 		text += " 1 more time"
 	default:
 		text += fmt.Sprintf(" %d more times", n)
-	}
-	if n == 0 {
-		d.also = nil // a new window: nothing joined it yet
 	}
 	if n > 0 && len(d.also) > 0 {
 		text += alsoText(d.also)
