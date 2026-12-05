@@ -19,7 +19,7 @@ FILES = {"sysusers.conf", "tmpfiles.conf", "balistid-decoy.service"}
 FORBIDDEN = COLLECTOR_FORBIDDEN - {"SupplementaryGroups"}
 
 SERVICE_UNIT = {
-    "Description": ["Balistid Blue decoys: a read of a decoy key file to the phone, in shadow"],
+    "Description": ["Balistid Blue decoys: a read of a decoy key file to the phone"],
     "Wants": ["network-online.target"],
     "After": ["network-online.target"],
     "StartLimitIntervalSec": ["0"],

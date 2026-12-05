@@ -1,8 +1,7 @@
 # Decisions in force
 
-One line per ADR: what of it still holds. "amended" names the later ADRs that changed part of it; "frozen" is code
-ADR 0076 froze unmet; "dormant" is decided but not built. A new ADR is only for a hard-to-reverse decision (root,
-install, threat model, what and how we measure); the rest goes into the pull request or STATUS.md (ADR 0001).
+One line per ADR: what still holds. "amended": later ADRs changed part of it; "frozen": ADR 0076 froze it unmet;
+"dormant": decided, not built. An ADR only for what is hard to reverse; the rest goes to the PR or STATUS.md (0001).
 
 | ADR | State | What holds |
 |---|---|---|
@@ -90,7 +89,7 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0082 | superseded by 0089 | balistid-judge wrote state.json and exec.jsonl; retired, its input ended |
 | 0083 | amended 0084 | Laurel writes one rotated 512 MiB file with the session id on the host |
 | 0084 | in force | balistid status record answers whether Laurel's file is written now |
-| 0085 | amended 0087 | Decoys report a read to the phone in shadow, with a daily test and a random topic |
+| 0085 | amended 0087, 0094 | Decoys report a read to the phone (shadow until 0094), with a daily test and a random topic |
 | 0086 | in force | The pilot's data lives in the lab repository; Blue keeps the judge and its test windows |
 | 0087 | in force | Traverse-only ACL set by the maintainer, open and perm=wa rules, inode matching |
 | 0088 | in force | Every Go package names its ADR in docs_budget; ADRs from 0088 name the existing tool (R9) |
@@ -98,3 +97,4 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
 | 0092 | rejected | No scheduled-message dead-man on a laptop: NetworkManager is down before sleep.target, and a suspend opens a silent window |
 | 0093 | proposed | The host runner is retired: its code, component and units go; the installer's shared checks move to the decoy and recorder tests |
+| 0094 | proposed | The decoys go live after the S2 gate: the word "shadow" leaves the messages, nothing else changes |

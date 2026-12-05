@@ -1,8 +1,8 @@
-# Tells the phone when a decoy key file is read, in shadow (ADR 0085). It reads Laurel's file through the group
+# Tells the phone when a decoy key file is read (ADR 0085, 0094). It reads Laurel's file through the group
 # balistid-read (ADR 0083) and the installer's state and topic through its own group, writes only its cursor, and
 # posts to ntfy over HTTPS itself. Its daily test runs the same binary as a child that reads the test decoy.
 [Unit]
-Description=Balistid Blue decoys: a read of a decoy key file to the phone, in shadow
+Description=Balistid Blue decoys: a read of a decoy key file to the phone
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=0
