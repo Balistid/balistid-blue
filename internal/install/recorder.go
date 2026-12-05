@@ -21,13 +21,12 @@ import (
 	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
-// RecorderNotice is what the recorder's install changes beyond its files, said before it writes (ADR 0068, point 3).
-const RecorderNotice = "installing the recorder turns io_uring off for the whole host at the next boot " +
-	"(kernel.io_uring_disabled = 2) and locks the audit rules from that boot until the one after it (-e 2): " +
-	"reboot to start recording"
+// SensorNotice is what the decoy install changes beyond its files, said before it writes (ADR 0068 point 3, 0096).
+const SensorNotice = "installing the decoys' sensor turns io_uring off for the whole host at the next boot " +
+	"(kernel.io_uring_disabled = 2) and locks the audit rules from that boot until the one after it (-e 2) (ADR 0096)"
 
 // recorderTable is the recorder component (ADR 0068, point 2): units, sysusers and tmpfiles under /etc as every
-// component's, the sensor's files where the range image puts them (internal/rangevm imageFiles).
+// component's; the sensor's files are the decoy component's (ADR 0096).
 var recorderTable = []target{
 	{"balistid-collector", "usr/local/lib/balistid/balistid-collector", 0o755},
 	{"balistid-ledger", "usr/local/lib/balistid/balistid-ledger", 0o755},

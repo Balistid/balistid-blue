@@ -71,8 +71,8 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 		for _, f := range r.Manifest.Files {
 			fmt.Printf("%x  %s\n", f.SHA256, f.Name)
 		}
-		if r.Manifest.Component == "recorder" {
-			fmt.Println(install.RecorderNotice)
+		if r.Manifest.Component == "decoy" {
+			fmt.Println(install.SensorNotice)
 		}
 		return 0
 	case len(args) >= 2 && len(args) <= 3 && args[0] == "recorder":
@@ -80,17 +80,17 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			fmt.Fprintln(os.Stderr, "balistid-install: recorder installs as root only")
 			return 1
 		}
-		fmt.Fprintln(os.Stderr, "balistid-install: "+install.RecorderNotice)
 		if in.recorder(ctx, cfg, args[1], optional(args, 2)) != nil {
 			return 1 // Recorder logged the reason
 		}
-		fmt.Println("installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.")
+		fmt.Println("installed, nothing enabled or started (ADR 0083, 0096).")
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "decoy":
 		if euid != 0 {
 			fmt.Fprintln(os.Stderr, "balistid-install: decoy installs as root only")
 			return 1
 		}
+		fmt.Fprintln(os.Stderr, "balistid-install: "+install.SensorNotice)
 		kept, err := in.decoy(ctx, cfg, args[1], args[2], optional(args, 3))
 		if err != nil {
 			return 1 // Decoy logged the reason

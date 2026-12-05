@@ -18,7 +18,8 @@ losing their input, and a decoy-only host could not be installed.
 ## Decision
 
 1. The decoy component installs the five files, unchanged, under the same paths and modes, after it enables its unit,
-   and enables auditd.service last (a stop before them leaves the next boot as it was); it keeps the distribution's
+   and enables auditd.service last (a stop before them leaves the sensor's config as it was; the decoys' own rules
+   file is written earlier, as before); it keeps the distribution's
    auditd.conf once in /etc/balistid/auditd.conf.orig. It says "restart" only when its rules were loaded by the last
    boot and the five files are already the release's; any change to them asks for the reboot.
 2. Before any write it runs the recorder's host checks (ADR 0068): the sensor's programs root's and not writable by
@@ -45,3 +46,7 @@ losing their input, and a decoy-only host could not be installed.
   collector today, which does not run.
 - The bootstrap still installs the recorder first (release.py FIRST, ADR 0068 point 1) until the recorder's removal.
 - Revert: a pull request restoring the tables and release.py, and a recorder reinstall; the files are byte-identical.
+- OPEN (critic F1 on #359): the installer on the host checks a bundle against its own tables, so the installed
+  installer refuses both new bundles, and a new one would refuse the old. A route must be chosen before step 5: a
+  two-step release (first the decoy table gains the files while the recorder keeps them, then the recorder drops
+  them), or a signed manual route; decided with the maintainer at gate E.
