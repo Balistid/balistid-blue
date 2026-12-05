@@ -51,8 +51,11 @@ func decoySetup() error {
 }
 
 // decoyRules is the number of rules the decoy file loads and the decoy's path in it.
-func decoyRules() (int, string, error) {
-	f, err := os.Open(decoyRulesFile)
+func decoyRules() (int, string, error) { return decoyRulesIn(decoyRulesFile) }
+
+// decoyRulesIn is decoyRules of the file at name; a file without a rule or a path is no decoy.
+func decoyRulesIn(name string) (int, string, error) {
+	f, err := os.Open(name) //nolint:gosec // the guest's own rules file
 	if err != nil {
 		return 0, "", fmt.Errorf("decoy rules file: %w", err)
 	}
@@ -73,6 +76,9 @@ func decoyRules() (int, string, error) {
 	}
 	if err := s.Err(); err != nil {
 		return 0, "", fmt.Errorf("decoy rules file: %w", err)
+	}
+	if n == 0 || path == "" {
+		return 0, "", errors.New("decoy rules file: no decoy rule in it")
 	}
 	return n, path, nil
 }
