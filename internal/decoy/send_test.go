@@ -98,7 +98,7 @@ func TestNtfySendsAndTriesTransientFailuresThreeTimes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPhone(t, c.plan...)
-			err := p.sender(t).Send(t.Context(), "shadow: started")
+			err := p.sender(t).Send(t.Context(), "started")
 			if (err == nil) != c.ok {
 				t.Fatalf("err %v, want ok %v", err, c.ok)
 			}
@@ -110,7 +110,7 @@ func TestNtfySendsAndTriesTransientFailuresThreeTimes(t *testing.T) {
 				t.Fatalf("%d tries, want %d", len(got), c.tries)
 			}
 			for i, b := range got {
-				if b != "shadow: started" || p.path[i] != "POST /"+testTopic {
+				if b != "started" || p.path[i] != "POST /"+testTopic {
 					t.Fatalf("try %d: %s %q", i, p.path[i], b)
 				}
 			}

@@ -1,4 +1,4 @@
-// Command balistid-decoy tells the phone when a decoy key file on the host is read, in shadow (ADR 0085). With
+// Command balistid-decoy tells the phone when a decoy key file on the host is read (ADR 0085, 0094). With
 // `probe <nonce>` it is its own daily test's child, which reads the test decoy. It reads the installer's state and
 // the topic, root's files of its group, and writes only its cursor in its own StateDirectory.
 package main
