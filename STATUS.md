@@ -12,7 +12,7 @@ phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was meas
 | Part | Does | State |
 |---|---|---|
 | Sensor (ADR 0004, 0083) | auditd + Laurel record kernel events | on the host since 2026-11-29: one rotated Laurel file with the session's id, readable by a group with no member |
-| Range (0009, 0010, 0018-0021, 0028) | VM that boots the image and self-tests every pull request | runner retired (ADR 0093, #350; host files wait for the root cleanup) and its dead range code removed (#355); draft #354 (ADR 0095) makes the self-test read a random decoy, green, merges only if gate E keeps the range |
+| Range (0009, 0010, 0018-0021, 0028) | VM that boots the image and self-tests every pull request | runner retired (ADR 0093, #350; still installed at 2c09799, its host files wait for the root cleanup) and its dead range code removed (#355); draft #354 (ADR 0095) makes the self-test read a random decoy, green, merges only if gate E keeps the range |
 | Detection judge (0009 point 7, 0076, 0077) | verdicts from a job's records, rules as data | on `main`, code-owned; gates B1 and B2 met; nothing is added to it before the roadmap |
 | Collector, store, shard (0005, 0007, 0013, 0016, 0017, 0029) | Laurel's records into sealed SQLite shards | on `main`, frozen (ADR 0076); off the host's events path since 2026-11-29, stays in the range image |
 | Ledger, relay, Pi witness (0006, 0026, 0027, 0030-0032) | signed log, cosigned off the host | on `main`; frozen (ADR 0076 point 5) |
