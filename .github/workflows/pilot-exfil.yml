@@ -1,0 +1,21 @@
+# Pilot, never merged: what auditd connect and send rules, read through Laurel and from auditd's log, and Falco's
+# default rules catch of a fake key leaving by HTTP, DNS, git and a raw socket, each with a harmless twin, on a
+# throwaway runner. All traffic stays on the runner's loopback. Runs only on its own branch.
+name: pilot-exfil
+
+on:
+  push:
+    branches: [pilot/exfil-detection]
+
+permissions: {}
+
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the techniques and twins against auditd+Laurel and Falco
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY python3 tools/ci/pilot_exfil.py
