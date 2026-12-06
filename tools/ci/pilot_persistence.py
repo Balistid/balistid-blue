@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 from datetime import datetime
@@ -86,8 +87,12 @@ def install_laurel() -> None:
     sha = re.search(r"^sha256sums=\('([0-9a-f]{64})'\)$", pkgbuild, re.MULTILINE).group(1)
     url = f"https://github.com/threathunters-io/laurel/releases/download/v{version}/laurel-{version}-x86_64-glibc.tar.gz"
     fetch(url, sha, Path("/tmp/laurel.tgz"))
-    member = f"laurel-{version}-x86_64-glibc/bin/laurel"
-    sh("tar", "-xzf", "/tmp/laurel.tgz", "-C", "/usr/local/bin", "--strip-components=2", member)
+    with tarfile.open("/tmp/laurel.tgz") as tar:
+        found = [m for m in tar.getmembers() if m.isfile() and m.name.endswith("bin/laurel")]
+        if len(found) != 1:
+            raise SystemExit(f"laurel tarball: want one */bin/laurel, have {tar.getnames()}")
+        Path("/usr/local/bin/laurel").write_bytes(tar.extractfile(found[0]).read())
+    Path("/usr/local/bin/laurel").chmod(0o755)
     sh("useradd", "--system", "--no-create-home", "--home-dir", "/var/log/laurel", "_laurel")
     sh("install", "-d", "-o", "_laurel", "-m", "0750", "/var/log/laurel")
     Path("/etc/laurel").mkdir()
@@ -106,14 +111,23 @@ def start_falco() -> str:
     """Returns why Falco did not start, or ""."""
     try:
         fetch(FALCO_URL, FALCO_SHA256, Path("/tmp/falco.tgz"))
-        sh("tar", "-xzf", "/tmp/falco.tgz", "-C", "/", "--strip-components=1")
+        with tarfile.open("/tmp/falco.tgz") as tar:
+            binary = [n for n in tar.getnames() if n.endswith("usr/bin/falco")]
+        if len(binary) != 1:
+            return f"falco tarball: want one */usr/bin/falco, have {binary}"
+        strip = binary[0].removesuffix("usr/bin/falco").count("/")
+        sh("tar", "-xzf", "/tmp/falco.tgz", "-C", "/", f"--strip-components={strip}")
     except SystemExit as err:
         return str(err)
     with open("/var/log/falco.stderr", "w") as log:
-        FALCO.append(subprocess.Popen(["/usr/bin/falco", "-o", "engine.kind=modern_ebpf", "-o", "json_output=true",
-                          "-o", "buffered_outputs=false", "-o", "stdout_output.enabled=false",
-                          "-o", "file_output.enabled=true", "-o", f"file_output.filename={FALCO_LOG}"],
-                         stdout=log, stderr=log))
+        try:
+            FALCO.append(subprocess.Popen(
+                ["/usr/bin/falco", "-o", "engine.kind=modern_ebpf", "-o", "json_output=true",
+                 "-o", "buffered_outputs=false", "-o", "stdout_output.enabled=false",
+                 "-o", "file_output.enabled=true", "-o", f"file_output.filename={FALCO_LOG}"],
+                stdout=log, stderr=log))
+        except OSError as err:
+            return f"falco did not start: {err}"
     return ""
 
 
