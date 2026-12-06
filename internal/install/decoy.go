@@ -468,8 +468,12 @@ func persistInstalled(cfg Config, host *os.Root, want []byte) (same, loaded bool
 	return true, loaded, nil
 }
 
-// maxSSHEntries bounds the listing of ~/.ssh; a longer one is refused, not cut.
-const maxSSHEntries = 256
+// maxSSHEntries bounds the listing of ~/.ssh; a longer one is refused, not cut. maxKeys keeps the state's persistence
+// targets (13 besides the keys) within the 32 the service reads.
+const (
+	maxSSHEntries = 256
+	maxKeys       = 16
+)
 
 // keyName is a private key's name the persistence rules watch: id_ and a plain name, never a public key.
 var keyName = regexp.MustCompile(`^id_[A-Za-z0-9._-]{1,64}$`)
@@ -497,6 +501,9 @@ func sshKeys(home *os.Root) ([]string, error) {
 		if e.Type().IsRegular() && keyName.MatchString(e.Name()) && !strings.HasSuffix(e.Name(), ".pub") {
 			keys = append(keys, e.Name())
 		}
+	}
+	if len(keys) > maxKeys {
+		return nil, fmt.Errorf("~/.ssh: %d private keys, at most %d are watched", len(keys), maxKeys)
 	}
 	slices.Sort(keys)
 	return keys, nil

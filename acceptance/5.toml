@@ -39,7 +39,7 @@ min = 1
 unit = "daily test a day that proves every present persistence target attached by its refused attempt, and fails naming one that is not"
 rows = ["T43"]
 adr = "0097"
-method = "internal/decoy TestDailyTestProvesEachPersistenceTarget and TestPersistenceProofIsExact; on the runner, pilot #360 runs 6 and 7 (a refused attempt recorded on an attached rule, none after a renamed ancestor)."
+method = "internal/decoy TestDailyTestProvesEachPersistenceTarget and TestPersistenceProofIsExact check the matching; that the kernel records a refused attempt on an attached rule and none after a renamed ancestor rests on pilot #360 runs 6 and 7 (PR body), not on a repository test."
 
 [[metric]]
 id = "record_to_message_s"

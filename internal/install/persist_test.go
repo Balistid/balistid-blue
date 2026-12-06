@@ -66,6 +66,17 @@ func TestSSHKeys(t *testing.T) {
 	if err != nil || !slices.Equal(keys, []string{"id_ed25519", "id_rsa"}) {
 		t.Fatalf("keys %q, %v", keys, err)
 	}
+	for i := range maxKeys - 2 {
+		must(t, os.WriteFile(filepath.Join(ssh, fmt.Sprintf("id_k%02d", i)), nil, 0o600))
+	}
+	keys, err = sshKeys(r)
+	if err != nil || len(keys) != 16 || len(persistTargets(fakeHome, keys)) > 32 {
+		t.Fatalf("16 keys: %d, %v", len(keys), err)
+	}
+	must(t, os.WriteFile(filepath.Join(ssh, "id_k99"), nil, 0o600))
+	if keys, err := sshKeys(r); err == nil {
+		t.Fatalf("17 keys accepted: %q", keys)
+	}
 	for i := range maxSSHEntries {
 		must(t, os.WriteFile(filepath.Join(ssh, fmt.Sprintf("x%d", i)), nil, 0o600))
 	}

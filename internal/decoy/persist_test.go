@@ -360,6 +360,7 @@ func TestRemovedRulesShapes(t *testing.T) {
 	}{
 		{`[{"ses":"4294967295op=remove_rule","key":"` + PersistPrefix + `unit"},{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"unit", "rc"}},
 		{`[{"ses":"1op=remove_rule","key":"` + auditKey + `"}]`, nil},
+		{`[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `unit"},{"ses":"1op=remove_rule","key":"` + PersistPrefix + `unit"}]`, []string{"unit"}},
 		{`[{"ses":"1op=add_rule","key":"` + PersistPrefix + `rc"}]`, nil},
 		{`[{"ses":"1","op":"remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"rc"}},
 		{`{"op":"remove_rule","key":"` + PersistPrefix + `rc"}`, nil},
