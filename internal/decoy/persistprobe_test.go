@@ -3,6 +3,7 @@ package decoy
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,7 @@ func persistUnit(t *testing.T, skip string) (*unit, []PersistTarget) {
 	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
 	writeFile(t, rc, "", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
-	targets := []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {filepath.Join(home, ".zlogin"), "rc", "path"}}
+	targets := []PersistTarget{{rc, "rc", "path"}, {filepath.Join(home, ".zlogin"), "rc", "path"}, {tree, "autostart", "dir"}}
 	u.s.c.State.Persist = targets
 	decoys := u.onExec
 	u.onExec = func(nonce string) error {
@@ -54,7 +55,7 @@ func TestDailyTestProvesEachPersistenceTarget(t *testing.T) {
 	v.startTest(t)
 	v.clock.add(wantWait)
 	v.tick(t)
-	if got := v.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " persistence autostart 2 rule not seen (restarted)") {
+	if got := v.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " persistence autostart 3 rule not seen (restarted)") {
 		t.Fatalf("a missing proof: %q", got)
 	}
 }
@@ -105,7 +106,7 @@ func TestPersistenceTargetUnreachableFailsTheTest(t *testing.T) {
 	must(t, os.Mkdir(locked, 0o700))
 	u.s.c.State.Persist = append(targets, PersistTarget{filepath.Join(locked, "authorized_keys"), "authorized-keys", "path"})
 	must(t, os.Chmod(locked, 0))
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // the test's temp dir back to its mode
 	u.startTest(t)
 	u.clock.add(wantWait)
 	u.tick(t)
@@ -127,7 +128,7 @@ func TestProbePersistLeavesNothing(t *testing.T) {
 		{filepath.Join(dir, "absent"), "rc", "path"}} {
 		probePersist(tt, nonce)
 	}
-	if b, err := os.ReadFile(rc); err != nil || string(b) != "keep\n" {
+	if b, err := os.ReadFile(rc); err != nil || string(b) != "keep\n" { //nolint:gosec // the test's temp dir
 		t.Fatalf("rc %q, %v", b, err)
 	}
 	entries, err := os.ReadDir(tree)
@@ -153,8 +154,8 @@ func TestStatePersistTargets(t *testing.T) {
 		"unknown technique": {[]PersistTarget{{"/h/x", "cron", "path"}}, false},
 		"unknown kind":      {[]PersistTarget{{"/h/x", "rc", "glob"}}, false},
 		"relative":          {[]PersistTarget{{"h/x", "rc", "path"}}, false},
-		"too many":          {manyTargets(maxPersistTargets + 1), false},
-		"at the cap":        {manyTargets(maxPersistTargets), true},
+		"too many":          {manyTargets(33), false},
+		"at the cap":        {manyTargets(32), true},
 	} {
 		st := f.st
 		st.Persist = c.targets
@@ -172,4 +173,39 @@ func manyTargets(n int) []PersistTarget {
 		t = append(t, PersistTarget{fmt.Sprintf("/h/f%d", i), "rc", "path"})
 	}
 	return t
+}
+
+// The test ends when every proof came, the persistence ones too: decoys proven first do not end it early.
+func TestDailyTestWaitsForThePersistenceProofs(t *testing.T) {
+	u, targets := persistUnit(t, "rc")
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("ended before the persistence proof: %q", got)
+	}
+	u.record(t, persistProofRec("rc", targets[0].Path, u.execs[0], serviceUID, "no"))
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A proof and an own record outside the proofs are logged with the rule version.
+func TestPersistenceProofIsLogged(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	u, _ := persistUnit(t, "")
+	u.record(t, persistProofRec("rc", "/x", strings.Repeat("a", 32), serviceUID, "no"))
+	u.startTest(t)
+	for _, w := range []string{
+		`"msg":"decoy: a persistence record of the service's own uid outside its proofs","rule_version":"` + ruleVersion + `"`,
+		`"msg":"decoy: persistence rule seen","rule_version":"` + ruleVersion + `","target":"persistence rc 1"`,
+		`"msg":"decoy: persistence rule seen","rule_version":"` + ruleVersion + `","target":"persistence autostart 3"`,
+	} {
+		if !strings.Contains(logs.String(), w) {
+			t.Errorf("no %s", w)
+		}
+	}
 }

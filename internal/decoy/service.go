@@ -374,7 +374,7 @@ func techniqueOf(key string) (string, bool) {
 func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 	if s.test != nil {
 		for i := range s.test.persist {
-			if p := &s.test.persist[i]; !p.proven && p.rule.Holds(ev) {
+			if p := &s.test.persist[i]; p.rule.Holds(ev) {
 				p.proven = true
 				slog.InfoContext(ctx, "decoy: persistence rule seen", "rule_version", ruleVersion, "target", p.label)
 				return
