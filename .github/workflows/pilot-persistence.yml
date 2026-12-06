@@ -1,0 +1,20 @@
+# Pilot, never merged: what auditd rules read through Laurel and Falco's default rules catch of six persistence
+# techniques and key reads, each with a harmless twin, on a throwaway runner. Runs only on its own branch.
+name: pilot-persistence
+
+on:
+  push:
+    branches: [pilot/persistence-detection]
+
+permissions: {}
+
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the six techniques and twins against auditd+Laurel and Falco
+        run: sudo python3 tools/ci/pilot_persistence.py
