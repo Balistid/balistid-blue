@@ -229,6 +229,11 @@ func TestDecoyFirstInstall(t *testing.T) {
 	want[filepath.Join(h.cfg.Root, decoyState)] = entryOf(0o640, s.uid, s.gid, readFile(t, h, decoyState))
 	rules := readFile(t, h, decoyRules)
 	want[filepath.Join(h.cfg.Root, decoyRules)] = entryOf(0o640, s.uid, s.gid, rules)
+	persist := readFile(t, h, persistRules)
+	want[filepath.Join(h.cfg.Root, persistRules)] = entryOf(0o640, s.uid, s.gid, persist)
+	if string(persist) != string(persistRulesText(fakeHome, nil)) {
+		t.Errorf("persistence rules %q", persist)
+	}
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
 	}
@@ -250,10 +255,10 @@ func TestDecoyRulesSortBeforeTheRecorders(t *testing.T) {
 	}
 	cmd := exec.CommandContext(t.Context(), sorter, "-zV")
 	cmd.Env = []string{"LC_ALL=C"}
-	cmd.Stdin = strings.NewReader("balistid.rules\x00" + decoyRulesName + "\x0010-base-config.rules\x00")
+	cmd.Stdin = strings.NewReader("balistid.rules\x00" + persistRulesName + "\x00" + decoyRulesName + "\x0010-base-config.rules\x00")
 	out, err := cmd.Output()
 	must(t, err)
-	if names := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); names[0] != decoyRulesName {
+	if names := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); names[0] != decoyRulesName || names[1] != persistRulesName {
 		t.Fatalf("augenrules' order: %q", names)
 	}
 }
