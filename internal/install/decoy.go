@@ -473,7 +473,8 @@ var keyName = regexp.MustCompile(`^id_[A-Za-z0-9._-]{1,64}$`)
 
 // sshKeys are the private keys in the home's .ssh, regular files by keyName; none when .ssh is absent.
 func sshKeys(home *os.Root) ([]string, error) {
-	f, err := home.Open(".ssh")
+	// Without O_NONBLOCK a FIFO put at ~/.ssh would hold the root installer open; O_DIRECTORY refuses it at once.
+	f, err := home.OpenFile(".ssh", os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -499,8 +500,9 @@ func sshKeys(home *os.Root) ([]string, error) {
 }
 
 // persistRulesText is the persistence rules (ADR 0097) for the home: writes and attribute changes of the shell's
-// startup files, the user's units and autostart entries and authorized_keys, and opens of the private keys, one key per
-// technique (decoy.PersistTechniques). -c first: a path that does not exist yet stops no rule after it.
+// startup files, the user's unit directories and autostart entries and authorized_keys, and opens of the private keys
+// (perm=r would add every stat of them), one key per technique (decoy.PersistTechniques). -c first: a path that does
+// not exist stops no rule after it.
 func persistRulesText(home string, keys []string) []byte {
 	var b strings.Builder
 	b.WriteString("-c\n## Balistid Blue persistence in the home (ADR 0097), written by balistid-install; root's only.\n")
@@ -510,11 +512,16 @@ func persistRulesText(home string, keys []string) []byte {
 	for _, rc := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"} {
 		rule("path", rc, "wa", "rc")
 	}
-	rule("dir", ".config/systemd/user", "wa", "unit")
+	for _, d := range []string{".config/systemd/user", ".config/systemd/user.control", ".local/share/systemd/user"} {
+		rule("dir", d, "wa", "unit")
+	}
 	rule("dir", ".config/autostart", "wa", "autostart")
 	rule("path", ".ssh/authorized_keys", "wa", "authorized-keys")
 	for _, k := range keys {
-		rule("path", ".ssh/"+k, "r", "key-read")
+		for _, arch := range []string{"b64", "b32"} {
+			fmt.Fprintf(&b, "-a always,exit -F arch=%s -S open,openat,openat2 -F path=%s/.ssh/%s -k %skey-read\n",
+				arch, home, k, decoy.PersistPrefix)
+		}
 	}
 	return []byte(b.String())
 }
