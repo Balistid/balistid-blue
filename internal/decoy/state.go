@@ -18,11 +18,14 @@ import (
 	"syscall"
 )
 
+// MaxStateBytes is the most of state.json the service reads; the installer checks its state against it first.
+const MaxStateBytes = 16 << 10
+
 // SchemaVersion is the major version of state.json this service reads.
 const SchemaVersion = 1
 
 const (
-	maxStateBytes        = 16 << 10
+	maxStateBytes        = MaxStateBytes
 	maxTopicBytes        = 128
 	maxPath              = 4096
 	minDecoys, maxDecoys = 3, 5 // ADR 0085 point 1
