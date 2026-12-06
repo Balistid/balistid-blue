@@ -1,6 +1,7 @@
 package decoy
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -145,5 +146,162 @@ func TestNetWaitOff(t *testing.T) {
 		if got := w.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
 			t.Fatalf("got %q", got)
 		}
+	}
+}
+
+// netRec is a connect record of pid (parent ppid) at event time at to fam addr:port, SOCKADDR as one object.
+func netRec(pid, ppid int, at, fam, addr, port string) string {
+	return fmt.Sprintf(`{"ID":"%s:2","SYSCALL":{"key":%q,"pid":%d,"ppid":%d},"SOCKADDR":{"SADDR":"{saddr_fam=%s laddr=%s lport=%s}"}}`,
+		at, NetKey, pid, ppid, fam, addr, port)
+}
+
+// The wait's bounds by event time: a connect before the alarm's record, or after the wait, is not named; one at either
+// bound is. A parent's or a stranger's pid, a list or an object SOCKADDR, a local socket and a record with no
+// SOCKADDR; a second read in the window is counted, not held; one more destination than the cap is "and 1 more".
+func TestNetWaitBounds(t *testing.T) {
+	if NetWait != 10*time.Second || maxNets != 3 {
+		t.Fatalf("NetWait %v, maxNets %d", NetWait, maxNets)
+	}
+	u := netUnit(t)
+	one := u.f.st.Decoys[0].Path
+	u.record(t, withPid(opened(t, one, "x"), 9, "100.0"))
+	u.record(t, withPid(opened(t, one, "x"), 9, "100.5"))
+	for _, r := range []string{
+		netRec(9, 1, "99.9", "inet", "10.0.0.9", "1"),  // before the alarm
+		netRec(9, 1, "110.1", "inet", "10.0.0.9", "2"), // after the wait
+		netRec(8, 9, "100.0", "inet", "10.0.0.1", "1"), // a child at the alarm's time
+		netRec(9, 1, "110.0", "inet", "10.0.0.2", "2"), // at the wait's end
+		netRec(7, 1, "101.0", "inet", "10.0.0.9", "3"), // a stranger
+		netRec(9, 1, "101.0", "local", "/run/x", "0"),  // a local socket
+		netRec(9, 1, "101.0", "inet", "10.0.0.2", "2"), // a repeat
+		fmt.Sprintf(`{"ID":"101.0:3","SYSCALL":{"key":%q,"pid":9,"ppid":1},"SOCKADDR":[{"SADDR":"{saddr_fam=inet laddr=10.0.0.3 lport=3}"}]}`, NetKey),
+		fmt.Sprintf(`{"ID":"101.0:4","SYSCALL":{"key":%q,"pid":9,"ppid":1}}`, NetKey),
+		netRec(9, 1, "102.0", "inet", "10.0.0.4", "4"),
+	} {
+		u.record(t, r)
+	}
+	u.clock.add(NetWait)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched; then connected to 10.0.0.1:1, 10.0.0.2:2, 10.0.0.3:3 and 1 more"}) {
+		t.Fatalf("got %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 1 more time"}) {
+		t.Fatalf("the second read: %q", got)
+	}
+}
+
+// The record's process id and time: one without either, or with an ID that is no time, goes out at once; a pid of 0
+// is a pid. A window that ended before a tick sent it goes out at once with its count.
+func TestNetWaitNeedsPidAndTime(t *testing.T) {
+	for _, c := range []struct{ record, want string }{
+		{`{"ID":"100.0:1","SYSCALL":{"key":"x"}}`, "at once"},
+		{`{"ID":"x:1","SYSCALL":{"key":"x","pid":9}}`, "at once"},
+		{`{"SYSCALL":{"key":"x","pid":9}}`, "at once"},
+		{`{"ID":"100.0:1","SYSCALL":{"key":"x","pid":null}}`, "at once"},
+		{`{"ID":"100.0:1","SYSCALL":{"key":"x","pid":0}}`, "waits"},
+	} {
+		u := netUnit(t)
+		var ev map[string]any
+		must(t, json.Unmarshal([]byte(c.record), &ev))
+		u.s.alarm(t.Context(), &u.s.decoys[0], "", ev)
+		got := u.out.take()
+		if (c.want == "at once") != (len(got) == 1) {
+			t.Errorf("%s: %q, want %s", c.record, got, c.want)
+		}
+	}
+	u := netUnit(t)
+	var ev map[string]any
+	must(t, json.Unmarshal([]byte(`{"ID":"100.0:1","SYSCALL":{"pid":9}}`), &ev))
+	u.s.decoys[0].suppressed = 2
+	u.s.decoys[0].last = u.clock.Now().Add(-wantSpacing)
+	u.s.alarm(t.Context(), &u.s.decoys[0], "", ev)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 3 more times"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Each edge alone: no connect leaves the message as it was; one destination has no "and"; an inet6 one is bracketed;
+// a connect exactly at the wait's end counts and one a millisecond after does not; an empty SOCKADDR list names
+// nothing; a waiting alarm of another process, or one not due yet, does not stop the others.
+func TestNetWaitEdges(t *testing.T) {
+	u := netUnit(t)
+	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
+	u.record(t, withPid(opened(t, one, "x"), 9, "100.0"))
+	u.record(t, withPid(opened(t, two, "x"), 8, "100.0"))
+	for _, r := range []string{
+		netRec(8, 1, "110.0", "inet", "10.0.0.1", "1"),
+		netRec(8, 1, "110.001", "inet", "10.0.0.2", "2"),
+		netRec(8, 1, "105.0", "inet6", "fe80::1", "22"),
+		fmt.Sprintf(`{"ID":"105.0:5","SYSCALL":{"key":%q,"pid":8,"ppid":1},"SOCKADDR":[]}`, NetKey),
+	} {
+		u.record(t, r)
+	}
+	u.clock.add(NetWait)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: decoy 2 touched; then connected to 10.0.0.1:1, [fe80::1]:22"}) {
+		t.Fatalf("got %q", got)
+	}
+	n := netUnit(t)
+	n.record(t, withPid(opened(t, n.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	n.clock.add(NetWait / 2)
+	n.record(t, withPid(opened(t, n.f.st.Decoys[1].Path, "x"), 8, "105.0"))
+	n.record(t, netRec(8, 1, "105.5", "inet", "10.0.0.3", "3"))
+	n.clock.add(NetWait / 2)
+	n.tick(t)
+	if got := n.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("first due: %q", got)
+	}
+	n.clock.add(NetWait / 2)
+	n.tick(t)
+	if got := n.out.take(); !same(got, []string{"shadow: decoy 2 touched; then connected to 10.0.0.3:3"}) {
+		t.Fatalf("second due: %q", got)
+	}
+}
+
+// When an alarm waits: any wait above zero, even 1 ns; exactly a spacing after the last message; one counted read
+// pending sends at once; an ID whose time overflows is no time.
+func TestNetWaitWhen(t *testing.T) {
+	ev := func(record string) map[string]any {
+		var m map[string]any
+		must(t, json.Unmarshal([]byte(record), &m))
+		return m
+	}
+	u := netUnit(t)
+	u.s.c.NetWait = time.Nanosecond
+	u.s.alarm(t.Context(), &u.s.decoys[0], "", ev(`{"ID":"100.0:1","SYSCALL":{"pid":9}}`))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("1 ns: sent at once %q", got)
+	}
+	u = netUnit(t)
+	u.s.decoys[0].last = u.clock.Now().Add(-wantSpacing)
+	u.s.alarm(t.Context(), &u.s.decoys[0], "", ev(`{"ID":"100.0:1","SYSCALL":{"pid":9}}`))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("a spacing after: sent at once %q", got)
+	}
+	u = netUnit(t)
+	u.s.decoys[0].suppressed, u.s.decoys[0].last = 1, u.clock.Now().Add(-wantSpacing)
+	u.s.alarm(t.Context(), &u.s.decoys[0], "", ev(`{"ID":"100.0:1","SYSCALL":{"pid":9}}`))
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 2 more times"}) {
+		t.Fatalf("one pending: %q", got)
+	}
+	u = netUnit(t)
+	u.s.alarm(t.Context(), &u.s.decoys[0], "", ev(`{"ID":"1e999:1","SYSCALL":{"pid":9}}`))
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("overflowing time: %q", got)
+	}
+}
+
+// A tick before any wait is over keeps every waiting alarm for the next.
+func TestNetWaitTickBeforeDue(t *testing.T) {
+	u := netUnit(t)
+	u.record(t, withPid(opened(t, u.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	u.record(t, withPid(opened(t, u.f.st.Decoys[1].Path, "x"), 8, "100.0"))
+	u.tick(t)
+	u.clock.add(NetWait)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched", "shadow: decoy 2 touched"}) {
+		t.Fatalf("got %q", got)
 	}
 }
