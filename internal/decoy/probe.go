@@ -90,8 +90,41 @@ func Probe(ctx context.Context, statePath string, owner Owner, nonce string, out
 			report += " " + strconv.Itoa(d.Number)
 		}
 	}
+	for _, t := range st.Persist {
+		probePersist(t, nonce)
+	}
 	if _, err := io.WriteString(out, report+"\n"); err != nil {
 		return fmt.Errorf("decoy: probe: %w", err)
 	}
 	return nil
 }
+
+// probePersist makes the failed attempt whose record proves t's rule attached (ADR 0097): a write-open of a file, a
+// new file in a tree, a read of a key. The user's files refuse the service, so each fails with EACCES; a path that
+// does not exist is skipped, as no attempt on it is recorded. One that succeeds leaves no proof, so the test fails; a
+// file it made is its own and goes.
+func probePersist(t PersistTarget, nonce string) {
+	if _, err := os.Lstat(t.Path); err != nil {
+		return
+	}
+	const flags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	switch t.Kind {
+	case "path":
+		if f, err := os.OpenFile(t.Path, os.O_WRONLY|os.O_APPEND|flags, 0); err == nil {
+			_ = f.Close() // nothing written
+		}
+	case "dir":
+		name := PersistProbeName(t.Path, nonce)
+		if f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|flags, 0o600); err == nil { //nolint:gosec // G304: the installer's target
+			_ = f.Close()
+			_ = os.Remove(name)
+		}
+	case "open":
+		if f, err := os.OpenFile(t.Path, os.O_RDONLY|flags, 0); err == nil {
+			_ = f.Close() // nothing read
+		}
+	}
+}
+
+// PersistProbeName is the file the daily test tries to make in a watched tree: the nonce makes it the test's alone.
+func PersistProbeName(dir, nonce string) string { return filepath.Join(dir, ".balistid-probe-"+nonce) }

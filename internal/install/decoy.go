@@ -88,7 +88,8 @@ type decoyPlan struct {
 	topic  bool // a topic is installed
 	rules  bool // rules are installed, the state's
 	loaded bool // the rules file is older than the last boot, which loaded it
-	// persist is the persistence rules for this home; persistSame: the installed file holds these bytes already.
+	// persist is the persistence rules for this home, made from targets; persistSame: the installed file holds them.
+	targets     []decoy.PersistTarget
 	persist     []byte
 	persistSame bool
 }
@@ -153,7 +154,8 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return fmt.Errorf("persistence rules: %w", err)
 	}
-	p.persist = persistRulesText(acct.Home, keys)
+	p.targets = persistTargets(acct.Home, keys)
+	p.persist = persistRulesText(p.targets)
 	var persistLoaded bool
 	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
@@ -429,6 +431,7 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
+	st.Persist = p.targets
 	if err := p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] }); err != nil {
 		return err
 	}
@@ -499,28 +502,42 @@ func sshKeys(home *os.Root) ([]string, error) {
 	return keys, nil
 }
 
-// persistRulesText is the persistence rules (ADR 0097) for the home: writes and attribute changes of the shell's
-// startup files, the user's unit directories and autostart entries and authorized_keys, and opens of the private keys
-// (perm=r would add every stat of them), one key per technique (decoy.PersistTechniques). -c first: a path that does
-// not exist stops no rule after it.
-func persistRulesText(home string, keys []string) []byte {
-	var b strings.Builder
-	b.WriteString("-c\n## Balistid Blue persistence in the home (ADR 0097), written by balistid-install; root's only.\n")
-	rule := func(field, p, perm, technique string) {
-		fmt.Fprintf(&b, "-a always,exit -F %s=%s/%s -F perm=%s -k %s%s\n", field, home, p, perm, decoy.PersistPrefix, technique)
+// persistTargets are the persistence rules' paths in the home (ADR 0097), one technique each
+// (decoy.PersistTechniques): the shell's startup files, the user's unit directories, autostart, authorized_keys and the
+// private keys. The rules and the daily test's state are both made from them.
+func persistTargets(home string, keys []string) []decoy.PersistTarget {
+	var t []decoy.PersistTarget
+	add := func(rel, technique, kind string) {
+		t = append(t, decoy.PersistTarget{Path: home + "/" + rel, Technique: technique, Kind: kind})
 	}
 	for _, rc := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"} {
-		rule("path", rc, "wa", "rc")
+		add(rc, "rc", "path")
 	}
 	for _, d := range []string{".config/systemd/user", ".config/systemd/user.control", ".local/share/systemd/user"} {
-		rule("dir", d, "wa", "unit")
+		add(d, "unit", "dir")
 	}
-	rule("dir", ".config/autostart", "wa", "autostart")
-	rule("path", ".ssh/authorized_keys", "wa", "authorized-keys")
+	add(".config/autostart", "autostart", "dir")
+	add(".ssh/authorized_keys", "authorized-keys", "path")
 	for _, k := range keys {
-		for _, arch := range []string{"b64", "b32"} {
-			fmt.Fprintf(&b, "-a always,exit -F arch=%s -S open,openat,openat2 -F path=%s/.ssh/%s -k %skey-read\n",
-				arch, home, k, decoy.PersistPrefix)
+		add(".ssh/"+k, "key-read", "open")
+	}
+	return t
+}
+
+// persistRulesText is the targets' rules: writes and attribute changes of a path or a tree, and an open of either ABI
+// for a key (perm=r would add every stat of it). -c first: a path that does not exist stops no rule after it.
+func persistRulesText(targets []decoy.PersistTarget) []byte {
+	var b strings.Builder
+	b.WriteString("-c\n## Balistid Blue persistence in the home (ADR 0097), written by balistid-install; root's only.\n")
+	for _, t := range targets {
+		key := decoy.PersistPrefix + t.Technique
+		switch t.Kind {
+		case "open":
+			for _, arch := range []string{"b64", "b32"} {
+				fmt.Fprintf(&b, "-a always,exit -F arch=%s -S open,openat,openat2 -F path=%s -k %s\n", arch, t.Path, key)
+			}
+		default:
+			fmt.Fprintf(&b, "-a always,exit -F %s=%s -F perm=wa -k %s\n", t.Kind, t.Path, key)
 		}
 	}
 	return []byte(b.String())

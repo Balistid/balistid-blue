@@ -231,8 +231,11 @@ func TestDecoyFirstInstall(t *testing.T) {
 	want[filepath.Join(h.cfg.Root, decoyRules)] = entryOf(0o640, s.uid, s.gid, rules)
 	persist := readFile(t, h, persistRules)
 	want[filepath.Join(h.cfg.Root, persistRules)] = entryOf(0o640, s.uid, s.gid, persist)
-	if string(persist) != string(persistRulesText(fakeHome, nil)) {
+	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil))) {
 		t.Errorf("persistence rules %q", persist)
+	}
+	if !slices.Equal(st.Persist, persistTargets(fakeHome, nil)) {
+		t.Errorf("the state's persistence targets %+v, not the rules'", st.Persist)
 	}
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)

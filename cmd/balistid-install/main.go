@@ -36,10 +36,11 @@ func decoyMessage(rulesLoaded bool) string {
 	return decoyDone
 }
 
-// decoyTraverse is the command that gives the service traverse on home. Root never changes the home's permissions, so
-// no change racing the install can widen them; the home's owner runs it (ADR 0087 point 1).
+// decoyTraverse is the command that gives the service traverse on home, and on its .ssh for the daily test's proof of
+// the authorized_keys and key rules (ADR 0097). Root never changes the home's permissions, so no change racing the
+// install can widen them; the home's owner runs it (ADR 0087 point 1).
 func decoyTraverse(home string) string {
-	return "as the home's owner, without root: setfacl -m u:balistid-decoy:--x " + home
+	return "as the home's owner, without root: setfacl -m u:balistid-decoy:--x " + home + " " + home + "/.ssh"
 }
 
 // installers are the install package's entry points. A test replaces them to reach what run prints after each

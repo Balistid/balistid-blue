@@ -1,0 +1,175 @@
+package decoy
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// persistProofRec is Laurel's record of the probe's attempt on a persistence target: its key, the attempt's name, the
+// nonce in the title, by uid, with success.
+func persistProofRec(technique, name, nonce string, uid int, success string) string {
+	return fmt.Sprintf(`{"ID":"1796555312.136:433","SYSCALL":{"syscall":257,"success":%q,"uid":%d,"key":%q,"exe":%q},`+
+		`"PATH":[{"item":0,"name":%q,"nametype":"NORMAL"}],"PROCTITLE":{"ARGV":[%q,"probe",%q]}}`,
+		success, uid, PersistPrefix+technique, bin, name, bin, nonce)
+}
+
+// persistUnit is a unit whose state names a present file, a present tree and an absent file as persistence targets,
+// and whose probe makes the proofs for those prove names; skip leaves one out.
+func persistUnit(t *testing.T, skip string) (*unit, []PersistTarget) {
+	t.Helper()
+	u := newUnit(t)
+	home := filepath.Join(u.f.dir, "home")
+	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
+	writeFile(t, rc, "", 0o600)
+	must(t, os.Mkdir(tree, 0o700))
+	targets := []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {filepath.Join(home, ".zlogin"), "rc", "path"}}
+	u.s.c.State.Persist = targets
+	decoys := u.onExec
+	u.onExec = func(nonce string) error {
+		for _, p := range []struct{ technique, name string }{{"rc", rc}, {"autostart", PersistProbeName(tree, nonce)}} {
+			if p.technique != skip {
+				u.record(t, persistProofRec(p.technique, p.name, nonce, serviceUID, "no"))
+			}
+		}
+		return decoys(nonce)
+	}
+	return u, targets
+}
+
+// The daily test passes only with a refused attempt's record on every present target; an absent one is expected to
+// leave none. A missing proof fails the test by the target's technique and number, never its path.
+func TestDailyTestProvesEachPersistenceTarget(t *testing.T) {
+	u, _ := persistUnit(t, "")
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("all proofs: %q", got)
+	}
+	v, _ := persistUnit(t, "autostart")
+	v.startTest(t)
+	v.clock.add(wantWait)
+	v.tick(t)
+	if got := v.out.take(); len(got) != 1 || !strings.HasSuffix(got[0], " persistence autostart 2 rule not seen (restarted)") {
+		t.Fatalf("a missing proof: %q", got)
+	}
+}
+
+// A proof counts only from the service's uid, with the nonce, refused, under the target's key and name.
+func TestPersistenceProofIsExact(t *testing.T) {
+	for name, wrong := range map[string]func(rc, nonce string) string{
+		"another uid":  func(rc, nonce string) string { return persistProofRec("rc", rc, nonce, serviceUID+1, "no") },
+		"succeeded":    func(rc, nonce string) string { return persistProofRec("rc", rc, nonce, serviceUID, "yes") },
+		"no nonce":     func(rc, _ string) string { return persistProofRec("rc", rc, strings.Repeat("0", 32), serviceUID, "no") },
+		"another key":  func(rc, nonce string) string { return persistProofRec("unit", rc, nonce, serviceUID, "no") },
+		"another name": func(rc, nonce string) string { return persistProofRec("rc", rc+"x", nonce, serviceUID, "no") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, targets := persistUnit(t, "rc")
+			decoys := u.onExec
+			u.onExec = func(nonce string) error {
+				u.record(t, wrong(targets[0].Path, nonce))
+				return decoys(nonce)
+			}
+			u.startTest(t)
+			u.clock.add(wantWait)
+			u.tick(t)
+			got := u.out.take()
+			if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, "persistence rc 1 rule not seen") }) {
+				t.Fatalf("got %q", got)
+			}
+		})
+	}
+}
+
+// The service's own persistence records are proofs or dropped, never a persistence alert.
+func TestOwnPersistenceRecordIsNoAlert(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistProofRec("rc", "/x", strings.Repeat("a", 32), serviceUID, "no"))
+	if got := u.out.take(); got != nil {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A target the service cannot reach (its traverse ACL gone) fails the test by name and number.
+func TestPersistenceTargetUnreachableFailsTheTest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reaches every path")
+	}
+	u, targets := persistUnit(t, "")
+	locked := filepath.Join(u.f.dir, "locked")
+	must(t, os.Mkdir(locked, 0o700))
+	u.s.c.State.Persist = append(targets, PersistTarget{filepath.Join(locked, "authorized_keys"), "authorized-keys", "path"})
+	must(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	u.startTest(t)
+	u.clock.add(wantWait)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (acl)") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The probe's child attempts each present target and leaves nothing: a file opened for writing is closed unwritten, a
+// file made in a writable tree goes, an absent target is skipped.
+func TestProbePersistLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	rc, tree, key := filepath.Join(dir, "rc"), filepath.Join(dir, "tree"), filepath.Join(dir, "id")
+	writeFile(t, rc, "keep\n", 0o600)
+	writeFile(t, key, "key\n", 0o600)
+	must(t, os.Mkdir(tree, 0o700))
+	nonce := strings.Repeat("b", 32)
+	for _, tt := range []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"},
+		{filepath.Join(dir, "absent"), "rc", "path"}} {
+		probePersist(tt, nonce)
+	}
+	if b, err := os.ReadFile(rc); err != nil || string(b) != "keep\n" {
+		t.Fatalf("rc %q, %v", b, err)
+	}
+	entries, err := os.ReadDir(tree)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("tree holds %v, %v", entries, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "absent")); !os.IsNotExist(err) {
+		t.Fatalf("an absent target was made: %v", err)
+	}
+}
+
+// The state takes persistence targets only as clean absolute paths, once each, of a known technique and kind.
+func TestStatePersistTargets(t *testing.T) {
+	f := newFixture(t)
+	ok := []PersistTarget{{"/h/.zshrc", "rc", "path"}, {"/h/.config/autostart", "autostart", "dir"}, {"/h/.ssh/id_x", "key-read", "open"}}
+	for name, c := range map[string]struct {
+		targets []PersistTarget
+		ok      bool
+	}{
+		"valid":             {ok, true},
+		"repeated":          {append(slices.Clone(ok), ok[0]), false},
+		"a decoy's path":    {[]PersistTarget{{f.st.Decoys[0].Path, "rc", "path"}}, false},
+		"unknown technique": {[]PersistTarget{{"/h/x", "cron", "path"}}, false},
+		"unknown kind":      {[]PersistTarget{{"/h/x", "rc", "glob"}}, false},
+		"relative":          {[]PersistTarget{{"h/x", "rc", "path"}}, false},
+		"too many":          {manyTargets(maxPersistTargets + 1), false},
+		"at the cap":        {manyTargets(maxPersistTargets), true},
+	} {
+		st := f.st
+		st.Persist = c.targets
+		b, err := json.Marshal(st)
+		must(t, err)
+		if _, err := decodeState(b); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func manyTargets(n int) []PersistTarget {
+	var t []PersistTarget
+	for i := range n {
+		t = append(t, PersistTarget{fmt.Sprintf("/h/f%d", i), "rc", "path"})
+	}
+	return t
+}

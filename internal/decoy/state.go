@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 )
 
@@ -44,13 +45,26 @@ type Decoy struct {
 	CtimeNsec int64 `json:"ctime_nsec"`
 }
 
-// State is what the installer leaves the service in state.json: the decoys, the test decoy's path and inode.
+// State is what the installer leaves the service in state.json: the decoys, the test decoy's path and inode, and the
+// persistence rules' targets the daily test proves (ADR 0097).
 type State struct {
-	SchemaVersion int     `json:"schema_version"`
-	Decoys        []Decoy `json:"decoys"`
-	TestPath      string  `json:"test_path"`
-	TestIno       uint64  `json:"test_ino"`
+	SchemaVersion int             `json:"schema_version"`
+	Decoys        []Decoy         `json:"decoys"`
+	TestPath      string          `json:"test_path"`
+	TestIno       uint64          `json:"test_ino"`
+	Persist       []PersistTarget `json:"persist,omitempty"`
 }
+
+// PersistTarget is one persistence rule's path: Kind "path" (a file, write or attribute change), "dir" (a tree) or
+// "open" (a private key's open), under the rule's technique key.
+type PersistTarget struct {
+	Path      string `json:"path"`
+	Technique string `json:"technique"`
+	Kind      string `json:"kind"`
+}
+
+// maxPersistTargets bounds the targets: eight startup files, three unit directories, autostart, authorized_keys, keys.
+const maxPersistTargets = 32
 
 // Owner is who may own the installer's files: the uid, root on the host, and the group, the service's own.
 type Owner struct{ UID, GID int }
@@ -113,6 +127,18 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: decoy %d: no ctime, or nanoseconds not 0 to 999999999", d.Number)
 		}
 		numbers[d.Number], paths[d.Path], inodes[d.Ino] = true, true, true
+	}
+	if len(s.Persist) > maxPersistTargets {
+		return State{}, fmt.Errorf("decoy: state: %d persistence targets, at most %d", len(s.Persist), maxPersistTargets)
+	}
+	for i, t := range s.Persist {
+		switch {
+		case !plainPath(t.Path) || paths[t.Path]:
+			return State{}, fmt.Errorf("decoy: state: persistence target %d: path not clean and absolute, or repeated", i)
+		case !slices.Contains(PersistTechniques, t.Technique) || !slices.Contains([]string{"path", "dir", "open"}, t.Kind):
+			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
+		}
+		paths[t.Path] = true
 	}
 	return s, nil
 }
