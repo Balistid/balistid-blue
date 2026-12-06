@@ -46,14 +46,14 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 ## Consequences
 
 - The maintainer's own edits alarm; the message's program and parent are the only hint and both can be forged.
-- `dir=` and `path=` need absolute paths when loaded, so a project's agent settings and git hooks (written freely
-  inside the lab's sandboxes) are not watched; cron is left out (PAM refuses the user's crontab on the host).
-- A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall,
-  and the installer says a restart suffices only when the last boot loaded both files.
-- A renamed ancestor unhooks a rule silently until the next daily test fails on it, up to a day later (pilot runs 6, 7:
-  a refused attempt is recorded on an attached rule, never on an unhooked one). A target absent at the test is not
-  proven, as no attempt on it is recorded; its creation still is. Without traverse on `~/.ssh` those tests fail.
+- Rules need absolute paths: a project's agent settings and git hooks are unwatched; cron is out (PAM refuses it). A
+  changed rules file loads at the next boot (`-e 2`); a new key waits for a reinstall.
+- Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
+  fails the next daily test. For `dir=` targets an actor who studies the rules still gets past: move the tree's
+  ancestor, plant a new tree, and keep it absent while the test runs at its fixed hour (an absent target is skipped,
+  not failed) or until a reboot reattaches the rule to the planted tree. Proposed shape: `path=` rules on each
+  ancestor between the home and a tree. A test shows only whether a rule is attached now, never a write made while
+  it was not. Traverse on `~/.ssh` lets the service's uid open its world-readable files (`*.pub`, `known_hosts`,
+  `config`); a `~/.ssh` made after the install has no ACL and fails the test until `setfacl` again.
 - Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
-  Two programs sharing their first 77 bytes share a window and a name.
-- Persistence messages carry a program path, which `acceptance/4.toml`'s `message_carries_path` counts for decoy
-  messages only: this change merges after that week.
+  Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.

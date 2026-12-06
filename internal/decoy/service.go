@@ -439,7 +439,7 @@ func (s *service) explain(ev map[string]any, technique string) string {
 
 // sizeChange is the file's size against the last one seen for a "path" target, or its size for a file in a tree.
 func (s *service) sizeChange(name, kind string) string {
-	fi, err := os.Lstat(name)
+	fi, err := os.Lstat(name) //nolint:gosec // G703: a stat of the record's cleaned name inside a target
 	if err != nil || !fi.Mode().IsRegular() || kind == "open" {
 		return ""
 	}
