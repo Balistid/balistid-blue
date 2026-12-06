@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -126,7 +127,7 @@ func TestPersistenceEndedWindowsAreReused(t *testing.T) {
 // tells. The rules' load at boot and a watch following a replaced file are no alarm.
 func TestPersistenceRuleRemovedIsSent(t *testing.T) {
 	change := func(op, technique string) string {
-		return fmt.Sprintf(`{"ID":"1796555036.371:177","CONFIG_CHANGE":{"auid":"unset","op":%q,"key":%q,"list":4,"res":1}}`,
+		return fmt.Sprintf(`{"ID":"1796555036.371:177","CONFIG_CHANGE":[{"auid":"unset","op":%q,"key":%q,"list":4,"res":1}]}`,
 			op, PersistPrefix+technique)
 	}
 	u := newUnit(t)
@@ -278,7 +279,7 @@ func TestPersistenceIsLogged(t *testing.T) {
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
-	u.record(t, `{"ID":"1.2:3","CONFIG_CHANGE":{"op":"remove_rule","key":"`+PersistPrefix+`unit"}}`)
+	u.record(t, `{"ID":"1.2:3","CONFIG_CHANGE":[{"op":"remove_rule","key":"`+PersistPrefix+`unit"}]}`)
 	want := []string{
 		`"msg":"decoy: persistence","rule_version":"` + ruleVersion + `","technique":"rc","exe":"/usr/bin/bash","parent":"/usr/bin/zsh"`,
 		`"msg":"decoy: persistence rule removed","rule_version":"` + ruleVersion + `","technique":"unit"`,
@@ -334,4 +335,36 @@ func TestPersistenceReuseTakesOnlyEndedEmptyOwnWindows(t *testing.T) {
 			t.Fatalf("%d windows, last %q", len(u.s.persist), got[len(got)-1])
 		}
 	})
+}
+
+// The pilot's record (#360, run 6) of `mv ~/.ssh` removing two rules at once, as Laurel wrote it: CONFIG_CHANGE a list,
+// op glued into ses by the kernel's text. Both removals are sent; a decoy key in the list is no persistence removal.
+func TestPersistenceRuleRemovedFromThePilotsRecord(t *testing.T) {
+	line, err := os.ReadFile("testdata/persist-rule-removed.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := newUnit(t)
+	u.record(t, strings.TrimSpace(string(line)))
+	want := []string{"shadow: persistence rule removed key-read", "shadow: persistence rule removed authorized-keys"}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for _, tc := range []struct {
+		items string
+		want  []string
+	}{
+		{`[{"ses":"1op=remove_rule","key":"` + auditKey + `"}]`, nil},
+		{`[{"ses":"1op=add_rule","key":"` + PersistPrefix + `rc"}]`, nil},
+		{`[{"ses":"1","op":"remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"rc"}},
+		{`{"op":"remove_rule","key":"` + PersistPrefix + `rc"}`, nil},
+	} {
+		ev := map[string]any{}
+		if err := json.Unmarshal([]byte(`{"CONFIG_CHANGE":`+tc.items+`}`), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if got := removedRules(ev); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.items, got, tc.want)
+		}
+	}
 }

@@ -88,6 +88,14 @@ type pending struct {
 	seen   bool
 	proofs []detect.Rule // per decoy: the probe's own attempt to open it, which proves its rule is loaded
 	proven []bool
+	// persist: per persistence target present at the start, the probe's failed attempt that proves its rule attached
+	persist []persistProof
+}
+
+type persistProof struct {
+	label  string
+	rule   detect.Rule
+	proven bool
 }
 
 type service struct {
@@ -285,9 +293,15 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 		return
 	}
-	if technique, ok := removedRule(ev); ok {
-		slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
-		s.touched(ctx, s.persistWindow(technique, persistLabel+"rule removed "+technique), "")
+	if _, ok := persistKey(ev); ok && (detect.Rule{Leaves: []detect.Leaf{uidLeaf(s.c.UID)}}).Holds(ev) {
+		s.persistProof(ctx, ev)
+		return
+	}
+	if removed := removedRules(ev); removed != nil {
+		for _, technique := range removed {
+			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
+			s.touched(ctx, s.persistWindow(technique, persistLabel+"rule removed "+technique), "")
+		}
 		return
 	}
 	if technique, ok := persistKey(ev); ok {
@@ -322,15 +336,25 @@ func persistKey(ev map[string]any) (string, bool) {
 	return techniqueOf(key)
 }
 
-// removedRule is the technique of a persistence rule the kernel removed: a move of a watched path's parent drops its
-// path= rules even under -e 2, and leaves only this record. Adds at boot and watch updates are no alarm.
-func removedRule(ev map[string]any) (string, bool) {
-	cc, _ := ev["CONFIG_CHANGE"].(map[string]any)
-	if op, _ := cc["op"].(string); op != "remove_rule" {
-		return "", false
+// removedRules are the techniques of the persistence rules the kernel removed in one record: a move of a watched
+// path's parent drops its path= rules even under -e 2 and leaves only this record. Laurel writes CONFIG_CHANGE as a
+// list, and the kernel's text of this one lacks the space before op=, so op arrives inside ses. Adds at boot and watch
+// updates are no alarm.
+func removedRules(ev map[string]any) []string {
+	items, _ := ev["CONFIG_CHANGE"].([]any)
+	var techniques []string
+	for _, it := range items {
+		cc, _ := it.(map[string]any)
+		op, _ := cc["op"].(string)
+		if ses, ok := cc["ses"].(string); ok && op == "" {
+			_, op, _ = strings.Cut(ses, "op=")
+		}
+		key, _ := cc["key"].(string)
+		if t, ok := techniqueOf(key); ok && op == "remove_rule" {
+			techniques = append(techniques, t)
+		}
 	}
-	key, _ := cc["key"].(string)
-	return techniqueOf(key)
+	return techniques
 }
 
 // techniqueOf is the technique a persistence key names. Laurel joins a second key after the first with \x01.
@@ -344,6 +368,20 @@ func techniqueOf(key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// persistProof takes a persistence record of the service's own uid: the probe's proof during a test, never an alert.
+func (s *service) persistProof(ctx context.Context, ev map[string]any) {
+	if s.test != nil {
+		for i := range s.test.persist {
+			if p := &s.test.persist[i]; !p.proven && p.rule.Holds(ev) {
+				p.proven = true
+				slog.InfoContext(ctx, "decoy: persistence rule seen", "rule_version", ruleVersion, "target", p.label)
+				return
+			}
+		}
+	}
+	slog.InfoContext(ctx, "decoy: a persistence record of the service's own uid outside its proofs", "rule_version", ruleVersion)
 }
 
 // persisted counts a persistence record in the window of its technique and exe. Nothing passes by exe: a user's own
@@ -541,7 +579,7 @@ func (s *service) tick(ctx context.Context) {
 	}
 	s.flush(ctx, now)
 	if s.test != nil {
-		if s.test.seen && !slices.Contains(s.test.proven, false) || now.Sub(s.test.start) >= testWait {
+		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
 		}
 		return
@@ -579,6 +617,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 			uidLeaf(s.c.UID), detect.Leaf{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"})
 		t.proofs = append(t.proofs, r)
 	}
+	t.persist, t.causes = persistProofs(s.c.State.Persist, nonce, s.c.UID), append(t.causes, persistUnreachable(s.c.State.Persist)...)
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
@@ -605,6 +644,43 @@ func (s *service) start(ctx context.Context, now time.Time) {
 		slog.WarnContext(ctx, "decoy: readable by the service", "rule_version", ruleVersion, "decoy", n)
 		t.causes = append(t.causes, fmt.Sprintf("decoy %d readable", n))
 	}
+}
+
+// persistProofs are the proofs the probe's attempts on the present targets make: the target's key, the attempt's
+// name, the nonce in the title, the service's uid and a refusal. An absent target makes no record, so none is expected.
+func persistProofs(targets []PersistTarget, nonce string, uid int) []persistProof {
+	var proofs []persistProof
+	for i, t := range targets {
+		if _, err := os.Lstat(t.Path); err != nil {
+			continue
+		}
+		name := t.Path
+		if t.Kind == "dir" {
+			name = PersistProbeName(t.Path, nonce)
+		}
+		proofs = append(proofs, persistProof{label: fmt.Sprintf("persistence %s %d", t.Technique, i+1), rule: detect.Rule{
+			All: true, Leaves: []detect.Leaf{
+				{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: PersistPrefix + t.Technique}, nameLeaf(name),
+				{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}, uidLeaf(uid),
+				{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"}}}})
+	}
+	return proofs
+}
+
+// persistUnreachable are the targets the service cannot reach: its traverse ACL on the home or ~/.ssh is gone.
+func persistUnreachable(targets []PersistTarget) []string {
+	var causes []string
+	for i, t := range targets {
+		if _, err := os.Lstat(t.Path); errors.Is(err, syscall.EACCES) {
+			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (acl)", t.Technique, i+1))
+		}
+	}
+	return causes
+}
+
+// persistProven reports whether every persistence proof came.
+func (t *pending) persistProven() bool {
+	return !slices.ContainsFunc(t.persist, func(p persistProof) bool { return !p.proven })
 }
 
 // changed is why the decoy is no longer the regular file of the same device, inode, owner and ctime, or "". Both
@@ -636,6 +712,11 @@ func (s *service) finish(ctx context.Context) {
 	for i, ok := range t.proven {
 		if !ok {
 			causes = append(causes, fmt.Sprintf("decoy %d rule not seen", s.decoys[i].number))
+		}
+	}
+	for _, p := range t.persist {
+		if !p.proven {
+			causes = append(causes, p.label+" rule not seen")
 		}
 	}
 	for _, g := range s.gaps {

@@ -25,9 +25,13 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": the program and the parent
    are Laurel's `exe` and `SPAWNED_BY.exe`, printable ASCII, at most 80 bytes. One ten-minute window per technique
    and program, counted and resumed like a decoy's; at most 12, an ended empty one reused, then one shared per technique.
-   A `CONFIG_CHANGE` that removes a persistence rule is "shadow: persistence rule removed <technique>".
+   A `CONFIG_CHANGE` that removes a persistence rule is "shadow: persistence rule removed <technique>" (Laurel writes
+   it as a list, and the kernel's text glues `op=` into `ses`, pilot run 6).
 3. Nothing passes by program, a key read by ssh or git neither: a process chooses its exe and its parent (ADR 0090).
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
+5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
+   target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
+   targets; the printed `setfacl` gives traverse on `~/.ssh` too, for authorized_keys and the keys.
 
 ## Alternatives considered
 
@@ -44,10 +48,9 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   inside the lab's sandboxes) are not watched; cron is left out (PAM refuses the user's crontab on the host).
 - A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall,
   and the installer says a restart suffices only when the last boot loaded both files.
-- Bound (HIGH, for the gate): it covers an actor who does not study the rules; a renamed ancestor of a watched path
-  or a path absent at boot is silent, and the daily test proves the decoys' rules only. The kernel does not say which
-  inode a `dir=` rule tagged, so no inode check closes it; extending the daily probe with a failed write-open on each
-  watched path would.
+- A renamed ancestor unhooks a rule silently until the next daily test fails on it, up to a day later (pilot runs 6, 7:
+  a refused attempt is recorded on an attached rule, never on an unhooked one). A target absent at the test is not
+  proven, as no attempt on it is recorded; its creation still is. Without traverse on `~/.ssh` those tests fail.
 - Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
   Two programs sharing their first 77 bytes share a window and a name.
 - Persistence messages carry a program path, which `acceptance/4.toml`'s `message_carries_path` counts for decoy

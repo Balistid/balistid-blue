@@ -16,7 +16,7 @@ import (
 // The rules: -c first; writes and attribute changes of the shell's startup files, the user's units, autostart entries
 // and authorized_keys, and opens of each private key, every line under its technique's key.
 func TestPersistRulesText(t *testing.T) {
-	lines := strings.Split(strings.TrimSuffix(string(persistRulesText(fakeHome, []string{"id_ed25519", "id_rsa"})), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(string(persistRulesText(persistTargets(fakeHome, []string{"id_ed25519", "id_rsa"}))), "\n"), "\n")
 	if lines[0] != "-c" || !strings.HasPrefix(lines[1], "## ") {
 		t.Fatalf("head %q", lines[:2])
 	}
