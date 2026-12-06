@@ -41,6 +41,8 @@ const NetKey = auditKey + "-net"
 const (
 	NetWait = 10 * time.Second
 	maxNets = 3
+	// maxWaiting bounds the alarms waiting at once; one more goes out at once, naming no connect.
+	maxWaiting = 16
 )
 
 // PersistTechniques are the keys' suffixes, in the order the installer writes them.
@@ -303,6 +305,9 @@ func testRule(path string, ino uint64, nonce string) detect.Rule {
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
+	if len(s.waiting) > 0 { // each line, not each tick: a flood of lines must not hold a due alarm (Codex on #363)
+		s.deliver(ctx, s.c.Now())
+	}
 	if !bytes.Contains(line, marker) {
 		return
 	}
@@ -887,7 +892,7 @@ var saddr = regexp.MustCompile(`saddr_fam=(inet6?) laddr=(\S+) lport=(\d+)`)
 func (s *service) alarm(ctx context.Context, d *watched, note string, ev map[string]any) {
 	pid, at := field(ev, "pid"), eventTime(ev)
 	now := s.c.Now()
-	if s.c.NetWait <= 0 || pid == "" || at == 0 || now.Sub(d.last) < spacing || d.suppressed > 0 {
+	if s.c.NetWait <= 0 || pid == "" || at == 0 || now.Sub(d.last) < spacing || d.suppressed > 0 || len(s.waiting) >= maxWaiting {
 		s.touched(ctx, d, note)
 		return
 	}
@@ -937,8 +942,9 @@ func (s *service) deliver(ctx context.Context, now time.Time) {
 				text += fmt.Sprintf(" and %d more", w.more)
 			}
 		}
-		if !s.send(ctx, text) {
-			w.d.suppressed++ // sent again at the window's end, by flush, without its connects
+		if !s.send(ctx, text) { // tried again a spacing later with its connects; the cursor owes it meanwhile
+			w.due = now.Add(spacing)
+			kept = append(kept, w)
 		}
 	}
 	s.waiting = kept

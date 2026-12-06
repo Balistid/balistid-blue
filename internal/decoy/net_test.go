@@ -108,8 +108,8 @@ func TestNetWaitWindowAndCap(t *testing.T) {
 	}
 }
 
-// A second read within the window is counted as before, not held; a failed send of a waiting message is owed and
-// flushed at the window's end; a waiting message is in the cursor's held counts.
+// A second read within the window is counted as before, not held; a failed send of a waiting message is tried again
+// a spacing later, the count apart; a waiting message is in the cursor's held counts.
 func TestNetWaitKeepsTheWindowsAndWhatIsOwed(t *testing.T) {
 	u := netUnit(t)
 	one := u.f.st.Decoys[0].Path
@@ -130,8 +130,61 @@ func TestNetWaitKeepsTheWindowsAndWhatIsOwed(t *testing.T) {
 	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 2 more times"}) {
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched 1 more time", "shadow: decoy 1 touched"}) {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A failed send keeps its connects: the retry names them (Codex MED on #363).
+func TestNetWaitRetryKeepsConnects(t *testing.T) {
+	u := netUnit(t)
+	u.record(t, withPid(opened(t, u.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	u.record(t, netRec(9, 1, "101.0", "inet", "203.0.113.8", "443"))
+	u.out.fail = true
+	u.clock.add(NetWait)
+	u.tick(t)
+	u.out.fail = false
+	u.out.take()
+	u.clock.add(wantSpacing - time.Second)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("retried before a spacing: %q", got)
+	}
+	u.clock.add(time.Second)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched; then connected to 203.0.113.8:443"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A due alarm goes out while lines keep coming, before any tick (Codex HIGH on #363).
+func TestNetWaitDeliversDuringAFlood(t *testing.T) {
+	u := netUnit(t)
+	u.record(t, withPid(opened(t, u.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	u.clock.add(NetWait)
+	for i := range 3 {
+		u.record(t, netRec(7, 1, fmt.Sprintf("10%d.0", i), "inet", "10.0.0.1", "1"))
+	}
+	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("during the flood: %q", got)
+	}
+}
+
+// Past maxWaiting alarms waiting, one more goes out at once and the list stays bounded.
+func TestNetWaitCap(t *testing.T) {
+	if maxWaiting != 16 {
+		t.Fatalf("maxWaiting %d", maxWaiting)
+	}
+	n := netUnit(t)
+	for i := range maxWaiting {
+		n.s.waiting = append(n.s.waiting, netWait{d: &n.s.unmatched, pid: fmt.Sprint(i), due: n.clock.Now().Add(time.Hour)})
+	}
+	n.record(t, withPid(opened(t, n.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	if got := n.out.take(); !same(got, []string{"shadow: decoy 1 touched"}) {
+		t.Fatalf("past the cap: %q", got)
+	}
+	if len(n.s.waiting) != maxWaiting {
+		t.Fatalf("waiting %d", len(n.s.waiting))
 	}
 }
 
