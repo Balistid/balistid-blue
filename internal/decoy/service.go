@@ -957,7 +957,7 @@ func field(ev map[string]any, name string) string {
 func eventTime(ev map[string]any) float64 {
 	id, _ := ev["ID"].(string)
 	t, _, _ := strings.Cut(id, ":")
-	f, err := strconv.ParseFloat(t, 64)
+	f, err := json.Number(t).Float64()
 	if err != nil {
 		return 0
 	}
