@@ -66,7 +66,9 @@ const (
 	// decoyRulesName is the decoy component's generated rules in rulesDir. It sorts before balistid.rules: the kernel
 	// lets the rule loaded first win, so the decoys' rules beat the never rules for the ledger and relay.
 	decoyRulesName = "00-balistid-decoy.rules"
-	auditdConf     = "etc/audit/auditd.conf"
+	// persistRulesName sorts after the decoys' and before balistid.rules, whose never rules it must precede too.
+	persistRulesName = "01-balistid-persist.rules"
+	auditdConf       = "etc/audit/auditd.conf"
 	// auditdOrig keeps the auditd.conf the first install replaced, for the uninstall.
 	auditdOrig = signersDir + "/auditd.conf.orig"
 	ledgerKey  = signersDir + "/ledger-key"

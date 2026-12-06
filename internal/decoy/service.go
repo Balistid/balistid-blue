@@ -24,6 +24,23 @@ import (
 // auditKey is the key of the decoy audit rules the installer writes (ADR 0085 point 1).
 const auditKey = "balistid-decoy"
 
+// PersistPrefix begins the keys of the persistence rules the installer writes beside the decoys' (ADR 0097), one key
+// per technique after it. It begins with auditKey, so the follower's marker passes these lines and their gaps too.
+const PersistPrefix = auditKey + "-persist-"
+
+// PersistTechniques are the keys' suffixes, in the order the installer writes them.
+var PersistTechniques = []string{"rc", "unit", "autostart", "authorized-keys", "key-read"}
+
+const (
+	// maxPersist bounds the windows of distinct technique and exe; the rest share persistOther, as the exe is the
+	// writer's to choose (T20).
+	maxPersist   = 16
+	persistOther = "persistence by other programs"
+	persistLabel = "persistence "
+	// maxShown caps a program path in a message: the record carries what the process chose.
+	maxShown = 80
+)
+
 const (
 	// spacing is the least time between two messages for one decoy; the next carries the reads held back.
 	spacing = 10 * time.Minute
@@ -78,6 +95,7 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	gapWins   []watched // one per cause seen, of the four a gap has
+	persist   []watched // one per technique and exe seen, up to maxPersist and persistOther
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -267,6 +285,10 @@ func (s *service) record(ctx context.Context, line []byte) {
 		}
 		return
 	}
+	if technique, ok := persistKey(ev); ok {
+		s.persisted(ctx, ev, technique)
+		return
+	}
 	matched, note := false, ""
 	if dialogRule.Holds(ev) {
 		note = dialogNote
@@ -286,6 +308,70 @@ func (s *service) record(ctx context.Context, line []byte) {
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		s.touched(ctx, &s.unmatched, "")
 	}
+}
+
+// persistKey is the technique of a persistence rule's record. Laurel joins a second key after the first with \x01.
+func persistKey(ev map[string]any) (string, bool) {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	key, _ := sc["key"].(string)
+	for k := range strings.SplitSeq(key, "\x01") {
+		if t, ok := strings.CutPrefix(k, PersistPrefix); ok {
+			if !slices.Contains(PersistTechniques, t) {
+				t = "unknown"
+			}
+			return t, true
+		}
+	}
+	return "", false
+}
+
+// persisted counts a persistence record in the window of its technique and exe. Nothing passes by exe: a user's own
+// edit alarms like a planted one and is told apart only by the program and its parent the message names, since a
+// process can choose both (dialogRule).
+func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	exe, _ := sc["exe"].(string)
+	parent := "?"
+	if by, ok := sc["SPAWNED_BY"].(map[string]any); ok {
+		if p, ok := by["exe"].(string); ok {
+			parent = shown(p)
+		}
+	}
+	label := persistLabel + technique + " by " + shown(exe)
+	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", shown(exe), "parent", parent)
+	s.touched(ctx, s.persistWindow(label), " (from "+parent+")")
+}
+
+// persistWindow is label's window, a new one while fewer than maxPersist exist, else the shared one.
+func (s *service) persistWindow(label string) *watched {
+	if i := slices.IndexFunc(s.persist, func(w watched) bool { return w.label == label }); i >= 0 {
+		return &s.persist[i]
+	}
+	if len(s.persist) >= maxPersist {
+		label = persistOther
+		if i := slices.IndexFunc(s.persist, func(w watched) bool { return w.label == label }); i >= 0 {
+			return &s.persist[i]
+		}
+	}
+	s.persist = append(s.persist, watched{label: label})
+	return &s.persist[len(s.persist)-1]
+}
+
+// shown is a program path as a message may carry it: printable ASCII, at most maxShown bytes, "?" when empty.
+func shown(p string) string {
+	b := []byte(p)
+	for i, c := range b {
+		if c < ' ' || c > '~' {
+			b[i] = '?'
+		}
+	}
+	if len(b) > maxShown {
+		b = append(b[:maxShown-3], "..."...)
+	}
+	if len(b) == 0 {
+		return "?"
+	}
+	return string(b)
 }
 
 // touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
@@ -326,12 +412,8 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 			s.notify(ctx, d, now, d.suppressed, "")
 		}
 	}
-	for i := range s.decoys {
-		ended(&s.decoys[i])
-	}
-	ended(&s.unmatched)
-	for i := range s.gapWins {
-		ended(&s.gapWins[i])
+	for _, d := range s.watchedAll() {
+		ended(d)
 	}
 }
 
@@ -346,7 +428,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		c.Ino, c.Offset = fl.committed()
 	}
 	c.Held, c.Failed = nil, s.failed
-	for _, d := range s.watchedAll() { // labels are unique; at most the decoys, the unmatched record and the gap causes
+	for _, d := range s.watchedAll() { // unique labels: the decoys, the unmatched record, gap causes, maxPersist+1 windows
 		if d.suppressed > 0 {
 			if c.Held == nil {
 				c.Held = map[string]int{}
@@ -360,7 +442,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	}
 }
 
-// watchedAll is every message's state: the decoys, the unmatched record and the gaps seen.
+// watchedAll is every message's state: the decoys, the unmatched record, the gaps and persistence windows seen.
 func (s *service) watchedAll() []*watched {
 	var all []*watched
 	for i := range s.decoys {
@@ -369,6 +451,9 @@ func (s *service) watchedAll() []*watched {
 	all = append(all, &s.unmatched)
 	for i := range s.gapWins {
 		all = append(all, &s.gapWins[i])
+	}
+	for i := range s.persist {
+		all = append(all, &s.persist[i])
 	}
 	return all
 }
@@ -382,6 +467,10 @@ func (s *service) owe(c *cursor) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
 			all[i].suppressed = c.Held[label]
+			continue
+		}
+		if strings.HasPrefix(label, persistLabel) {
+			s.persistWindow(label).suppressed = c.Held[label]
 			continue
 		}
 		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})

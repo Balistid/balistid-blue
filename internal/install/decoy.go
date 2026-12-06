@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/user"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,7 +49,9 @@ const (
 	decoyState = decoyDir + "/state.json"
 	decoyTopic = decoyDir + "/topic"
 	decoyRules = rulesDir + "/" + decoyRulesName
-	decoyGroup = "balistid-decoy"
+	// persistRules is generated from the home alone, so every install writes it whole (ADR 0097).
+	persistRules = rulesDir + "/" + persistRulesName
+	decoyGroup   = "balistid-decoy"
 	// DecoyTopic is where root reads the phone's topic: the installer never prints or logs it (ADR 0085 point 5).
 	DecoyTopic = "/" + decoyTopic
 	// maxDraws bounds the draws of a free decoy name and of a test decoy on no decoy's inode.
@@ -412,7 +417,71 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
-	return p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] })
+	if err := p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] }); err != nil {
+		return err
+	}
+	keys, err := sshKeys(home)
+	if err != nil {
+		return fmt.Errorf("step persistence rules: %w", err)
+	}
+	if err := wholefile.WriteIn(host, persistRules, persistRulesText(p.acct.Home, keys), 0o640); err != nil {
+		return fmt.Errorf("step write /%s: %w", persistRules, err)
+	}
+	return nil
+}
+
+// maxSSHEntries bounds the listing of ~/.ssh; a longer one is refused, not cut.
+const maxSSHEntries = 256
+
+// keyName is a private key's name the persistence rules watch: id_ and a plain name, never a public key.
+var keyName = regexp.MustCompile(`^id_[A-Za-z0-9._-]{1,64}$`)
+
+// sshKeys are the private keys in the home's .ssh, regular files by keyName; none when .ssh is absent.
+func sshKeys(home *os.Root) ([]string, error) {
+	f, err := home.Open(".ssh")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	entries, err := f.ReadDir(maxSSHEntries + 1)
+	switch {
+	case err != nil && !errors.Is(err, io.EOF):
+		return nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
+	case len(entries) > maxSSHEntries:
+		return nil, fmt.Errorf("~/.ssh: more than %d entries", maxSSHEntries)
+	}
+	var keys []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && keyName.MatchString(e.Name()) && !strings.HasSuffix(e.Name(), ".pub") {
+			keys = append(keys, e.Name())
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
+}
+
+// persistRulesText is the persistence rules (ADR 0097) for the home: writes and attribute changes of the shell's
+// startup files, the user's units and autostart entries and authorized_keys, and opens of the private keys, one key per
+// technique (decoy.PersistTechniques). -c first: a path that does not exist yet stops no rule after it.
+func persistRulesText(home string, keys []string) []byte {
+	var b strings.Builder
+	b.WriteString("-c\n## Balistid Blue persistence in the home (ADR 0097), written by balistid-install; root's only.\n")
+	rule := func(field, p, perm, technique string) {
+		fmt.Fprintf(&b, "-a always,exit -F %s=%s/%s -F perm=%s -k %s%s\n", field, home, p, perm, decoy.PersistPrefix, technique)
+	}
+	for _, rc := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"} {
+		rule("path", rc, "wa", "rc")
+	}
+	rule("dir", ".config/systemd/user", "wa", "unit")
+	rule("dir", ".config/autostart", "wa", "autostart")
+	rule("path", ".ssh/authorized_keys", "wa", "authorized-keys")
+	for _, k := range keys {
+		rule("path", ".ssh/"+k, "r", "key-read")
+	}
+	return []byte(b.String())
 }
 
 // placeShared places the test decoy away from every inode decoyOf names a decoy for, then writes the state, the topic
