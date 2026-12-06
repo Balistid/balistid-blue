@@ -40,6 +40,9 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 - The maintainer's own edits alarm; the message's program and parent are the only hint and both can be forged.
 - `dir=` and `path=` need absolute paths when loaded, so a project's agent settings and git hooks (written freely
   inside the lab's sandboxes) are not watched; cron is left out (PAM refuses the user's crontab on the host).
-- A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall.
+- A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall,
+  and the installer says a restart suffices only when the last boot loaded both files.
+- A watched directory absent at boot (no `~/.config/autostart`) loses its rule to `-c` without a word; the daily test
+  proves the decoys' rules only. Two programs sharing their first 77 bytes share a window and a name.
 - Persistence messages carry a program path, which `acceptance/4.toml`'s `message_carries_path` counts for decoy
   messages only: this change merges after that week.

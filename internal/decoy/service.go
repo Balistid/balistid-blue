@@ -342,12 +342,16 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	s.touched(ctx, s.persistWindow(label), " (from "+parent+")")
 }
 
-// persistWindow is label's window, a new one while fewer than maxPersist exist, else the shared one.
+// persistWindow is label's window, a new one while fewer than maxPersist of their own exist, else the shared one.
 func (s *service) persistWindow(label string) *watched {
 	if i := slices.IndexFunc(s.persist, func(w watched) bool { return w.label == label }); i >= 0 {
 		return &s.persist[i]
 	}
-	if len(s.persist) >= maxPersist {
+	own := len(s.persist)
+	if slices.ContainsFunc(s.persist, func(w watched) bool { return w.label == persistOther }) {
+		own--
+	}
+	if own >= maxPersist {
 		label = persistOther
 		if i := slices.IndexFunc(s.persist, func(w watched) bool { return w.label == label }); i >= 0 {
 			return &s.persist[i]
@@ -357,11 +361,12 @@ func (s *service) persistWindow(label string) *watched {
 	return &s.persist[len(s.persist)-1]
 }
 
-// shown is a program path as a message may carry it: printable ASCII, at most maxShown bytes, "?" when empty.
+// shown is a program path as a message and the cursor may carry it: printable ASCII but what JSON escapes, so a label
+// is in the cursor as long as it reads, at most maxShown bytes, "?" when empty.
 func shown(p string) string {
 	b := []byte(p)
 	for i, c := range b {
-		if c < ' ' || c > '~' {
+		if c < ' ' || c > '~' || strings.IndexByte(`"\<>&`, c) >= 0 {
 			b[i] = '?'
 		}
 	}
@@ -470,7 +475,7 @@ func (s *service) owe(c *cursor) {
 			continue
 		}
 		if strings.HasPrefix(label, persistLabel) {
-			s.persistWindow(label).suppressed = c.Held[label]
+			s.persistWindow(label).suppressed += c.Held[label] // labels past the cap add up in the shared window
 			continue
 		}
 		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})

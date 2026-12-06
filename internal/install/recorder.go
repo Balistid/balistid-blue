@@ -412,7 +412,8 @@ func bootedForAudit(cmdline string) bool {
 	return audit == 1 && limits == 1
 }
 
-// otherRules refuses any *.rules in rules.d but the recorder's and the decoys' (ADR 0085): augenrules would merge it
+// otherRules refuses any *.rules in rules.d but the recorder's, the decoys' and the persistence rules' (ADR 0085, 0097):
+// augenrules would merge it
 // and the collector read the loaded rules as rules-differ (ADR 0059). It moves none of them.
 func otherRules(cfg Config, host *os.Root) error {
 	names, err := dirNames(cfg, host, rulesDir)
@@ -421,7 +422,7 @@ func otherRules(cfg Config, host *os.Root) error {
 	}
 	var other []string
 	for _, n := range names {
-		if strings.HasSuffix(n, ".rules") && n != "balistid.rules" && n != decoyRulesName {
+		if strings.HasSuffix(n, ".rules") && n != "balistid.rules" && n != decoyRulesName && n != persistRulesName {
 			other = append(other, n)
 		}
 	}

@@ -88,6 +88,9 @@ type decoyPlan struct {
 	topic  bool // a topic is installed
 	rules  bool // rules are installed, the state's
 	loaded bool // the rules file is older than the last boot, which loaded it
+	// persist is the persistence rules for this home; persistSame: the installed file holds these bytes already.
+	persist     []byte
+	persistSame bool
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
@@ -146,7 +149,16 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
-	*rulesLoaded = p.loaded
+	keys, err := sshKeys(home)
+	if err != nil {
+		return fmt.Errorf("persistence rules: %w", err)
+	}
+	p.persist = persistRulesText(acct.Home, keys)
+	var persistLoaded bool
+	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
+		return err
+	}
+	*rulesLoaded = p.loaded && persistLoaded
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
@@ -420,14 +432,37 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 	if err := p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] }); err != nil {
 		return err
 	}
-	keys, err := sshKeys(home)
-	if err != nil {
-		return fmt.Errorf("step persistence rules: %w", err)
+	if p.persistSame { // unchanged keeps its time, by which a reinstall tells the last boot loaded it
+		return nil
 	}
-	if err := wholefile.WriteIn(host, persistRules, persistRulesText(p.acct.Home, keys), 0o640); err != nil {
+	if err := wholefile.WriteIn(host, persistRules, p.persist, 0o640); err != nil {
 		return fmt.Errorf("step write /%s: %w", persistRules, err)
 	}
 	return nil
+}
+
+// persistInstalled reads the installed persistence rules: whether they are want, and whether the last boot loaded
+// them, the file being older than it. A file not root's 0640 is refused like the decoys' rules.
+func persistInstalled(cfg Config, host *os.Root, want []byte) (same, loaded bool, err error) {
+	if ok, err := present(host, persistRules); err != nil || !ok {
+		return false, false, err
+	}
+	got, err := rootFile(cfg, host, persistRules, 0o640, maxConfBytes)
+	if err != nil {
+		return false, false, err
+	}
+	if string(got) != string(want) {
+		return false, false, nil
+	}
+	fi, err := host.Lstat(persistRules)
+	if err != nil {
+		return false, false, fmt.Errorf("/%s: %w", persistRules, err)
+	}
+	if cfg.BootTime != nil {
+		boot, err := cfg.BootTime()
+		loaded = err == nil && fi.ModTime().Before(boot)
+	}
+	return true, loaded, nil
 }
 
 // maxSSHEntries bounds the listing of ~/.ssh; a longer one is refused, not cut.
