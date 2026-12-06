@@ -340,6 +340,20 @@ def run_cases() -> list[tuple[str, str, float, float, str]]:
     h = str(HOME)
     case("4a probe on an intact path= (.zshrc)", "pilot-rc", "1, success=no", probe(f"{h}/.zshrc"))
     case("4b probe on an intact dir= (autostart)", "pilot-xdg", "1, success=no", probe(f"{h}/.config/autostart/probe"))
+    def read(p: str) -> list[str]:
+        return ["runuser", "-u", "other", "--", "python3", "-c", f"open({p!r})"]
+
+    sh("auditctl", "-a", "always,exit", "-F", f"path={h}/.zlogin", "-F", "perm=wa", "-k", "pilot-absentfile")
+    for arch in ("b64", "b32"):
+        sh("auditctl", "-a", "always,exit", "-F", f"arch={arch}", "-S", "open,openat,openat2", "-F",
+           f"path={h}/.ssh/id_ed25519", "-k", "pilot-keyopen")
+    case("6a probe O_CREAT on an absent path= file (.zlogin)", "pilot-absentfile", "?", probe(f"{h}/.zlogin"))
+    case("6b probe O_WRONLY, no O_CREAT, on the absent file", "pilot-absentfile", "?",
+         ["runuser", "-u", "other", "--", "python3", "-c", f"import os; os.open({h + '/.zlogin'!r}, os.O_WRONLY)"])
+    for mode in ("0700", "0711"):
+        sh("chmod", mode, f"{h}/.ssh")
+        case(f"7 key read by another uid, ~/.ssh {mode}", "pilot-keyopen", "?", read(f"{h}/.ssh/id_ed25519"))
+        case(f"8 authorized_keys write-open by another uid, ~/.ssh {mode}", "pilot-ak", "?", probe(f"{h}/.ssh/authorized_keys"))
     case("1 dir= parent moved, then a write", "pilot-unit", "0",
          mine("mv", f"{h}/.config/systemd", f"{h}/.config/systemd.o"), mine("mkdir", "-p", f"{h}/.config/systemd/user"),
          mine("cp", "/usr/share/doc/pilot/sync.service", f"{h}/.config/systemd/user/after.service"))
