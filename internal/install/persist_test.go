@@ -2,6 +2,7 @@ package install
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,5 +107,26 @@ func TestSSHKeysRefusesAFIFOAtOnce(t *testing.T) {
 			t.Fatalf("%s: the listing waits", name)
 		}
 		must(t, r.Close())
+	}
+}
+
+// A home whose path makes the state longer than the service reads is refused before the first write, not after
+// the decoys and the state are written (Codex F7 on #361).
+func TestDecoyInstallRefusesAStateTooLongBeforeWriting(t *testing.T) {
+	h, s := newDecoyHost(t)
+	long := "home"
+	for range 15 {
+		long += "/" + strings.Repeat("h", 200)
+	}
+	h.mkdir(t, long, 0o700)
+	acct := Account{UID: s.uid, GID: s.gid, Home: "/" + long}
+	h.cfg.LookupAccount = func(string) (Account, error) { s.noWriteYet(); return acct, nil }
+	before := snapshot(t, h.cfg.Root)
+	err := h.installDecoys(t, s)
+	if err == nil || !strings.Contains(err.Error(), "the service reads") {
+		t.Fatalf("err %v", err)
+	}
+	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, before) {
+		t.Fatal("wrote before refusing")
 	}
 }

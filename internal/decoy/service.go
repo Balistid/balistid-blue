@@ -106,7 +106,8 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	gapWins   []watched        // one per cause seen, of the four a gap has
-	persist   []watched        // up to maxPersist per technique and exe or removed rule, and one shared per technique
+	persist   []watched        // up to maxPersist per technique and exe, and one shared per technique
+	removed   []watched        // one per technique whose rule was removed, outside persist's cap
 	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
 	home      string           // where the decoys lie, shown as ~
 	keyOnly   detect.Rule
@@ -314,7 +315,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if removed := removedRules(ev); removed != nil {
 		for _, technique := range removed {
 			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
-			s.touched(ctx, s.persistWindow(technique, persistLabel+"rule removed "+technique), "")
+			s.touched(ctx, s.removedWindow(technique), "")
 		}
 		return
 	}
@@ -447,7 +448,7 @@ func (s *service) explain(ev map[string]any, technique string) string {
 
 // sizeChange is the file's size against the last one seen for a "path" target, or its size for a file in a tree.
 func (s *service) sizeChange(name, kind string) string {
-	fi, err := os.Lstat(name) //nolint:gosec // G703: a stat of the record's cleaned name inside a target
+	fi, err := os.Lstat(name) //nolint:gosec,nolintlint // a stat of the record's cleaned name inside a target; G703 comes and goes
 	if err != nil || !fi.Mode().IsRegular() || kind == "open" {
 		return ""
 	}
@@ -479,6 +480,17 @@ func (s *service) tilde(name string) string {
 
 // persistWindow is label's window: its own, a new one while fewer than maxPersist exist, an ended one that holds
 // nothing, or else the technique's shared one.
+// removedWindow is a technique's removed-rule window, kept apart from the program windows and their cap, so a removal
+// is always named as one (Codex F6 on #361); at most one per technique.
+func (s *service) removedWindow(technique string) *watched {
+	label := persistLabel + "rule removed " + technique
+	if i := slices.IndexFunc(s.removed, func(w watched) bool { return w.label == label }); i >= 0 {
+		return &s.removed[i]
+	}
+	s.removed = append(s.removed, watched{label: label})
+	return &s.removed[len(s.removed)-1]
+}
+
 func (s *service) persistWindow(technique, label string) *watched {
 	find := func(l string) int { return slices.IndexFunc(s.persist, func(w watched) bool { return w.label == l }) }
 	if i := find(label); i >= 0 {
@@ -607,6 +619,9 @@ func (s *service) watchedAll() []*watched {
 	}
 	for i := range s.persist {
 		all = append(all, &s.persist[i])
+	}
+	for i := range s.removed {
+		all = append(all, &s.removed[i])
 	}
 	return all
 }

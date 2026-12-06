@@ -542,3 +542,27 @@ func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 		u.clock.add(wantSpacing)
 	}
 }
+
+// A removed rule is named as a removal even after the program windows are full (Codex F6 on #361), and its window
+// is held in the cursor like any other.
+func TestPersistenceRemovalAfterFullWindows(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Cursor = t.TempDir()
+	for i := range maxPersist + 1 {
+		u.record(t, persistRec("rc", fmt.Sprintf("/p%d", i), ""))
+	}
+	u.out.take()
+	removal := func() string {
+		return `{"ID":"1.2:3","CONFIG_CHANGE":[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]}`
+	}
+	u.record(t, removal())
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rule removed rc"}) {
+		t.Fatalf("got %q", got)
+	}
+	u.record(t, removal())
+	var c cursor
+	u.s.keep(t.Context(), nil, &c)
+	if c.Held["persistence rule removed rc"] != 1 {
+		t.Fatalf("held %v", c.Held)
+	}
+}

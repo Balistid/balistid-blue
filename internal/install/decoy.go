@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/user"
 	"path"
@@ -156,6 +157,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	p.targets = persistTargets(acct.Home, keys)
 	p.persist = persistRulesText(p.targets)
+	if err := p.fits(); err != nil { // before the first write: every file it writes must be one its reader takes
+		return err
+	}
 	var persistLoaded bool
 	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
@@ -734,4 +738,26 @@ func lookupAccount(name string) (Account, error) {
 		return Account{}, fmt.Errorf("look up %s: %w", name, err)
 	}
 	return Account{UID: uid, GID: gid, Home: u.HomeDir}, nil
+}
+
+// fits refuses a plan whose state or persistence rules would pass what their readers take (Codex F7 on #361): the
+// state with every number at its widest, the rules as written.
+func (p *decoyPlan) fits() error {
+	if len(p.persist) > maxConfBytes {
+		return fmt.Errorf("persistence rules: %d bytes, the reader takes %d (a long home path)", len(p.persist), maxConfBytes)
+	}
+	st := decoy.State{SchemaVersion: decoy.SchemaVersion, TestPath: "/" + path.Join(decoyDir, p.test), TestIno: math.MaxInt64,
+		Persist: p.targets}
+	for _, d := range p.decoys {
+		st.Decoys = append(st.Decoys, decoy.Decoy{Number: d.Number, Path: d.Path, Dev: math.MaxUint64, Ino: math.MaxInt64,
+			UID: math.MaxUint32, CtimeSec: math.MaxInt64, CtimeNsec: 999999999})
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	if len(b)+1 > decoy.MaxStateBytes {
+		return fmt.Errorf("state: %d bytes, the service reads %d (a long home path)", len(b)+1, decoy.MaxStateBytes)
+	}
+	return nil
 }
