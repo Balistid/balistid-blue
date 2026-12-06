@@ -771,15 +771,11 @@ func persistProofs(targets []PersistTarget, nonce string, uid int) ([]persistPro
 	return proofs, causes
 }
 
-// errnoName is the errno's name of a stat failure ("ENOTDIR"), or "error" for one without an errno.
+// errnoName is the errno's name of a stat failure ("ENOTDIR"); Lstat's failures all carry one.
 func errnoName(err error) string {
 	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		if name := unix.ErrnoName(errno); name != "" {
-			return name
-		}
-	}
-	return "error"
+	errors.As(err, &errno)
+	return unix.ErrnoName(errno)
 }
 
 // persistProven reports whether every persistence proof came.
