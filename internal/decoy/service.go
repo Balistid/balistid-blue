@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Balistid/balistid-blue/internal/detect"
 )
@@ -413,7 +416,8 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.
-var checks = map[string]string{"rc": "tail -n 5 ", "unit": "cat ", "autostart": "cat ", "authorized-keys": "ssh-keygen -lf "}
+// A tree's command names the tree, never the file in it: a file's name is the writer's and would be shell syntax.
+var checks = map[string]string{"rc": "tail -n 5 ", "unit": "ls -la ", "autostart": "ls -la ", "authorized-keys": "ssh-keygen -lf "}
 
 // explain is a persistence record's evidence for the phone, never content (the channel is a third party's server and
 // startup files hold tokens): the watched file the record names, its size change since the service last saw it, and a
@@ -434,7 +438,7 @@ func (s *service) explain(ev map[string]any, technique string) string {
 		name = filepath.Clean(name)
 		for _, t := range s.c.State.Persist {
 			if t.Technique == technique && (name == t.Path || t.Kind == "dir" && strings.HasPrefix(name, t.Path+"/")) {
-				return " " + shown(s.tilde(name)) + s.sizeChange(name, t.Kind) + s.check(technique, name)
+				return " " + shown(s.tilde(name)) + s.sizeChange(name, t.Kind) + s.check(technique, t.Path)
 			}
 		}
 	}
@@ -689,7 +693,9 @@ func (s *service) start(ctx context.Context, now time.Time) {
 			uidLeaf(s.c.UID), detect.Leaf{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"})
 		t.proofs = append(t.proofs, r)
 	}
-	t.persist, t.causes = persistProofs(s.c.State.Persist, nonce, s.c.UID), append(t.causes, persistUnreachable(s.c.State.Persist)...)
+	var unreachable []string
+	t.persist, unreachable = persistProofs(s.c.State.Persist, nonce, s.c.UID)
+	t.causes = append(t.causes, unreachable...)
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
@@ -720,10 +726,21 @@ func (s *service) start(ctx context.Context, now time.Time) {
 
 // persistProofs are the proofs the probe's attempts on the present targets make: the target's key, the attempt's
 // name, the nonce in the title, the service's uid and a refusal. An absent target makes no record, so none is expected.
-func persistProofs(targets []PersistTarget, nonce string, uid int) []persistProof {
+// An absent target is skipped (its creation is recorded); any other failure to stat it is a cause: the test cannot
+// tell its rule is attached (Codex F3 on #361).
+func persistProofs(targets []PersistTarget, nonce string, uid int) ([]persistProof, []string) {
 	var proofs []persistProof
+	var causes []string
 	for i, t := range targets {
-		if _, err := os.Lstat(t.Path); err != nil {
+		_, err := os.Lstat(t.Path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case errors.Is(err, syscall.EACCES):
+			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (acl)", t.Technique, i+1))
+			continue
+		case err != nil:
+			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (%s)", t.Technique, i+1, errnoName(err)))
 			continue
 		}
 		name := t.Path
@@ -736,18 +753,18 @@ func persistProofs(targets []PersistTarget, nonce string, uid int) []persistProo
 				{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}, uidLeaf(uid),
 				{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"}}}})
 	}
-	return proofs
+	return proofs, causes
 }
 
-// persistUnreachable are the targets the service cannot reach: its traverse ACL on the home or ~/.ssh is gone.
-func persistUnreachable(targets []PersistTarget) []string {
-	var causes []string
-	for i, t := range targets {
-		if _, err := os.Lstat(t.Path); errors.Is(err, syscall.EACCES) {
-			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (acl)", t.Technique, i+1))
+// errnoName is the errno's name of a stat failure ("ENOTDIR"), or "error" for one without an errno.
+func errnoName(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name := unix.ErrnoName(errno); name != "" {
+			return name
 		}
 	}
-	return causes
+	return "error"
 }
 
 // persistProven reports whether every persistence proof came.

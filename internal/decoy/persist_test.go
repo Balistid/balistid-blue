@@ -396,8 +396,8 @@ func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 	got := u.out.take()
 	for i, w := range map[int]string{
 		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc; check: tail -n 5 " + h + "/.zshrc",
-		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: cat " + h + "/.config/systemd/user/upd.service",
-		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: cat " + h + "/.config/autostart/upd.desktop",
+		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
+		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
 		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
 		8: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
 	} {
@@ -437,7 +437,7 @@ func TestPersistenceExplainsTheSizeChange(t *testing.T) {
 	want := []string{
 		"shadow: persistence rc by /a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
 		"shadow: persistence rc by /b (from ?) ~/.zshrc +5 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence autostart by /c (from ?) ~/autostart/x.desktop 7 B; check: cat ~/autostart/x.desktop",
+		"shadow: persistence autostart by /c (from ?) ~/autostart/x.desktop 7 B; check: ls -la ~/autostart",
 		"shadow: persistence rc by /d (from ?)",
 	}
 	if got := u.out.take(); !same(got, want) {
@@ -468,8 +468,8 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 	must(t, os.Mkdir(filepath.Join(tree, "d"), 0o700))
 	for _, c := range []struct{ record, want string }{
 		{rec("autostart", item("", "NORMAL"), item(tree+"/", "PARENT"), item(tree+"/a.desktop", "CREATE")),
-			"~/autostart/a.desktop 5 B; check: cat ~/autostart/a.desktop"},
-		{rec("autostart", item(tree+"/d", "CREATE")), "~/autostart/d; check: cat ~/autostart/d"},
+			"~/autostart/a.desktop 5 B; check: ls -la ~/autostart"},
+		{rec("autostart", item(tree+"/d", "CREATE")), "~/autostart/d; check: ls -la ~/autostart"},
 		{rec("rc", item(home+"//.zshrc", "NORMAL")), "~/.zshrc +0 B; check: tail -n 5 ~/.zshrc"},
 		{rec("rc", item(tree+"/a.desktop", "NORMAL")), ""},
 		{rec("rc", item(rc+"/x", "NORMAL")), ""},
@@ -485,7 +485,7 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 	u.record(t, rec("autostart", item(tree+"/a.desktop", "CREATE")))
 	writeFile(t, late, "abc", 0o600)
 	u.record(t, rec("rc", item(late, "NORMAL")))
-	want := []string{"shadow: persistence autostart by /p7 (from ?) ~/autostart/a.desktop 7 B; check: cat ~/autostart/a.desktop",
+	want := []string{"shadow: persistence autostart by /p7 (from ?) ~/autostart/a.desktop 7 B; check: ls -la ~/autostart",
 		"shadow: persistence rc by /p8 (from ?) ~/.zlogin 3 B; check: tail -n 5 ~/.zlogin"}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("got %q,\nwant %q", got, want)
@@ -510,7 +510,7 @@ func TestPersistenceExplainEdges(t *testing.T) {
 	for _, c := range []struct{ technique, cwd, name, want string }{
 		{"autostart", filepath.Join(tree, "sub"), "", ""},
 		{"autostart", home, filepath.Join(home, "other", "x.desktop"), ""},
-		{"unit", home, filepath.Join(outside, "u.service"), " " + shown(filepath.Join(outside, "u.service")) + "; check: cat " + shown(filepath.Join(outside, "u.service"))},
+		{"unit", home, filepath.Join(outside, "u.service"), " " + shown(filepath.Join(outside, "u.service")) + "; check: ls -la " + shown(outside)},
 	} {
 		if got := u.s.explain(ev(c.technique, c.cwd, c.name), c.technique); got != c.want {
 			t.Errorf("%s %q in %s: %q, want %q", c.technique, c.name, c.cwd, got, c.want)
@@ -520,5 +520,25 @@ func TestPersistenceExplainEdges(t *testing.T) {
 	cfg.State.Decoys = nil
 	if got := newService(cfg).tilde(filepath.Join(tree, "x")); got != filepath.Join(tree, "x") {
 		t.Errorf("no home: %q", got)
+	}
+}
+
+// A file's name in a tree is the writer's: the message shows it as evidence, never inside the command, which names
+// the tree from the state (Codex F5 on #361).
+func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	tree := filepath.Join(home, "autostart")
+	must(t, os.Mkdir(tree, 0o700))
+	u.s.c.State.Persist = []PersistTarget{{tree, "autostart", "dir"}}
+	u.s = newService(u.s.c)
+	for _, name := range []string{"x; touch PWNED", "$(id)", "`id`", "a' b", "a\" b", "a b"} {
+		u.record(t, fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":"/p"},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"CREATE"}]}`,
+			PersistPrefix+"autostart", filepath.Join(tree, name)))
+		got := u.out.take()
+		if len(got) != 1 || !strings.HasSuffix(got[0], "; check: ls -la ~/autostart") {
+			t.Errorf("%q: %q", name, got)
+		}
+		u.clock.add(wantSpacing)
 	}
 }
