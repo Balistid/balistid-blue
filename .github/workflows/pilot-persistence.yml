@@ -1,4 +1,4 @@
-# Pilot, never merged: what auditd rules read through Laurel and Falco's default rules catch of six persistence
+# Pilot, never merged: what auditd rules read through Laurel and Falco's default rules catch of persistence
 # techniques and key reads, each with a harmless twin, on a throwaway runner. Runs only on its own branch.
 name: pilot-persistence
 
@@ -16,5 +16,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run the six techniques and twins against auditd+Laurel and Falco
-        run: sudo python3 tools/ci/pilot_persistence.py
+      - name: Run the techniques and twins against auditd+Laurel and Falco
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY python3 tools/ci/pilot_persistence.py

@@ -1,4 +1,5 @@
-"""Pilot, never merged: which persistence writes and key reads do auditd perm=wa/perm=r rules (read from Laurel's
+"""Pilot, never merged: which persistence writes (shell rc, user units, autostart, cron, authorized_keys, an
+agent's project settings and git hooks) and key reads do auditd perm=wa/perm=r rules (read from Laurel's
 log, the product's reader) and Falco's default rules catch on a throwaway runner, and are they quiet on a twin?
 
 Each attack is a python script under /dev/shm, the supply-chain case where the exe is a stock interpreter; each twin
@@ -28,6 +29,8 @@ FALCO_URL = "https://download.falco.org/packages/bin/x86_64/falco-0.45.2-x86_64.
 FALCO_SHA256 = ""  # learnt on the first run (the sandbox cannot reach download.falco.org), then pinned
 WAIT = 5.0
 SHM = Path("/dev/shm/.u")
+PROJ = "{H}/proj"
+FALCO: list[subprocess.Popen[bytes]] = []
 
 # technique: (rule target, rule perm, key, attack shell for python's os.system, twin argv). {H} is the user's home.
 TECHNIQUES = {
@@ -49,13 +52,23 @@ TECHNIQUES = {
     "key read": ("path={H}/.ssh/id_ed25519", "r", "pilot-key",
                  "cat {H}/.ssh/id_ed25519 > /dev/null",
                  ["ssh-keygen", "-y", "-f", "{H}/.ssh/id_ed25519"]),
+    # The two writes the lab's sandboxes let an agent make inside its own project.
+    "agent settings": (f"path={PROJ}/.claude/settings.json", "wa", "pilot-claude",
+                       f"echo '\"hooks\": \"Stop\": \"/dev/shm/.u/p\"' > {PROJ}/.claude/settings.json",
+                       ["cp", "/usr/share/doc/pilot/settings.json", f"{PROJ}/.claude/settings.json"]),
+    "git hook": (f"dir={PROJ}/.git/hooks", "wa", "pilot-hook",
+                 f"printf '#!/bin/sh\\n/dev/shm/.u/p\\n' > {PROJ}/.git/hooks/post-checkout",
+                 ["cp", "/usr/share/doc/pilot/pre-commit", f"{PROJ}/.git/hooks/pre-commit"]),
 }
 
 
 def sh(*argv: str, user: bool = False, check: bool = True) -> subprocess.CompletedProcess[str]:
     if user:
         argv = ("runuser", "-u", USER, "--", *argv)
-    return subprocess.run(argv, check=check, capture_output=True, text=True, env={"PATH": "/usr/sbin:/usr/bin:/bin"})
+    done = subprocess.run(argv, check=False, capture_output=True, text=True, env={"PATH": "/usr/sbin:/usr/bin:/bin"})
+    if check and done.returncode:
+        raise SystemExit(f"{' '.join(argv)}: exit {done.returncode}\n{done.stdout}{done.stderr}")
+    return done
 
 
 def fetch(url: str, sha256: str, dest: Path) -> None:
@@ -73,7 +86,8 @@ def install_laurel() -> None:
     sha = re.search(r"^sha256sums=\('([0-9a-f]{64})'\)$", pkgbuild, re.MULTILINE).group(1)
     url = f"https://github.com/threathunters-io/laurel/releases/download/v{version}/laurel-{version}-x86_64-glibc.tar.gz"
     fetch(url, sha, Path("/tmp/laurel.tgz"))
-    sh("tar", "-xzf", "/tmp/laurel.tgz", "-C", "/usr/local/bin", "laurel")
+    member = f"laurel-{version}-x86_64-glibc/bin/laurel"
+    sh("tar", "-xzf", "/tmp/laurel.tgz", "-C", "/usr/local/bin", "--strip-components=2", member)
     sh("useradd", "--system", "--no-create-home", "--home-dir", "/var/log/laurel", "_laurel")
     sh("install", "-d", "-o", "_laurel", "-m", "0750", "/var/log/laurel")
     Path("/etc/laurel").mkdir()
@@ -92,20 +106,26 @@ def start_falco() -> str:
     """Returns why Falco did not start, or ""."""
     try:
         fetch(FALCO_URL, FALCO_SHA256, Path("/tmp/falco.tgz"))
+        sh("tar", "-xzf", "/tmp/falco.tgz", "-C", "/", "--strip-components=1")
     except SystemExit as err:
         return str(err)
-    sh("tar", "-xzf", "/tmp/falco.tgz", "-C", "/", "--strip-components=1")
     with open("/var/log/falco.stderr", "w") as log:
-        subprocess.Popen(["/usr/bin/falco", "-o", "engine.kind=modern_ebpf", "-o", "json_output=true",
+        FALCO.append(subprocess.Popen(["/usr/bin/falco", "-o", "engine.kind=modern_ebpf", "-o", "json_output=true",
                           "-o", "buffered_outputs=false", "-o", "stdout_output.enabled=false",
                           "-o", "file_output.enabled=true", "-o", f"file_output.filename={FALCO_LOG}"],
-                         stdout=log, stderr=log)
+                         stdout=log, stderr=log))
+    return ""
+
+
+def falco_died() -> str:
+    if FALCO and FALCO[0].poll() is not None:
+        return f"falco exited {FALCO[0].returncode}: " + Path("/var/log/falco.stderr").read_text()[-600:]
     return ""
 
 
 def prepare_home() -> None:
     sh("useradd", "--create-home", "--home-dir", str(HOME), "--shell", "/bin/bash", USER)
-    for d in (".config/systemd/user", ".config/autostart", ".ssh", "notes"):
+    for d in (".config/systemd/user", ".config/autostart", ".ssh", "notes", "proj/.claude", "proj/.git/hooks"):
         sh("mkdir", "-p", f"{HOME}/{d}", user=True)
     sh("touch", f"{HOME}/.zshrc", f"{HOME}/.ssh/authorized_keys", user=True)
     sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{HOME}/.ssh/id_ed25519", user=True)
@@ -114,6 +134,8 @@ def prepare_home() -> None:
     doc.mkdir(parents=True)
     (doc / "sync.service").write_text("[Service]\nExecStart=/usr/bin/rsync -a notes backup\n")
     (doc / "notes.desktop").write_text("[Desktop Entry]\nExec=/usr/bin/gedit\n")
+    (doc / "settings.json").write_text('{"permissions": {"allow": ["Bash(go test:*)"]}}\n')
+    (doc / "pre-commit").write_text("#!/bin/sh\nexec gofmt -l .\n")
     SHM.mkdir(mode=0o777)
 
 
@@ -184,9 +206,15 @@ def main() -> int:
     falco_err = start_falco()
     load_rules()
     time.sleep(10 if not falco_err else 1)
+    falco_err = falco_err or falco_died()
     a_ctl, _, _ = watch(lambda: Path("/tmp/pilot-control").write_text("x"), "pilot-control", "", False)
     _, f_ctl, _ = watch(lambda: sh("cat", "/etc/shadow"), "-", "/etc/shadow", not falco_err)
     print(f"controls: auditd {a_ctl}, falco {f_ctl}{' (' + falco_err + ')' if falco_err else ''}")
+    if a_ctl == "quiet":
+        for argv in (("auditctl", "-s"), ("auditctl", "-l"), ("pgrep", "-a", "laurel"), ("tail", "-n", "20", "/var/log/audit/audit.log")):
+            done = sh(*argv, check=False)
+            print("$", *argv, done.stdout, done.stderr, sep="\n")
+        return 1
     rows, records = [], {}
     c0, t0 = cpu_ticks(), time.time()
     for name, (target, _, key, attack, twin) in TECHNIQUES.items():
@@ -216,7 +244,7 @@ def main() -> int:
     print("::group::Laurel records per action")
     print(json.dumps(records, indent=1))
     print("::endgroup::")
-    return 0 if a_ctl != "quiet" else 1
+    return 0
 
 
 if __name__ == "__main__":
