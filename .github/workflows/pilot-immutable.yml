@@ -1,0 +1,21 @@
+# Pilot, never merged: what the immutable attribute on a test user's ~/.zshrc, authorized_keys and user unit
+# directory stops, which ordinary tools it breaks, and what auditd records when root removes it, on a throwaway
+# runner. The script is Codex's (balistid.rules.md rule 12), copied unchanged. Runs only on its own branch.
+name: pilot-immutable
+
+on:
+  push:
+    branches: [pilot/immutable-attr]
+
+permissions: {}
+
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lock three startup locations and measure writes, tools and auditd
+        run: sudo --preserve-env=GITHUB_STEP_SUMMARY python3 tools/ci/pilot_immutable.py
