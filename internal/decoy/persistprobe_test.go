@@ -209,3 +209,23 @@ func TestPersistenceProofIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// A target the service cannot stat for another reason than its absence fails the test with that reason; it is not
+// skipped as absent (Codex F3 on #361): a file where a directory was (ENOTDIR), a link loop (ELOOP).
+func TestPersistenceTargetUnknownFailsTheTest(t *testing.T) {
+	u, targets := persistUnit(t, "")
+	file := filepath.Join(u.f.dir, "plain")
+	writeFile(t, file, "", 0o600)
+	loop := filepath.Join(u.f.dir, "loop")
+	must(t, os.Symlink(loop, loop))
+	u.s.c.State.Persist = append(targets, PersistTarget{filepath.Join(file, "authorized_keys"), "authorized-keys", "path"},
+		PersistTarget{filepath.Join(loop, "x"), "rc", "path"})
+	u.startTest(t)
+	u.clock.add(wantWait)
+	u.tick(t)
+	got := u.out.take()
+	if len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (ENOTDIR)") ||
+		!strings.Contains(got[0], "persistence rc 5 unreachable (ELOOP)") {
+		t.Fatalf("got %q", got)
+	}
+}
