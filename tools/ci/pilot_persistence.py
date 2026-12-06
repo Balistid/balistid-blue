@@ -25,10 +25,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 USER, HOME = "pilot", Path("/var/lib/pilot")
 LAUREL_LOG = Path("/var/log/laurel/audit.log")
+AUDIT_LOG = Path("/var/log/audit/audit.log")
 FALCO_LOG = Path("/var/log/falco.jsonl")
 FALCO_URL = "https://download.falco.org/packages/bin/x86_64/falco-0.45.2-x86_64.tar.gz"
-FALCO_SHA256 = ""  # learnt on the first run (the sandbox cannot reach download.falco.org), then pinned
-WAIT = 5.0
+# Learnt on a runner (the authoring sandbox cannot reach download.falco.org) and pinned: trust on first use.
+FALCO_SHA256 = "b2e9961e51601095765c6c644329673e6af2f06c02357d0e77da0f680e4910da"
+GAP = 1.5
 SHM = Path("/dev/shm/.u")
 PROJ = "{H}/proj"
 FALCO: list[subprocess.Popen[bytes]] = []
@@ -162,47 +164,42 @@ def load_rules() -> None:
 
 def complete_lines(path: Path) -> list[str]:
     """The log's lines without the last one while its writer has not ended it with a newline."""
-    return path.read_text(errors="replace").split("\n")[:-1]
+    return path.read_text(errors="replace").split("\n")[:-1] if path.exists() else []
 
 
-def laurel_hits(key: str, since: float) -> list[dict]:
-    if not LAUREL_LOG.exists():
-        return []
-    hits = []
+RAW = re.compile(r'^type=SYSCALL msg=audit\((\d+\.\d+):\d+\):.* exe="([^"]*)".* key="([^"]*)"')
+
+
+def raw_records() -> list[tuple[float, str, str]]:
+    """(event time, key, exe) of each keyed SYSCALL record in auditd's own log."""
+    return [(float(m[1]), m[3], m[2]) for line in complete_lines(AUDIT_LOG) if (m := RAW.match(line))]
+
+
+def laurel_records() -> list[tuple[float, str, dict]]:
+    out = []
     for line in complete_lines(LAUREL_LOG):
         rec = json.loads(line)
-        sc = rec.get("SYSCALL", {})
-        keys = sc.get("key") if isinstance(sc.get("key"), list) else [sc.get("key")]
-        if key in keys and float(rec["ID"].split(":")[0]) >= since:
-            hits.append(rec)
-    return hits
+        key = rec.get("SYSCALL", {}).get("key")
+        for k in key if isinstance(key, list) else [key]:
+            out.append((float(rec["ID"].split(":")[0]), k, rec))
+    return out
 
 
-def falco_hits(needle: str, since: float) -> list[dict]:
-    if not FALCO_LOG.exists():
-        return []
-    hits = []
+def falco_alerts() -> list[tuple[float, str]]:
+    out = []
     for line in complete_lines(FALCO_LOG):
         rec = json.loads(line)
-        t = datetime.fromisoformat(rec["time"][:26] + "+00:00").timestamp()
-        if t >= since and needle in rec.get("output", ""):
-            hits.append(rec)
-    return hits
+        out.append((datetime.fromisoformat(rec["time"][:26] + "+00:00").timestamp(), rec["rule"]))
+    return out
 
 
-def watch(run, key: str, needle: str, falco_up: bool) -> tuple[str, str, list[dict]]:
-    """Runs one action; returns auditd's and Falco's verdict (latency in ms or "quiet") and the Laurel records."""
-    t0 = time.time()
-    run()
-    seen: dict[str, float] = {}
-    while time.time() - t0 < WAIT and len(seen) < 1 + falco_up:
-        if "a" not in seen and laurel_hits(key, t0):
-            seen["a"] = time.time()
-        if falco_up and "f" not in seen and falco_hits(needle, t0):
-            seen["f"] = time.time()
-        time.sleep(0.01)
-    verdict = {k: f"{(seen[k] - t0) * 1000:.0f} ms" if k in seen else "quiet" for k in "af"}
-    return verdict["a"], verdict["f"] if falco_up else "not running", laurel_hits(key, t0)
+def stop(name: str, signal: bool = True) -> None:
+    """Ends a daemon so its buffered log is written (auditd flushes every 50 records, Laurel at exit)."""
+    if signal:
+        sh("pkill", "-TERM", "-x", name, check=False)
+    deadline = time.time() + 15
+    while time.time() < deadline and sh("pgrep", "-x", name, check=False).stdout:
+        time.sleep(0.2)
 
 
 def cpu_ticks() -> dict[str, int]:
@@ -221,43 +218,70 @@ def main() -> int:
     load_rules()
     time.sleep(10 if not falco_err else 1)
     falco_err = falco_err or falco_died()
-    a_ctl, _, _ = watch(lambda: Path("/tmp/pilot-control").write_text("x"), "pilot-control", "", False)
-    _, f_ctl, _ = watch(lambda: sh("cat", "/etc/shadow"), "-", "/etc/shadow", not falco_err)
-    print(f"controls: auditd {a_ctl}, falco {f_ctl}{' (' + falco_err + ')' if falco_err else ''}")
-    if a_ctl == "quiet":
-        for argv in (("auditctl", "-s"), ("auditctl", "-l"), ("pgrep", "-a", "laurel"), ("tail", "-n", "20", "/var/log/audit/audit.log")):
-            done = sh(*argv, check=False)
-            print("$", *argv, done.stdout, done.stderr, sep="\n")
-        return 1
-    rows, records = [], {}
-    c0, t0 = cpu_ticks(), time.time()
-    for name, (target, _, key, attack, twin) in TECHNIQUES.items():
-        needle = target.split("=", 1)[1].format(H=HOME)
+    windows: list[tuple[str, str, str, float, float]] = []
+
+    def act(name: str, label: str, key: str, argv: list[str] | None, user: bool = True) -> None:
+        t0 = time.time()
+        if argv is None:
+            Path("/tmp/pilot-control").write_text("x")
+        else:
+            sh(*argv, user=user)
+        time.sleep(GAP)
+        windows.append((name, label, key, t0, time.time()))
+
+    act("control", "auditd", "pilot-control", None)
+    act("control", "falco", "-", ["cat", "/etc/shadow"], user=False)
+    c0, t_start = cpu_ticks(), time.time()
+    for name, (_, _, key, attack, twin) in TECHNIQUES.items():
         script = SHM / f"{key}.py"
         script.write_text(f"import os\nos.system({attack.format(H=HOME)!r})\n")
-        res = []
-        for label, argv in (("attack", ["python3", str(script)]), ("twin", [a.format(H=HOME) for a in twin])):
-            a, f, recs = watch(lambda argv=argv: sh(*argv, user=True), key, needle, not falco_err)
-            res += [a, f]
-            records[f"{name} {label}"] = recs
-            time.sleep(1)
-        exes = {f"{r['SYSCALL'].get('exe')} {r['SYSCALL'].get('SCRIPT', '')}".strip()
-                for k, v in records.items() if k.startswith(name) for r in v}
-        rows.append(f"| {name} | {res[0]} | {res[2]} | {res[1]} | {res[3]} | {'; '.join(sorted(exes))} |")
-    elapsed, c1 = time.time() - t0, cpu_ticks()
+        act(name, "attack", key, ["python3", str(script)])
+        act(name, "twin", key, [a.format(H=HOME) for a in twin])
+    elapsed, c1 = time.time() - t_start, cpu_ticks()
     hz = os.sysconf("SC_CLK_TCK")
     cpu = ", ".join(f"{n} {(c1[n] - c0.get(n, 0)) / hz / elapsed * 100:.2f} %" for n in c1)
-    table = "\n".join([
-        f"controls: auditd {a_ctl}, falco {f_ctl}{' (' + falco_err + ')' if falco_err else ''}",
-        "",
-        "| technique | auditd attack | auditd twin | Falco attack | Falco twin | exe (script) auditd saw |",
-        "|---|---|---|---|---|---|", *rows, "", f"CPU over {elapsed:.0f} s (runner, orientation only): {cpu}"])
+    stop("falco")
+    stop("auditd")
+    stop("laurel", signal=False)  # it exits on auditd's end of stream
+    raw, laurel, falco = raw_records(), laurel_records(), falco_alerts()
+
+    cells, records = {}, {}
+    for name, label, key, t0, t1 in windows:
+        r = [(t, exe) for t, k, exe in raw if k == key and t0 - 0.01 <= t < t1]
+        lr = [rec for t, k, rec in laurel if k == key and t0 - 0.01 <= t < t1]
+        f = [(t, rule) for t, rule in falco if t0 - 0.01 <= t < t1]
+        cells[name, label] = {
+            "auditd": f"+{(min(r)[0] - t0) * 1000:.0f} ms" if r else "quiet",
+            "laurel": str(len(lr)),
+            "falco": "not running" if falco_err else
+                     f"+{(min(f)[0] - t0) * 1000:.0f} ms {'; '.join(sorted({x[1] for x in f}))}" if f else "quiet",
+            "exe": ", ".join(sorted({exe for _, exe in r})) or "-",
+        }
+        records[f"{name} {label}"] = lr
+    ctl_a, ctl_f = cells["control", "auditd"], cells["control", "falco"]
+    lines = [f"controls: auditd {ctl_a['auditd']} (Laurel {ctl_a['laurel']} records), falco {ctl_f['falco']}"
+             + (f" ({falco_err})" if falco_err else ""), "",
+             "| technique | auditd attack | auditd twin | Laurel records a/t | Falco attack | Falco twin | exe attack / twin |",
+             "|---|---|---|---|---|---|---|"]
+    for name in TECHNIQUES:
+        a, t = cells[name, "attack"], cells[name, "twin"]
+        lines.append(f"| {name} | {a['auditd']} | {t['auditd']} | {a['laurel']}/{t['laurel']} | {a['falco']} | "
+                     f"{t['falco']} | {a['exe']} / {t['exe']} |")
+    lines += ["", (f"Times are from the event's own clock to the action's start. CPU over {elapsed:.0f} s "
+                   f"(runner, orientation only): {cpu}. auditd {len(raw)} keyed records, Laurel {len(laurel)}, "
+                   f"Falco {len(falco)} alerts in all.")]
+    table = "\n".join(lines)
     print(table)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         Path(summary).write_text(table + "\n")
     print("::group::Laurel records per action")
     print(json.dumps(records, indent=1))
     print("::endgroup::")
+    if ctl_a["auditd"] == "quiet":
+        for argv in (("auditctl", "-l"), ("pgrep", "-a", "laurel"), ("tail", "-n", "20", str(AUDIT_LOG))):
+            done = sh(*argv, check=False)
+            print("$", *argv, done.stdout, done.stderr, sep="\n")
+        return 1
     return 0
 
 
