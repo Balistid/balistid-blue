@@ -350,10 +350,15 @@ func TestPersistenceRuleRemovedFromThePilotsRecord(t *testing.T) {
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+}
+
+// removedRules reads each item of the list: op of its own or glued into ses, under a persistence key only.
+func TestRemovedRulesShapes(t *testing.T) {
 	for _, tc := range []struct {
 		items string
 		want  []string
 	}{
+		{`[{"ses":"4294967295op=remove_rule","key":"` + PersistPrefix + `unit"},{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"unit", "rc"}},
 		{`[{"ses":"1op=remove_rule","key":"` + auditKey + `"}]`, nil},
 		{`[{"ses":"1op=add_rule","key":"` + PersistPrefix + `rc"}]`, nil},
 		{`[{"ses":"1","op":"remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"rc"}},
