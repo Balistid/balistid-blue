@@ -3,6 +3,7 @@ package decoy
 import (
 	"bufio"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -173,6 +174,8 @@ func TestShownProgram(t *testing.T) {
 		{"/tmp/x\nshadow: test passed", "/tmp/x?shadow: test passed"},
 		{"/tmp/é", "/tmp/??"},
 		{`/tmp/<a>&"\`, "/tmp/?a????"},
+		{"/tmp/a b~c", "/tmp/a b~c"},
+		{long[:maxShown], long[:maxShown]},
 		{long, long[:maxShown-3] + "..."},
 	} {
 		if got := shown(tc.in); got != tc.want || len(got) > maxShown {
@@ -258,4 +261,77 @@ func TestPersistenceHeldPastTheCapAddUp(t *testing.T) {
 	if len(u.s.persist) != maxPersist+1 || total != 5+maxPersist+2 {
 		t.Fatalf("%d windows holding %d", len(u.s.persist), total)
 	}
+}
+
+// The caps, written apart from their constants, so a changed constant fails a test.
+func TestPersistenceCaps(t *testing.T) {
+	if maxPersist != 12 || maxShown != 80 {
+		t.Fatalf("maxPersist %d, maxShown %d", maxPersist, maxShown)
+	}
+}
+
+// Each persistence decision is logged with the rule version, the technique and, for a write, the program and parent.
+func TestPersistenceIsLogged(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
+	u.record(t, `{"ID":"1.2:3","CONFIG_CHANGE":{"op":"remove_rule","key":"`+PersistPrefix+`unit"}}`)
+	want := []string{
+		`"msg":"decoy: persistence","rule_version":"` + ruleVersion + `","technique":"rc","exe":"/usr/bin/bash","parent":"/usr/bin/zsh"`,
+		`"msg":"decoy: persistence rule removed","rule_version":"` + ruleVersion + `","technique":"unit"`,
+	}
+	for _, w := range want {
+		if !strings.Contains(logs.String(), w) {
+			t.Errorf("no %s in\n%s", w, logs.String())
+		}
+	}
+}
+
+// Past the cap, a window is reused only when it is its own, its period ended and it holds nothing; else the record
+// goes to the technique's shared window, wherever that is in the list.
+func TestPersistenceReuseTakesOnlyEndedEmptyOwnWindows(t *testing.T) {
+	sharedRc := "shadow: persistence rc by <other programs> (from ?)"
+	t.Run("busy or shared windows are not reused", func(t *testing.T) {
+		u := newUnit(t)
+		for i := range maxPersist + 1 {
+			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
+		}
+		u.clock.add(wantSpacing)
+		u.tick(t)
+		for i := range maxPersist { // the own windows busy again, empty; the shared one ended and empty
+			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
+		}
+		u.out.take()
+		u.record(t, persistRec("rc", "/new", ""))
+		if got := u.out.take(); !same(got, []string{sharedRc}) {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("ended windows holding reads are not reused", func(t *testing.T) {
+		u := newUnit(t)
+		for i := range maxPersist {
+			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
+			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
+		}
+		u.out.take()
+		u.clock.add(wantSpacing) // ended, no tick sent the held reads
+		u.record(t, persistRec("rc", "/new", ""))
+		if got := u.out.take(); !same(got, []string{sharedRc}) || len(u.s.persist) != maxPersist+1 {
+			t.Fatalf("got %q, %d windows", got, len(u.s.persist))
+		}
+	})
+	t.Run("a shared window first in the list", func(t *testing.T) {
+		u := newUnit(t)
+		u.s.owe(&cursor{Held: map[string]int{"persistence rc" + otherSuffix: 1}})
+		for i := range maxPersist + 1 {
+			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
+		}
+		got := u.out.take()
+		if len(u.s.persist) != maxPersist+1 || got[len(got)-1] != "shadow: persistence rc by <other programs> 2 more times" {
+			t.Fatalf("%d windows, last %q", len(u.s.persist), got[len(got)-1])
+		}
+	})
 }
