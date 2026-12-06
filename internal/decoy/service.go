@@ -305,9 +305,7 @@ func testRule(path string, ino uint64, nonce string) detect.Rule {
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
-	if len(s.waiting) > 0 { // each line, not each tick: a flood of lines must not hold a due alarm (Codex on #363)
-		s.deliver(ctx, s.c.Now())
-	}
+	s.deliver(ctx, s.c.Now()) // each line, not each tick: a flood of lines must not hold a due alarm (Codex on #363)
 	if !bytes.Contains(line, marker) {
 		return
 	}
