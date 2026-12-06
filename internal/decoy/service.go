@@ -102,8 +102,9 @@ type service struct {
 	c         Config
 	decoys    []watched
 	unmatched watched
-	gapWins   []watched // one per cause seen, of the four a gap has
-	persist   []watched // up to maxPersist per technique and exe or removed rule, and one shared per technique
+	gapWins   []watched        // one per cause seen, of the four a gap has
+	persist   []watched        // up to maxPersist per technique and exe or removed rule, and one shared per technique
+	sizes     map[string]int64 // per "path" target: its size when the service last saw it, the explanation's base
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -208,6 +209,12 @@ func newService(c Config) *service {
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
+	}
+	s.sizes = map[string]int64{}
+	for _, t := range c.State.Persist {
+		if fi, err := os.Lstat(t.Path); err == nil && t.Kind == "path" {
+			s.sizes[t.Path] = fi.Size()
+		}
 	}
 	return s
 }
@@ -398,7 +405,71 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	}
 	label := persistLabel + technique + " by " + shown(exe)
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", shown(exe), "parent", parent)
-	s.touched(ctx, s.persistWindow(technique, label), " (from "+parent+")")
+	s.touched(ctx, s.persistWindow(technique, label), " (from "+parent+")"+s.explain(ev, technique))
+}
+
+// checks is the command per technique that shows a hit on the host; a key read has none to show.
+var checks = map[string]string{"rc": "tail -n 5 ", "unit": "cat ", "autostart": "cat ", "authorized-keys": "ssh-keygen -lf "}
+
+// explain is a persistence record's evidence for the phone, never content (the channel is a third party's server and
+// startup files hold tokens): the watched file the record names, its size change since the service last saw it, and a
+// command that shows it on the host. "" when the record names none of the targets.
+func (s *service) explain(ev map[string]any, technique string) string {
+	cwdv, _ := ev["CWD"].(map[string]any)
+	cwd, _ := cwdv["cwd"].(string)
+	items, _ := ev["PATH"].([]any)
+	for _, it := range items {
+		item, _ := it.(map[string]any)
+		name, _ := item["name"].(string)
+		if nametype, _ := item["nametype"].(string); name == "" || nametype == "PARENT" { // the directory, not the file
+			continue
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(cwd, name)
+		}
+		name = filepath.Clean(name)
+		for _, t := range s.c.State.Persist {
+			if t.Technique == technique && (name == t.Path || t.Kind == "dir" && strings.HasPrefix(name, t.Path+"/")) {
+				return " " + shown(s.tilde(name)) + s.sizeChange(name, t.Kind) + s.check(technique, name)
+			}
+		}
+	}
+	return ""
+}
+
+// sizeChange is the file's size against the last one seen for a "path" target, or its size for a file in a tree.
+func (s *service) sizeChange(name, kind string) string {
+	fi, err := os.Lstat(name)
+	if err != nil || !fi.Mode().IsRegular() || kind == "open" {
+		return ""
+	}
+	if kind != "path" {
+		return fmt.Sprintf(" %d B", fi.Size())
+	}
+	prev, seen := s.sizes[name]
+	s.sizes[name] = fi.Size() // a path target's name is the target's: the map stays within the targets
+	if !seen {
+		return fmt.Sprintf(" %d B", fi.Size())
+	}
+	return fmt.Sprintf(" %+d B", fi.Size()-prev)
+}
+
+func (s *service) check(technique, name string) string {
+	if c, ok := checks[technique]; ok {
+		return "; check: " + c + shown(s.tilde(name))
+	}
+	return ""
+}
+
+// tilde is name with the home, where the decoys lie, as ~.
+func (s *service) tilde(name string) string {
+	if len(s.c.State.Decoys) == 0 {
+		return name
+	}
+	if rest, ok := strings.CutPrefix(name, filepath.Dir(s.c.State.Decoys[0].Path)+"/"); ok {
+		return "~/" + rest
+	}
+	return name
 }
 
 // persistWindow is label's window: its own, a new one while fewer than maxPersist exist, an ended one that holds

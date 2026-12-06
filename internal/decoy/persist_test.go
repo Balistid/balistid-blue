@@ -3,9 +3,11 @@ package decoy
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -372,5 +374,73 @@ func TestRemovedRulesShapes(t *testing.T) {
 		if got := removedRules(ev); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.items, got, tc.want)
 		}
+	}
+}
+
+// The pilot's records with the pilot's targets: each message names the watched file and a command that shows it on
+// the host, never the file's content; a key read gets no command.
+func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
+	const h = "/var/lib/pilot"
+	u := newUnit(t)
+	u.s.c.State.Persist = []PersistTarget{{h + "/.zshrc", "rc", "path"}, {h + "/.config/systemd/user", "unit", "dir"},
+		{h + "/.config/autostart", "autostart", "dir"}, {h + "/.ssh/authorized_keys", "authorized-keys", "path"},
+		{h + "/.ssh/id_ed25519", "key-read", "open"}}
+	u.s = newService(u.s.c)
+	b, err := os.ReadFile("testdata/persist-pilot.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(b)) {
+		u.record(t, strings.TrimSpace(line))
+	}
+	got := u.out.take()
+	for i, w := range map[int]string{
+		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc; check: tail -n 5 " + h + "/.zshrc",
+		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: cat " + h + "/.config/systemd/user/upd.service",
+		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: cat " + h + "/.config/autostart/upd.desktop",
+		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
+		8: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
+	} {
+		if len(got) != 10 || got[i] != w {
+			t.Errorf("message %d: %q,\nwant %q", i, got[min(i, len(got)-1)], w)
+		}
+	}
+}
+
+// The size change since the service last saw a startup file, a new file's size in a tree, ~ for the home; a file the
+// targets do not name gets no explanation.
+func TestPersistenceExplainsTheSizeChange(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
+	writeFile(t, rc, "abc\n", 0o600)
+	must(t, os.Mkdir(tree, 0o700))
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}}
+	u.s = newService(u.s.c)
+	write := func(p, data string) {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // the test's temp dir
+		must(t, err)
+		_, err = f.WriteString(data)
+		must(t, errors.Join(err, f.Close()))
+	}
+	rec := func(exe, name string) string {
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":%q},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
+			PersistPrefix+map[bool]string{true: "rc", false: "autostart"}[strings.HasSuffix(name, ".zshrc")], exe, home, name)
+	}
+	write(rc, "0123456789")
+	u.record(t, rec("/a", rc))
+	write(rc, "01234")
+	u.record(t, rec("/b", ".zshrc")) // relative to the process's cwd
+	write(filepath.Join(tree, "x.desktop"), "1234567")
+	u.record(t, rec("/c", filepath.Join(tree, "x.desktop")))
+	u.record(t, rec("/d", filepath.Join(home, "elsewhere.zshrc")))
+	want := []string{
+		"shadow: persistence rc by /a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc by /b (from ?) ~/.zshrc +5 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence autostart by /c (from ?) ~/autostart/x.desktop 7 B; check: cat ~/autostart/x.desktop",
+		"shadow: persistence rc by /d (from ?)",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
