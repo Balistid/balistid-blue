@@ -110,7 +110,8 @@ func TestPersistenceTargetUnreachableFailsTheTest(t *testing.T) {
 	u.startTest(t)
 	u.clock.add(wantWait)
 	u.tick(t)
-	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (acl)") {
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (acl)") ||
+		strings.Contains(got[0], "rule not seen") {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -225,7 +226,7 @@ func TestPersistenceTargetUnknownFailsTheTest(t *testing.T) {
 	u.tick(t)
 	got := u.out.take()
 	if len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (ENOTDIR)") ||
-		!strings.Contains(got[0], "persistence rc 5 unreachable (ELOOP)") {
+		!strings.Contains(got[0], "persistence rc 5 unreachable (ELOOP)") || strings.Contains(got[0], "rule not seen") {
 		t.Fatalf("got %q", got)
 	}
 }
