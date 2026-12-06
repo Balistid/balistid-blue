@@ -65,6 +65,7 @@ truth of health and loss signals, the alert path to the maintainer's phone.
 | T39 | A1 | Change a pair or rule after its window, or see a window before the rule is written | The job's name binds the pair's and rules' bytes, so they precede the job; one window per program, else INVALID (0077 points 2, 3) | invalid_never_counted | designed: a window made outside the runner can inform a rule (0077 point 8) |
 | T40 | A1 | Get MISSED or QUIET from a window that recorded nothing of the job, or from a broken rule | A valid window holds the program's exec under the job's uid and the canary under root; a pair, rule or result that does not decode strictly is INVALID; built-in controls (0077 points 3, 4) | control_empty, control_all, invalid_never_counted | designed: records lost during a run are not reported at 2c09799 |
 | T42 | A1 | Read a home key file unseen, or silence or forge the alert | Decoys drawn at install, root-only; locked open/wa rules; own uid, traverse ACL, HTTPS, secret only it reads; daily test of each rule, nonce (0085, 0087) | acceptance/4.toml | designed: shadow; harmless readers alert; only the maintainer sees silence |
+| T44 | A1 | Write a shell startup file or authorized_keys as the user | Existing ones immutable at install; a lock gone (statx) goes to the phone with who removed it (ioctl rule) (0099) | ADR 0099 tests | designed: draft; ~/.ssh moved aside or authorized_keys2 gets past; installers and editors need an unlock |
 
 ## Assumptions
 

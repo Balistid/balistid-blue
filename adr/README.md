@@ -1,8 +1,7 @@
 # Decisions in force
 
-One line per ADR: what of it still holds. "amended" names the later ADRs that changed part of it; "frozen" is code
-ADR 0076 froze unmet; "dormant" is decided but not built. A new ADR is only for a hard-to-reverse decision (root,
-install, threat model, what and how we measure); the rest goes into the pull request or STATUS.md (ADR 0001).
+One line per ADR: what still holds. "amended": later ADRs changed part of it; "frozen": ADR 0076 froze it unmet;
+"dormant": decided, not built. An ADR only for what is hard to reverse; the rest goes to the PR or STATUS.md (0001).
 
 | ADR | State | What holds |
 |---|---|---|
@@ -98,3 +97,4 @@ install, threat model, what and how we measure); the rest goes into the pull req
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
 | 0092 | rejected | No scheduled-message dead-man on a laptop: NetworkManager is down before sleep.target, and a suspend opens a silent window |
 | 0093 | proposed | The host runner is retired: its code, component and units go; the installer's shared checks move to the decoy and recorder tests |
+| 0099 | proposed | The installer locks the shell's existing startup files and authorized_keys immutable; a lock gone goes to the phone with who removed it |

@@ -25,6 +25,7 @@ const (
 	maxTopicBytes        = 128
 	maxPath              = 4096
 	minDecoys, maxDecoys = 3, 5 // ADR 0085 point 1
+	maxLocked            = 9    // the shell's startup files and authorized_keys (ADR 0099)
 	// allowedPerm is 0640 at most: the topic is the channel's secret, so no other uid reads either file.
 	allowedPerm fs.FileMode = 0o640
 )
@@ -50,6 +51,14 @@ type State struct {
 	Decoys        []Decoy `json:"decoys"`
 	TestPath      string  `json:"test_path"`
 	TestIno       uint64  `json:"test_ino"`
+	// Locked are the files the installer set immutable (ADR 0099); the service reports a lock gone.
+	Locked []Locked `json:"locked,omitempty"`
+}
+
+// Locked is a file the installer set immutable: its path and the inode it was.
+type Locked struct {
+	Path string `json:"path"`
+	Ino  uint64 `json:"ino"`
 }
 
 // Owner is who may own the installer's files: the uid, root on the host, and the group, the service's own.
@@ -113,6 +122,15 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: decoy %d: no ctime, or nanoseconds not 0 to 999999999", d.Number)
 		}
 		numbers[d.Number], paths[d.Path], inodes[d.Ino] = true, true, true
+	}
+	if len(s.Locked) > maxLocked {
+		return State{}, fmt.Errorf("decoy: state: %d locked files, at most %d", len(s.Locked), maxLocked)
+	}
+	for _, l := range s.Locked {
+		if !plainPath(l.Path) || paths[l.Path] || l.Ino == 0 || inodes[l.Ino] {
+			return State{}, errors.New("decoy: state: a locked file's path not clean and absolute, or repeated, or its inode 0 or repeated")
+		}
+		paths[l.Path], inodes[l.Ino] = true, true
 	}
 	return s, nil
 }

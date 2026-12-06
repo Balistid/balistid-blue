@@ -51,6 +51,9 @@ type Config struct {
 	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
 	// keeps none, and a start begins at the file's end.
 	Cursor string
+	// Immutable reports a locked file's inode and whether its immutable attribute is set, Statx on the host; nil
+	// checks no lock.
+	Immutable func(path string) (ino uint64, immutable bool, err error)
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -88,6 +91,8 @@ type service struct {
 	failed    bool      // a send failed since the last test message ntfy accepted
 	lastByte  time.Time // when Laurel's file last gave a byte, or the start
 	saved     time.Time // when the cursor was last written
+	locks     []lock    // the state's locked files, in its order
+	lastSet   setflags  // the latest attribute change the ioctl rules recorded
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -183,6 +188,9 @@ func newService(c Config) *service {
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
 	}
+	for _, l := range c.State.Locked {
+		s.locks = append(s.locks, lock{Locked: l, held: true, w: watched{label: "lock removed on " + s.tilde(l.Path)}})
+	}
 	return s
 }
 
@@ -244,6 +252,10 @@ func (s *service) record(ctx context.Context, line []byte) {
 	ev, err := detect.DecodeRecord(line)
 	if err != nil {
 		s.gap(ctx, gapDecode)
+		return
+	}
+	if lockKeyRule.Holds(ev) {
+		s.setFlags(ctx, ev)
 		return
 	}
 	// A decoy's inode alerts under any name, the test path's too (a user namespace can bind-mount a decoy there).
@@ -370,6 +382,9 @@ func (s *service) watchedAll() []*watched {
 	for i := range s.gapWins {
 		all = append(all, &s.gapWins[i])
 	}
+	for i := range s.locks {
+		all = append(all, &s.locks[i].w)
+	}
 	return all
 }
 
@@ -411,6 +426,7 @@ func (s *service) tick(ctx context.Context) {
 		s.gap(ctx, gapSilent)
 	}
 	s.flush(ctx, now)
+	s.checkLocks(ctx, now)
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)

@@ -82,7 +82,9 @@ type decoyPlan struct {
 	keep   bool // a reinstall: names, test decoy, topic and rules are the installed ones
 	topic  bool // a topic is installed
 	rules  bool // rules are installed, the state's
-	loaded bool // the rules file is older than the last boot, which loaded it
+	// rulesText is the installed rules: a lock added since the install changes them (ADR 0099).
+	rulesText []byte
+	loaded    bool // the rules file is older than the last boot, which loaded it
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
@@ -272,6 +274,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	if string(rules) != string(decoyRulesText(st)) {
 		return p, errors.New("/" + decoyRules + " is not the installed state's: the state was changed by hand")
 	}
+	p.rulesText = rules
 	fi, err := host.Lstat(decoyRules)
 	if err != nil {
 		return p, fmt.Errorf("/%s: %w", decoyRules, err)
@@ -412,6 +415,9 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
+	if st.Locked, err = lockStartup(cfg, home, p.acct); err != nil {
+		return err
+	}
 	return p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] })
 }
 
@@ -446,9 +452,10 @@ func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileI
 			return err
 		}
 	}
-	if p.rules {
+	if p.rules && string(p.rulesText) == string(decoyRulesText(st)) {
 		return nil
 	}
+	p.loaded = false // a changed file loads at the next boot
 	if err := wholefile.WriteIn(host, decoyRules, decoyRulesText(st), 0o640); err != nil {
 		return fmt.Errorf("step write /%s: %w", decoyRules, err)
 	}
@@ -549,6 +556,10 @@ func decoyRulesText(st decoy.State) []byte {
 		fmt.Fprintf(&b, "-a always,exit -F path=%s -F perm=wa -k %s\n", d.Path, decoyGroup)
 	}
 	open(st.TestPath)
+	if len(st.Locked) > 0 { // FS_IOC_SETFLAGS of either ABI: who removed a lock (ADR 0099); an ioctl names no file
+		fmt.Fprintf(&b, "-a always,exit -F arch=b64 -S ioctl -F a1=0x40086602 -k %s\n", decoy.LockKey)
+		fmt.Fprintf(&b, "-a always,exit -F arch=b32 -S ioctl -F a1=0x40046602 -k %s\n", decoy.LockKey)
+	}
 	return []byte(b.String())
 }
 
