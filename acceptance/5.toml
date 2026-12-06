@@ -1,0 +1,50 @@
+# Acceptance numbers for persistence writes and key reads in the home reported to the phone, in shadow (ADR 0097).
+# Written before code (R3); only the maintainer changes a number, through an ADR. The first four are measured by the
+# change's tests and the pilot (Balistid/balistid-blue#360); the last over seven days on the host after the install's
+# reboot. Each metric names its threat rows (THREAT_MODEL.md), its ADR and how it is measured; a measurement that
+# cannot run is a miss.
+
+[meta]
+floor = 5
+status = "proposed"          # approved with the pull request that adds this file
+note = "Shadow: every message says shadow; the daily count of the maintainer's own writes decides live or redesign."
+
+[[metric]]
+id = "techniques_reported"
+min = 5
+unit = "of 5 techniques (shell startup file, user unit, autostart entry, authorized_keys, private key read) whose pilot record becomes a message naming the technique, the program and its parent"
+rows = ["T43"]
+adr = "0097"
+method = "internal/decoy TestPersistenceFromThePilotsRecords over the pilot's Laurel records with the product's keys; the pilot's auditd caught 8 of 8 on a runner (#360)."
+
+[[metric]]
+id = "twin_silent"
+max = 0
+unit = "of 5 harmless twins (the user's own tool doing the same change) that pass without a message"
+rows = ["T43"]
+adr = "0097"
+method = "The same test: each twin's record is a message too; nothing passes by program."
+
+[[metric]]
+id = "messages_per_window"
+max = 1
+unit = "messages per technique and program in ten minutes, the rest counted into the window's end; at most 17 windows whatever the programs"
+rows = ["T43", "T20"]
+adr = "0097"
+method = "internal/decoy TestPersistenceOneWindowPerTechniqueAndProgram and TestPersistenceWindowsAreBounded."
+
+[[metric]]
+id = "record_to_message_s"
+max = 60
+unit = "seconds from a technique's record in Laurel's file to its message sent, the service's poll and send included"
+rows = ["T43"]
+adr = "0097"
+method = "On the host after the reboot: the maintainer appends one alias to the shell's startup file at a written time; the record's time and the service's 'message sent' log line are compared."
+
+[[metric]]
+id = "own_writes_per_day"
+max = 2
+unit = "persistence messages a day on average over the seven days that the maintainer confirms as their own change"
+rows = ["T43"]
+adr = "0097"
+method = "The service's log of sent persistence messages is counted per day and each is asked about once; more than 2 a day means redesign (attribution or another reader) before going live."
