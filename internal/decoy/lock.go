@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -69,9 +70,9 @@ func (s *service) checkLocks(ctx context.Context, now time.Time) {
 		case !held && l.held:
 			slog.WarnContext(ctx, "decoy: lock removed", "rule_version", ruleVersion, "path", shown(l.Path))
 			l.held, l.due = false, now.Add(lockWait)
-		case !l.held && !l.due.IsZero() && !now.Before(l.due):
+		case !l.due.IsZero() && !now.Before(l.due): // due is zero while held
 			by := " by an unrecorded process"
-			if !s.lastSet.at.IsZero() && now.Sub(s.lastSet.at) <= setWindow {
+			if now.Sub(s.lastSet.at) <= setWindow { // a zero time is long past
 				by = " by " + s.lastSet.exe + " (uid " + s.lastSet.uid + ")"
 			}
 			l.due = time.Time{}
@@ -82,11 +83,10 @@ func (s *service) checkLocks(ctx context.Context, now time.Time) {
 
 // tilde is name with the home, where the decoys lie, as ~.
 func (s *service) tilde(name string) string {
-	if len(s.c.State.Decoys) == 0 {
-		return shown(name)
-	}
-	if rest, ok := strings.CutPrefix(name, filepath.Dir(s.c.State.Decoys[0].Path)+"/"); ok {
-		return shown("~/" + rest)
+	for _, d := range s.c.State.Decoys {
+		if rest, ok := strings.CutPrefix(name, filepath.Dir(d.Path)+"/"); ok {
+			return shown("~/" + rest)
+		}
 	}
 	return shown(name)
 }
@@ -98,10 +98,16 @@ func StatxImmutable(path string) (uint64, bool, error) {
 	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_INO, &st); err != nil {
 		return 0, false, fmt.Errorf("statx: %w", err)
 	}
-	if st.Attributes_mask&unix.STATX_ATTR_IMMUTABLE == 0 {
-		return st.Ino, false, fmt.Errorf("statx: %s reports no immutable attribute", path)
+	immutable, err := immutableOf(st.Attributes_mask, st.Attributes)
+	return st.Ino, immutable, err
+}
+
+// immutableOf is statx's immutable attribute, an error when the file system does not report it.
+func immutableOf(mask, attributes uint64) (bool, error) {
+	if mask&unix.STATX_ATTR_IMMUTABLE == 0 {
+		return false, errors.New("statx: the file system reports no immutable attribute")
 	}
-	return st.Ino, st.Attributes&unix.STATX_ATTR_IMMUTABLE != 0, nil
+	return attributes&unix.STATX_ATTR_IMMUTABLE != 0, nil
 }
 
 // maxShown bounds a path in a message and the cursor.

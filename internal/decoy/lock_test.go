@@ -3,6 +3,7 @@ package decoy
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,8 +145,8 @@ func TestStatxImmutable(t *testing.T) {
 	if ino != fi.Sys().(*syscall.Stat_t).Ino || immutable {
 		t.Fatalf("ino %d immutable %v", ino, immutable)
 	}
-	if _, _, err := StatxImmutable(p + "x"); err == nil {
-		t.Fatal("a missing file")
+	if ino, immutable, err := StatxImmutable(p + "x"); err == nil || !strings.HasPrefix(err.Error(), "statx: ") || ino != 0 || immutable {
+		t.Fatalf("a missing file: %d %v %v", ino, immutable, err)
 	}
 }
 
@@ -182,4 +183,135 @@ func manyLocked(n int) []Locked {
 		l = append(l, Locked{Path: fmt.Sprintf("/h/f%d", i), Ino: uint64(i + 1)})
 	}
 	return l
+}
+
+// statx's attribute: set, clear, or not reported by the file system.
+func TestImmutableOf(t *testing.T) {
+	const bit = 0x10 // STATX_ATTR_IMMUTABLE
+	for _, c := range []struct {
+		mask, attrs uint64
+		want, err   bool
+	}{{bit, bit, true, false}, {bit, 0, false, false}, {bit | 4, 4, false, false}, {0, bit, false, true}, {4, 4, false, true}} {
+		got, err := immutableOf(c.mask, c.attrs)
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("mask %x attrs %x: %v, %v", c.mask, c.attrs, got, err)
+		}
+	}
+}
+
+// A lock removed, set again and removed again after the window: two messages; removed twice within the window, the
+// second is held in the cursor under the lock's label. The logs name each step.
+func TestLockAgainAndHeld(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	type state = struct {
+		ino       uint64
+		immutable bool
+		err       error
+	}
+	u, f, rc := lockUnit(t)
+	u.s.c.Cursor = t.TempDir()
+	cycle := func() {
+		f[rc] = state{77, false, nil}
+		u.tick(t)
+		u.clock.add(lockWait)
+		u.tick(t)
+		f[rc] = state{77, true, nil}
+		u.tick(t)
+	}
+	u.record(t, setRec("/usr/bin/chattr", 1002, "no"))
+	cycle()
+	u.clock.add(wantSpacing)
+	cycle()
+	if got := u.out.take(); len(got) != 2 {
+		t.Fatalf("got %q", got)
+	}
+	cycle()
+	var c cursor
+	u.s.keep(t.Context(), nil, &c)
+	if c.Held["lock removed on ~/.zshrc"] != 1 {
+		t.Fatalf("held %v", c.Held)
+	}
+	for _, w := range []string{`"msg":"decoy: lock removed","rule_version":"decoy/1","path":"` + shown(rc) + `"`,
+		`"msg":"decoy: lock set again","rule_version":"decoy/1","path":"` + shown(rc) + `"`,
+		`"msg":"decoy: an attribute change refused","rule_version":"decoy/1","exe":"/usr/bin/chattr","uid":"1002"`} {
+		if !strings.Contains(logs.String(), w) {
+			t.Errorf("no %s", w)
+		}
+	}
+}
+
+// Who removed it: a successful record exactly a minute before the gone lock's message counts, one a second older
+// does not; the waits are ten seconds and a minute.
+func TestLockWhoWindow(t *testing.T) {
+	if lockWait != 10*time.Second || setWindow != time.Minute || maxShown != 80 {
+		t.Fatal("constants")
+	}
+	type state = struct {
+		ino       uint64
+		immutable bool
+		err       error
+	}
+	for _, c := range []struct {
+		age  time.Duration
+		want string
+	}{{setWindow, " by /usr/bin/chattr (uid 0)"}, {setWindow + time.Second, " by an unrecorded process"}} {
+		u, f, rc := lockUnit(t)
+		u.record(t, setRec("/usr/bin/chattr", 0, "yes"))
+		u.clock.add(c.age - lockWait)
+		f[rc] = state{77, false, nil}
+		u.tick(t)
+		u.clock.add(lockWait)
+		u.tick(t)
+		if got := u.out.take(); !same(got, []string{"shadow: lock removed on ~/.zshrc" + c.want}) {
+			t.Errorf("%v: %q", c.age, got)
+		}
+	}
+}
+
+// shown keeps printable ASCII but what JSON escapes, cuts at 80 bytes with "...", and names an empty path "?".
+func TestShownLock(t *testing.T) {
+	long := strings.Repeat("a", 81)
+	for in, want := range map[string]string{"/a b~": "/a b~", "a\x1fb\x7f\"\\<>&": "a?b??????", "": "?",
+		strings.Repeat("a", 80): strings.Repeat("a", 80), long: strings.Repeat("a", 77) + "...", "é": "??"} {
+		if got := shown(in); got != want {
+			t.Errorf("shown(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A lock held all along sends nothing however long; a sent lock sends no count later; a path outside the home is
+// shown whole, one in the home as ~ whichever decoy names the home.
+func TestLockHeldAndNames(t *testing.T) {
+	type state = struct {
+		ino       uint64
+		immutable bool
+		err       error
+	}
+	u, f, rc := lockUnit(t)
+	for range 3 {
+		u.tick(t)
+		u.clock.add(wantSpacing)
+	}
+	f[rc] = state{77, false, nil}
+	u.tick(t)
+	u.clock.add(lockWait)
+	for range 3 {
+		u.tick(t)
+		u.clock.add(wantSpacing)
+	}
+	if got := u.out.take(); !same(got, []string{"shadow: lock removed on ~/.zshrc by an unrecorded process"}) {
+		t.Fatalf("got %q", got)
+	}
+	cfg := u.s.c
+	cfg.State.Decoys = append([]Decoy{{Path: "/elsewhere/k"}}, cfg.State.Decoys...)
+	s := newService(cfg)
+	if got := s.tilde(rc); got != "~/.zshrc" {
+		t.Errorf("home %q", got)
+	}
+	if got := s.tilde("/srv/x"); got != "/srv/x" {
+		t.Errorf("outside %q", got)
+	}
 }
