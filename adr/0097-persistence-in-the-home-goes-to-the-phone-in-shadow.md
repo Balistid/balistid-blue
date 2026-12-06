@@ -44,8 +44,10 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   inside the lab's sandboxes) are not watched; cron is left out (PAM refuses the user's crontab on the host).
 - A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall,
   and the installer says a restart suffices only when the last boot loaded both files.
-- Open (HIGH, for the gate): a renamed parent of a `dir=` path (`mv ~/.config/systemd`) unhooks its rule with no
-  record; a path absent at boot loses its rule to `-c` without a word. The daily test proves the decoys' rules only.
+- Bound (HIGH, for the gate): it covers an actor who does not study the rules; a renamed ancestor of a watched path
+  or a path absent at boot is silent, and the daily test proves the decoys' rules only. The kernel does not say which
+  inode a `dir=` rule tagged, so no inode check closes it; extending the daily probe with a failed write-open on each
+  watched path would.
 - Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
   Two programs sharing their first 77 bytes share a window and a name.
 - Persistence messages carry a program path, which `acceptance/4.toml`'s `message_carries_path` counts for decoy
