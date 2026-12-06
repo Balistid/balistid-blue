@@ -175,6 +175,29 @@ def raw_records() -> list[tuple[float, str, str]]:
     return [(float(m[1]), m[3], m[2]) for line in complete_lines(AUDIT_LOG) if (m := RAW.match(line))]
 
 
+RAW_FULL = re.compile(r'^type=SYSCALL msg=audit\((\d+\.\d+):\d+\):.* success=(\w+) .* key="([^"]*)"')
+RAW_CHANGE = re.compile(r'^type=CONFIG_CHANGE msg=audit\((\d+\.\d+):\d+\):.* op=(\S+) key="([^"]*)"')
+
+
+def raw_success() -> list[tuple[float, str, str]]:
+    """(event time, key, success) of each keyed SYSCALL record in auditd's own log."""
+    return [(float(m[1]), m[3], m[2]) for line in complete_lines(AUDIT_LOG) if (m := RAW_FULL.match(line))]
+
+
+def raw_changes() -> list[tuple[float, str, str]]:
+    """(event time, key, op) of each keyed CONFIG_CHANGE record in auditd's own log."""
+    return [(float(m[1]), m[3], m[2]) for line in complete_lines(AUDIT_LOG) if (m := RAW_CHANGE.match(line))]
+
+
+def laurel_changes() -> list[tuple[float, dict]]:
+    out = []
+    for line in complete_lines(LAUREL_LOG):
+        rec = json.loads(line)
+        if "CONFIG_CHANGE" in rec:
+            out.append((float(rec["ID"].split(":")[0]), rec))
+    return out
+
+
 def laurel_records() -> list[tuple[float, str, dict]]:
     out = []
     for line in complete_lines(LAUREL_LOG):
@@ -229,7 +252,7 @@ def main() -> int:
         time.sleep(GAP)
         windows.append((name, label, key, t0, time.time()))
 
-    act("control", "auditd", "pilot-control", None)
+    act("control", "auditd", "pilot-control", ["sh", "-c", "echo x > /tmp/pilot-control"], user=False)
     act("control", "falco", "-", ["cat", "/etc/shadow"], user=False)
     c0, t_start = cpu_ticks(), time.time()
     for name, (_, _, key, attack, twin) in TECHNIQUES.items():
@@ -238,6 +261,7 @@ def main() -> int:
         act(name, "attack", key, ["python3", str(script)])
         act(name, "twin", key, [a.format(H=HOME) for a in twin])
     elapsed, c1 = time.time() - t_start, cpu_ticks()
+    cases = run_cases()
     hz = os.sysconf("SC_CLK_TCK")
     cpu = ", ".join(f"{n} {(c1[n] - c0.get(n, 0)) / hz / elapsed * 100:.2f} %" for n in c1)
     stop("falco")
@@ -274,6 +298,11 @@ def main() -> int:
     print(table)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         Path(summary).write_text(table + "\n")
+    table2 = cases_table(cases)
+    print(table2)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as f:
+            f.write("\n" + table2 + "\n")
     print("::group::Laurel records per action")
     print(json.dumps(records, indent=1))
     print("::endgroup::")
@@ -283,6 +312,63 @@ def main() -> int:
             print("$", *argv, done.stdout, done.stderr, sep="\n")
         return 1
     return 0
+
+
+def run_cases() -> list[tuple[str, str, float, float, str]]:
+    """The open gap of #361: what a renamed ancestor, an absent path and a failed write-open by another uid record."""
+    sh("useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", "other")
+    sh("chmod", "0711", str(HOME))  # traverse for another uid, as the decoy service's ACL gives it
+    absent = sh("auditctl", "-a", "always,exit", "-F", f"dir={HOME}/.config/absent", "-F", "perm=wa", "-k", "pilot-absent",
+                check=False)
+    print(f"auditctl dir= on an absent directory: exit {absent.returncode} {absent.stderr.strip()}")
+    cases: list[tuple[str, str, float, float, str]] = []
+
+    def case(name: str, key: str, expect: str, *steps: list[str]) -> None:
+        t0 = time.time()
+        for argv in steps:
+            done = sh(*argv, check=False)
+            print(f"  {name}: {' '.join(argv[-3:])} -> exit {done.returncode}")
+        time.sleep(GAP)
+        cases.append((name, key, t0, time.time(), expect))
+
+    def probe(p: str) -> list[str]:
+        return ["runuser", "-u", "other", "--", "python3", "-c", f"open({p!r}, 'a')"]
+
+    def mine(*argv: str) -> list[str]:
+        return ["runuser", "-u", USER, "--", *argv]
+
+    h = str(HOME)
+    case("4a probe on an intact path= (.zshrc)", "pilot-rc", "1, success=no", probe(f"{h}/.zshrc"))
+    case("4b probe on an intact dir= (autostart)", "pilot-xdg", "1, success=no", probe(f"{h}/.config/autostart/probe"))
+    case("1 dir= parent moved, then a write", "pilot-unit", "0",
+         mine("mv", f"{h}/.config/systemd", f"{h}/.config/systemd.o"), mine("mkdir", "-p", f"{h}/.config/systemd/user"),
+         mine("cp", "/usr/share/doc/pilot/sync.service", f"{h}/.config/systemd/user/after.service"))
+    case("2 probe after the move", "pilot-unit", "0", probe(f"{h}/.config/systemd/user/probe"))
+    case("3 path= parent moved and back, then a write", "pilot-ak", "0, remove_rule",
+         mine("mv", f"{h}/.ssh", f"{h}/.s"), mine("mv", f"{h}/.s", f"{h}/.ssh"),
+         mine("bash", "-c", f"echo x >> {h}/.ssh/authorized_keys"))
+    case("5 dir= absent at load, then made and written", "pilot-absent", "?",
+         mine("mkdir", f"{h}/.config/absent"), mine("cp", "/usr/share/doc/pilot/notes.desktop", f"{h}/.config/absent/x"))
+    return cases
+
+
+def cases_table(cases: list[tuple[str, str, float, float, str]]) -> str:
+    raw, changes, lchanges = raw_success(), raw_changes(), laurel_changes()
+    laurel = laurel_records()
+    lines = ["| case | auditd records (success) | CONFIG_CHANGE (op) | Laurel records / CONFIG_CHANGE | expected |",
+             "|---|---|---|---|---|"]
+    shown: list[dict] = []
+    for name, key, t0, t1, expect in cases:
+        r = [ok for t, k, ok in raw if k == key and t0 - 0.01 <= t < t1]
+        c = [op for t, k, op in changes if k == key and t0 - 0.01 <= t < t1]
+        lr = [1 for t, k, _ in laurel if k == key and t0 - 0.01 <= t < t1]
+        lc = [rec for t, rec in lchanges if t0 - 0.01 <= t < t1]
+        shown += lc
+        lines.append(f"| {name} | {len(r)} ({', '.join(r) or '-'}) | {', '.join(c) or '-'} | {len(lr)} / {len(lc)} | {expect} |")
+    probes = [n for n, *_ in cases if n.startswith("4")]
+    if any(f"| {n} | 0 (" in "\n".join(lines) for n in probes):
+        lines.append("\nSTOP: a probe on an intact path gave no record, so a failed write-open cannot prove a rule.")
+    return "\n".join(lines) + "\n\nLaurel CONFIG_CHANGE records in the cases:\n" + json.dumps(shown, indent=1)
 
 
 if __name__ == "__main__":
