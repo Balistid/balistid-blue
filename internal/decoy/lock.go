@@ -98,16 +98,15 @@ func StatxImmutable(path string) (uint64, bool, error) {
 	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_INO, &st); err != nil {
 		return 0, false, fmt.Errorf("statx: %w", err)
 	}
-	immutable, err := immutableOf(st.Attributes_mask, st.Attributes)
-	return st.Ino, immutable, err
+	return immutableOf(st)
 }
 
-// immutableOf is statx's immutable attribute, an error when the file system does not report it.
-func immutableOf(mask, attributes uint64) (bool, error) {
-	if mask&unix.STATX_ATTR_IMMUTABLE == 0 {
-		return false, errors.New("statx: the file system reports no immutable attribute")
+// immutableOf is a statx result's inode and immutable attribute, an error when the file system does not report it.
+func immutableOf(st unix.Statx_t) (uint64, bool, error) {
+	if st.Attributes_mask&unix.STATX_ATTR_IMMUTABLE == 0 {
+		return st.Ino, false, errors.New("statx: the file system reports no immutable attribute")
 	}
-	return attributes&unix.STATX_ATTR_IMMUTABLE != 0, nil
+	return st.Ino, st.Attributes&unix.STATX_ATTR_IMMUTABLE != 0, nil
 }
 
 // maxShown bounds a path in a message and the cursor.

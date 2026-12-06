@@ -3,6 +3,7 @@ package decoy
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // setRec is Laurel's shape of an FS_IOC_SETFLAGS record with the fields of pilot #364 run 2's raw records: root's
@@ -145,7 +148,7 @@ func TestStatxImmutable(t *testing.T) {
 	if ino != fi.Sys().(*syscall.Stat_t).Ino || immutable {
 		t.Fatalf("ino %d immutable %v", ino, immutable)
 	}
-	if ino, immutable, err := StatxImmutable(p + "x"); err == nil || !strings.HasPrefix(err.Error(), "statx: ") || ino != 0 || immutable {
+	if ino, immutable, err := StatxImmutable(p + "x"); !errors.Is(err, fs.ErrNotExist) || ino != 0 || immutable {
 		t.Fatalf("a missing file: %d %v %v", ino, immutable, err)
 	}
 }
@@ -185,16 +188,16 @@ func manyLocked(n int) []Locked {
 	return l
 }
 
-// statx's attribute: set, clear, or not reported by the file system.
+// statx's attribute: set, clear, or not reported by the file system; the inode either way.
 func TestImmutableOf(t *testing.T) {
 	const bit = 0x10 // STATX_ATTR_IMMUTABLE
 	for _, c := range []struct {
 		mask, attrs uint64
 		want, err   bool
 	}{{bit, bit, true, false}, {bit, 0, false, false}, {bit | 4, 4, false, false}, {0, bit, false, true}, {4, 4, false, true}} {
-		got, err := immutableOf(c.mask, c.attrs)
-		if got != c.want || (err != nil) != c.err {
-			t.Errorf("mask %x attrs %x: %v, %v", c.mask, c.attrs, got, err)
+		ino, got, err := immutableOf(unix.Statx_t{Ino: 5, Attributes_mask: c.mask, Attributes: c.attrs})
+		if ino != 5 || got != c.want || (err != nil) != c.err {
+			t.Errorf("mask %x attrs %x: %d %v, %v", c.mask, c.attrs, ino, got, err)
 		}
 	}
 }
@@ -220,6 +223,7 @@ func TestLockAgainAndHeld(t *testing.T) {
 		u.tick(t)
 		f[rc] = state{77, true, nil}
 		u.tick(t)
+		u.tick(t) // held: neither removed nor set again
 	}
 	u.record(t, setRec("/usr/bin/chattr", 1002, "no"))
 	cycle()
@@ -233,6 +237,9 @@ func TestLockAgainAndHeld(t *testing.T) {
 	u.s.keep(t.Context(), nil, &c)
 	if c.Held["lock removed on ~/.zshrc"] != 1 {
 		t.Fatalf("held %v", c.Held)
+	}
+	if n, m := strings.Count(logs.String(), `"decoy: lock removed"`), strings.Count(logs.String(), `"decoy: lock set again"`); n != 3 || m != 3 {
+		t.Errorf("logged %d removed, %d set again; want one per change", n, m)
 	}
 	for _, w := range []string{`"msg":"decoy: lock removed","rule_version":"decoy/1","path":"` + shown(rc) + `"`,
 		`"msg":"decoy: lock set again","rule_version":"decoy/1","path":"` + shown(rc) + `"`,
