@@ -370,10 +370,6 @@ func (s *service) persistWindow(technique, label string) *watched {
 	if i := find(label); i >= 0 {
 		return &s.persist[i]
 	}
-	if strings.HasSuffix(label, otherSuffix) { // a shared window the cursor held
-		s.persist = append(s.persist, watched{label: label})
-		return &s.persist[len(s.persist)-1]
-	}
 	own := 0
 	for _, w := range s.persist {
 		if !strings.HasSuffix(w.label, otherSuffix) {
