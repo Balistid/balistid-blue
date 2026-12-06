@@ -444,3 +444,81 @@ func TestPersistenceExplainsTheSizeChange(t *testing.T) {
 		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
+
+// What explain reads of a record: the created file, not its PARENT item or an empty name; a name cleaned; only a
+// target of the record's technique and kind; a file's size, never a directory's or a key's; a tree's file by its size
+// each time, a startup file by its change; a startup file absent at the start by its size first.
+func TestPersistenceExplainReadsTheRightName(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc, tree, key, late := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart"), filepath.Join(home, "id"), filepath.Join(home, ".zlogin")
+	writeFile(t, rc, "", 0o600)
+	writeFile(t, key, "k", 0o600)
+	must(t, os.Mkdir(tree, 0o700))
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"}, {late, "rc", "path"}}
+	u.s = newService(u.s.c)
+	n := 0
+	rec := func(technique string, items ...string) string {
+		n++
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":"/p%d"},"CWD":{"cwd":%q},"PATH":[%s]}`,
+			PersistPrefix+technique, n, home, strings.Join(items, ","))
+	}
+	item := func(name, nametype string) string { return fmt.Sprintf(`{"name":%q,"nametype":%q}`, name, nametype) }
+	writeFile(t, filepath.Join(tree, "a.desktop"), "12345", 0o600)
+	must(t, os.Mkdir(filepath.Join(tree, "d"), 0o700))
+	for _, c := range []struct{ record, want string }{
+		{rec("autostart", item("", "NORMAL"), item(tree+"/", "PARENT"), item(tree+"/a.desktop", "CREATE")),
+			"~/autostart/a.desktop 5 B; check: cat ~/autostart/a.desktop"},
+		{rec("autostart", item(tree+"/d", "CREATE")), "~/autostart/d; check: cat ~/autostart/d"},
+		{rec("rc", item(home+"//.zshrc", "NORMAL")), "~/.zshrc +0 B; check: tail -n 5 ~/.zshrc"},
+		{rec("rc", item(tree+"/a.desktop", "NORMAL")), ""},
+		{rec("rc", item(rc+"/x", "NORMAL")), ""},
+		{rec("key-read", item(key, "NORMAL")), "~/id"},
+	} {
+		u.record(t, c.record)
+		msgs := u.out.take()
+		if len(msgs) != 1 || !strings.HasSuffix(msgs[0], ")"+map[bool]string{true: "", false: " " + c.want}[c.want == ""]) {
+			t.Errorf("%s: %q, want suffix %q", c.record, msgs, c.want)
+		}
+	}
+	writeFile(t, filepath.Join(tree, "a.desktop"), "1234567", 0o600)
+	u.record(t, rec("autostart", item(tree+"/a.desktop", "CREATE")))
+	writeFile(t, late, "abc", 0o600)
+	u.record(t, rec("rc", item(late, "NORMAL")))
+	want := []string{"shadow: persistence autostart by /p7 (from ?) ~/autostart/a.desktop 7 B; check: cat ~/autostart/a.desktop",
+		"shadow: persistence rc by /p8 (from ?) ~/.zlogin 3 B; check: tail -n 5 ~/.zlogin"}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+}
+
+// An empty name is no file even when the process stands inside a tree; a tree names only what lies in it; a path
+// outside the home, or a service with no home, is shown whole.
+func TestPersistenceExplainEdges(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	tree, outside := filepath.Join(home, "autostart"), filepath.Join(u.f.dir, "lib", "units")
+	must(t, os.MkdirAll(filepath.Join(tree, "sub"), 0o700))
+	must(t, os.Mkdir(outside, 0o700))
+	u.s.c.State.Persist = []PersistTarget{{tree, "autostart", "dir"}, {outside, "unit", "dir"}}
+	u.s = newService(u.s.c)
+	ev := func(technique, cwd, name string) map[string]any {
+		var m map[string]any
+		must(t, json.Unmarshal([]byte(fmt.Sprintf(`{"CWD":{"cwd":%q},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`, cwd, name)), &m))
+		return m
+	}
+	for _, c := range []struct{ technique, cwd, name, want string }{
+		{"autostart", filepath.Join(tree, "sub"), "", ""},
+		{"autostart", home, filepath.Join(home, "other", "x.desktop"), ""},
+		{"unit", home, filepath.Join(outside, "u.service"), " " + shown(filepath.Join(outside, "u.service")) + "; check: cat " + shown(filepath.Join(outside, "u.service"))},
+	} {
+		if got := u.s.explain(ev(c.technique, c.cwd, c.name), c.technique); got != c.want {
+			t.Errorf("%s %q in %s: %q, want %q", c.technique, c.name, c.cwd, got, c.want)
+		}
+	}
+	cfg := u.s.c
+	cfg.State.Decoys = nil
+	if got := newService(cfg).tilde(filepath.Join(tree, "x")); got != filepath.Join(tree, "x") {
+		t.Errorf("no home: %q", got)
+	}
+}

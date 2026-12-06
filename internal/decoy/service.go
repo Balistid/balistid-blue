@@ -104,7 +104,8 @@ type service struct {
 	unmatched watched
 	gapWins   []watched        // one per cause seen, of the four a gap has
 	persist   []watched        // up to maxPersist per technique and exe or removed rule, and one shared per technique
-	sizes     map[string]int64 // per "path" target: its size when the service last saw it, the explanation's base
+	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
+	home      string           // where the decoys lie, shown as ~
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -210,9 +211,12 @@ func newService(c Config) *service {
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
 	}
+	for _, d := range c.State.Decoys {
+		s.home = filepath.Dir(d.Path) // the installer puts every decoy in the home
+	}
 	s.sizes = map[string]int64{}
 	for _, t := range c.State.Persist {
-		if fi, err := os.Lstat(t.Path); err == nil && t.Kind == "path" {
+		if fi, err := os.Lstat(t.Path); err == nil {
 			s.sizes[t.Path] = fi.Size()
 		}
 	}
@@ -463,10 +467,7 @@ func (s *service) check(technique, name string) string {
 
 // tilde is name with the home, where the decoys lie, as ~.
 func (s *service) tilde(name string) string {
-	if len(s.c.State.Decoys) == 0 {
-		return name
-	}
-	if rest, ok := strings.CutPrefix(name, filepath.Dir(s.c.State.Decoys[0].Path)+"/"); ok {
+	if rest, ok := strings.CutPrefix(name, s.home+"/"); ok && s.home != "" {
 		return "~/" + rest
 	}
 	return name
