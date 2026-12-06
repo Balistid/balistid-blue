@@ -15,9 +15,9 @@ import (
 )
 
 // The rules: -c first; writes and attribute changes of the shell's startup files, the user's units, autostart entries
-// and authorized_keys, and opens of each private key, every line under its technique's key.
+// and authorized_keys, and opens of each private key, every line under its technique's key; then the user's connects.
 func TestPersistRulesText(t *testing.T) {
-	lines := strings.Split(strings.TrimSuffix(string(persistRulesText(persistTargets(fakeHome, []string{"id_ed25519", "id_rsa"}))), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(string(persistRulesText(persistTargets(fakeHome, []string{"id_ed25519", "id_rsa"}), fakeUID)), "\n"), "\n")
 	if lines[0] != "-c" || !strings.HasPrefix(lines[1], "## ") {
 		t.Fatalf("head %q", lines[:2])
 	}
@@ -35,11 +35,16 @@ func TestPersistRulesText(t *testing.T) {
 	want = append(want, w("dir", ".config/systemd/user", "wa", "unit"), w("dir", ".config/systemd/user.control", "wa", "unit"),
 		w("dir", ".local/share/systemd/user", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
 		w("path", ".ssh/authorized_keys", "wa", "authorized-keys"), open("b64", "id_ed25519"), open("b32", "id_ed25519"),
-		open("b64", "id_rsa"), open("b32", "id_rsa"))
+		open("b64", "id_rsa"), open("b32", "id_rsa"),
+		fmt.Sprintf("-a always,exit -F arch=b64 -S connect -F uid=%d -k balistid-decoy-net", fakeUID),
+		fmt.Sprintf("-a always,exit -F arch=b32 -S connect -F uid=%d -k balistid-decoy-net", fakeUID))
 	if !slices.Equal(lines[2:], want) {
 		t.Fatalf("rules\n%q\nwant\n%q", lines[2:], want)
 	}
 	for _, l := range lines[2:] {
+		if strings.HasSuffix(l, " -k "+decoy.NetKey) {
+			continue
+		}
 		technique := l[strings.LastIndex(l, decoy.PersistPrefix)+len(decoy.PersistPrefix):]
 		if !slices.Contains(decoy.PersistTechniques, technique) {
 			t.Errorf("%q: a key the service does not know", l)

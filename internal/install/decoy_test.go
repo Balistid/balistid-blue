@@ -24,6 +24,9 @@ import (
 
 const fakeHome = "/home/user"
 
+// fakeUID is the account's uid in the install tests: the test's own, as the fake passwd gives it.
+var fakeUID = os.Getuid()
+
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
 	"/usr/bin/systemctl daemon-reload",
@@ -231,7 +234,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	want[filepath.Join(h.cfg.Root, decoyRules)] = entryOf(0o640, s.uid, s.gid, rules)
 	persist := readFile(t, h, persistRules)
 	want[filepath.Join(h.cfg.Root, persistRules)] = entryOf(0o640, s.uid, s.gid, persist)
-	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil))) {
+	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil), fakeUID)) {
 		t.Errorf("persistence rules %q", persist)
 	}
 	if !slices.Equal(st.Persist, persistTargets(fakeHome, nil)) {
