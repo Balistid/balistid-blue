@@ -441,6 +441,7 @@ func TestRecorderAcceptsWhatAugenrulesDoesNotRead(t *testing.T) {
 	h.mkdir(t, rulesDir+"/.backup", 0o755)
 	h.put(t, rulesDir+"/balistid.rules", []byte("old\n"), 0o640)
 	h.put(t, rulesDir+"/00-balistid-decoy.rules", []byte("-c\n"), 0o640)
+	h.put(t, rulesDir+"/01-balistid-persist.rules", []byte("-c\n"), 0o640)
 	h.put(t, rulesDir+"/notes.txt", []byte("x\n"), 0o640)
 	sk, vk, err := note.GenerateKey(rand.Reader, "balistid.dev/log/00000000000000ab")
 	must(t, err)

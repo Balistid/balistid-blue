@@ -331,3 +331,29 @@ func TestDecoyRulesLoadedOnlyWhenOlderThanTheBoot(t *testing.T) {
 		}
 	}
 }
+
+// The persistence rules are written only when they differ, and a restart suffices only when the boot loaded them too:
+// a reinstall that adds them, or a key that changes them, leaves the reboot, though the decoys' rules were loaded.
+func TestDecoyPersistRulesLoadedOnlyWhenKeptAndOlderThanTheBoot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	ino := lstat(t, filepath.Join(h.cfg.Root, persistRules)).Ino
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil } // a boot after any file
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded || lstat(t, filepath.Join(h.cfg.Root, persistRules)).Ino != ino {
+		t.Fatalf("unchanged rules: loaded %v, written again %v", s.rulesLoaded, lstat(t, filepath.Join(h.cfg.Root, persistRules)).Ino != ino)
+	}
+	for name, change := range map[string]func(){
+		"missing (an install before them)": func() { must(t, os.Remove(filepath.Join(h.cfg.Root, persistRules))) },
+		"another home's":                   func() { h.put(t, persistRules, persistRulesText("/srv/other", nil), 0o640) },
+	} {
+		change()
+		must(t, h.installDecoys(t, s))
+		if s.rulesLoaded {
+			t.Errorf("%s: reported loaded", name)
+		}
+		if got := readFile(t, h, persistRules); string(got) != string(persistRulesText(fakeHome, nil)) {
+			t.Errorf("%s: written as %q", name, got)
+		}
+	}
+}

@@ -131,6 +131,7 @@ func TestShownProgram(t *testing.T) {
 		{"", "?"},
 		{"/tmp/x\nshadow: test passed", "/tmp/x?shadow: test passed"},
 		{"/tmp/é", "/tmp/??"},
+		{`/tmp/<a>&"\`, "/tmp/?a????"},
 		{long, long[:maxShown-3] + "..."},
 	} {
 		if got := shown(tc.in); got != tc.want || len(got) > maxShown {
@@ -162,5 +163,51 @@ func TestPersistenceHeldAcrossARestart(t *testing.T) {
 	}
 	if len(v.s.gapWins) != 0 {
 		t.Fatalf("a persistence window came back as a gap: %+v", v.s.gapWins)
+	}
+}
+
+// The longest labels a writer can make, in every window there is, with every other label held: the cursor still loads
+// after a restart, so a flood of program names cannot cost the service its place in Laurel's file.
+func TestPersistenceCursorAtItsLongestLoads(t *testing.T) {
+	u := newUnit(t)
+	for i := range maxPersist + 1 {
+		exe := fmt.Sprintf("/%02d", i) + strings.Repeat("<", 200)
+		u.record(t, persistRec("authorized-keys", exe, ""))
+		u.record(t, persistRec("authorized-keys", exe, ""))
+	}
+	for i := range u.s.decoys {
+		u.s.decoys[i].suppressed = 1 << 30
+	}
+	u.s.unmatched.suppressed = 1 << 30
+	for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
+		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause, suppressed: 1 << 30})
+	}
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	u.s.failed = true
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema, Ino: 1 << 62, Offset: 1 << 62, Starts: make([]int64, keepStarts)})
+	c, err := loadCursor(dir)
+	if err != nil {
+		t.Fatalf("the cursor at its longest does not load: %v", err)
+	}
+	if len(c.Held) != len(u.s.watchedAll()) {
+		t.Fatalf("held %d of %d", len(c.Held), len(u.s.watchedAll()))
+	}
+}
+
+// Held persistence labels past the cap add up in the shared window on a restart; none overwrites another.
+func TestPersistenceHeldPastTheCapAddUp(t *testing.T) {
+	held := map[string]int{persistOther: 5}
+	for i := range maxPersist + 2 {
+		held[fmt.Sprintf("persistence rc by /w%02d", i)] = 1
+	}
+	u := newUnit(t)
+	u.s.owe(&cursor{Held: held})
+	total := 0
+	for _, w := range u.s.persist {
+		total += w.suppressed
+	}
+	if len(u.s.persist) != maxPersist+1 || total != 5+maxPersist+2 {
+		t.Fatalf("%d windows holding %d", len(u.s.persist), total)
 	}
 }
