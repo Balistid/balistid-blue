@@ -350,8 +350,8 @@ func removedRules(ev map[string]any) []string {
 			_, op, _ = strings.Cut(ses, "op=")
 		}
 		key, _ := cc["key"].(string)
-		if t, ok := techniqueOf(key); ok && op == "remove_rule" {
-			techniques = append(techniques, t)
+		if t, ok := techniqueOf(key); ok && op == "remove_rule" && !slices.Contains(techniques, t) {
+			techniques = append(techniques, t) // a moved ancestor removes a technique's rules in one record: one count
 		}
 	}
 	return techniques
