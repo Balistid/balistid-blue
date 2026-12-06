@@ -17,5 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install what the script requires (auditctl, strace)
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y auditd strace
       - name: Lock three startup locations and measure writes, tools and auditd
         run: sudo --preserve-env=GITHUB_STEP_SUMMARY python3 tools/ci/pilot_immutable.py
