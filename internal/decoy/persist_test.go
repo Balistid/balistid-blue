@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,21 +85,61 @@ func TestPersistenceOneWindowPerTechniqueAndProgram(t *testing.T) {
 	}
 }
 
-// The program is the writer's to choose: windows stop at maxPersist and the rest share one.
+// The program is the writer's to choose: windows stop at maxPersist and the rest share the technique's; a program
+// named like the shared window gets a window of its own.
 func TestPersistenceWindowsAreBounded(t *testing.T) {
 	u := newUnit(t)
-	for i := range maxPersist + 3 {
+	u.record(t, persistRec("rc", "/tmp/a by <other programs>", ""))
+	for i := range maxPersist + 2 {
 		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%d", i), ""))
 	}
 	got := u.out.take()
-	if len(got) != maxPersist+1 || got[maxPersist] != "shadow: "+persistOther+" (from ?)" {
-		t.Fatalf("%d messages, last %q", len(got), got[len(got)-1])
+	if len(got) != maxPersist+1 || got[0] != "shadow: persistence rc by /tmp/a by ?other programs? (from ?)" ||
+		got[maxPersist] != "shadow: persistence rc by <other programs> (from ?)" {
+		t.Fatalf("%d messages: %q", len(got), got)
 	}
 	if len(u.s.persist) != maxPersist+1 || u.s.persist[maxPersist].suppressed != 2 {
 		t.Fatalf("%d windows, the shared one holds %d", len(u.s.persist), u.s.persist[len(u.s.persist)-1].suppressed)
 	}
-	if n := len(u.s.watchedAll()); n > maxHeld {
-		t.Fatalf("%d labels outgrow the cursor's %d", n, maxHeld)
+}
+
+// A window that ended and holds nothing is reused, so a technique is named again after the cap was reached once.
+func TestPersistenceEndedWindowsAreReused(t *testing.T) {
+	u := newUnit(t)
+	for i := range maxPersist {
+		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%d", i), ""))
+	}
+	u.out.take()
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	u.record(t, persistRec("authorized-keys", "/usr/bin/python3", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence authorized-keys by /usr/bin/python3 (from ?)"}) {
+		t.Fatalf("after the windows ended: %q", got)
+	}
+	if len(u.s.persist) != maxPersist {
+		t.Fatalf("%d windows", len(u.s.persist))
+	}
+}
+
+// A move of a watched path's parent makes the kernel remove the rule even under -e 2; only its CONFIG_CHANGE record
+// tells. The rules' load at boot and a watch following a replaced file are no alarm.
+func TestPersistenceRuleRemovedIsSent(t *testing.T) {
+	change := func(op, technique string) string {
+		return fmt.Sprintf(`{"ID":"1796555036.371:177","CONFIG_CHANGE":{"auid":"unset","op":%q,"key":%q,"list":4,"res":1}}`,
+			op, PersistPrefix+technique)
+	}
+	u := newUnit(t)
+	u.record(t, change("add_rule", "rc"))
+	u.record(t, change("updated_rules", "rc"))
+	u.record(t, change("remove_rule", "key-read"))
+	u.record(t, change("remove_rule", "key-read"))
+	u.record(t, change("remove_rule", "unit"))
+	want := []string{"shadow: persistence rule removed key-read", "shadow: persistence rule removed unit"}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if !strings.Contains(change("remove_rule", "rc"), string(marker)) {
+		t.Fatal("a removal's record does not hold the follower's marker")
 	}
 }
 
@@ -170,10 +211,17 @@ func TestPersistenceHeldAcrossARestart(t *testing.T) {
 // after a restart, so a flood of program names cannot cost the service its place in Laurel's file.
 func TestPersistenceCursorAtItsLongestLoads(t *testing.T) {
 	u := newUnit(t)
-	for i := range maxPersist + 1 {
+	for i := range maxPersist {
 		exe := fmt.Sprintf("/%02d", i) + strings.Repeat("<", 200)
 		u.record(t, persistRec("authorized-keys", exe, ""))
 		u.record(t, persistRec("authorized-keys", exe, ""))
+	}
+	for _, technique := range append(slices.Clone(PersistTechniques), "cron") { // cron: the unknown technique's window
+		u.record(t, persistRec(technique, "/x", ""))
+		u.record(t, persistRec(technique, "/x", ""))
+	}
+	if len(u.s.persist) != maxPersist+len(PersistTechniques)+1 {
+		t.Fatalf("%d windows", len(u.s.persist))
 	}
 	for i := range u.s.decoys {
 		u.s.decoys[i].suppressed = 1 << 30
@@ -195,9 +243,9 @@ func TestPersistenceCursorAtItsLongestLoads(t *testing.T) {
 	}
 }
 
-// Held persistence labels past the cap add up in the shared window on a restart; none overwrites another.
+// Held persistence labels past the cap add up in the technique's shared window on a restart; none overwrites another.
 func TestPersistenceHeldPastTheCapAddUp(t *testing.T) {
-	held := map[string]int{persistOther: 5}
+	held := map[string]int{"persistence rc" + otherSuffix: 5}
 	for i := range maxPersist + 2 {
 		held[fmt.Sprintf("persistence rc by /w%02d", i)] = 1
 	}

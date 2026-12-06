@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
 )
@@ -25,9 +27,14 @@ func TestPersistRulesText(t *testing.T) {
 	for _, rc := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"} {
 		want = append(want, w("path", rc, "wa", "rc"))
 	}
-	want = append(want, w("dir", ".config/systemd/user", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
-		w("path", ".ssh/authorized_keys", "wa", "authorized-keys"), w("path", ".ssh/id_ed25519", "r", "key-read"),
-		w("path", ".ssh/id_rsa", "r", "key-read"))
+	open := func(arch, k string) string {
+		return "-a always,exit -F arch=" + arch + " -S open,openat,openat2 -F path=" + fakeHome + "/.ssh/" + k +
+			" -k balistid-decoy-persist-key-read"
+	}
+	want = append(want, w("dir", ".config/systemd/user", "wa", "unit"), w("dir", ".config/systemd/user.control", "wa", "unit"),
+		w("dir", ".local/share/systemd/user", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
+		w("path", ".ssh/authorized_keys", "wa", "authorized-keys"), open("b64", "id_ed25519"), open("b32", "id_ed25519"),
+		open("b64", "id_rsa"), open("b32", "id_rsa"))
 	if !slices.Equal(lines[2:], want) {
 		t.Fatalf("rules\n%q\nwant\n%q", lines[2:], want)
 	}
@@ -64,5 +71,29 @@ func TestSSHKeys(t *testing.T) {
 	}
 	if keys, err := sshKeys(r); err == nil {
 		t.Fatalf("a listing over its cap: %q", keys)
+	}
+}
+
+// A FIFO or a link at ~/.ssh is refused at once: the root installer never waits on what the user put there.
+func TestSSHKeysRefusesAFIFOAtOnce(t *testing.T) {
+	for name, mk := range map[string]func(string) error{
+		"fifo": func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"link": func(p string) error { return os.Symlink("/proc", p) },
+	} {
+		home := t.TempDir()
+		must(t, mk(filepath.Join(home, ".ssh")))
+		r, err := os.OpenRoot(home)
+		must(t, err)
+		done := make(chan error, 1)
+		go func() { _, err := sshKeys(r); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: the listing waits", name)
+		}
+		must(t, r.Close())
 	}
 }

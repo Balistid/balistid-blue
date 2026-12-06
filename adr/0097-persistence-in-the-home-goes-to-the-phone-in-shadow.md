@@ -17,13 +17,15 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Decision
 
-1. The installer writes `01-balistid-persist.rules` from the user's home alone, on every install: `-F path=` with
-   `perm=wa` for eight shell startup files and authorized_keys, `-F dir=` for `~/.config/systemd/user` and
-   `~/.config/autostart`, and `perm=r` for each `~/.ssh/id_*` private key it finds. One key per technique,
-   `balistid-decoy-persist-<technique>`, so the decoy service's marker passes them and their gaps.
+1. The installer writes `01-balistid-persist.rules` from the user's home alone, when it differs: `-F path=` with
+   `perm=wa` for eight shell startup files and authorized_keys, `-F dir=` for the three user unit directories in the
+   home and `~/.config/autostart`, and an open of either ABI for each `~/.ssh/id_*` private key (`perm=r` would add
+   every stat, kernel 7.3.6). One key per technique, `balistid-decoy-persist-<technique>`, so the decoy service's
+   marker passes them and their gaps. A FIFO, link or over-long listing at `~/.ssh` refuses the install before a write.
 2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": the program and the parent
    are Laurel's `exe` and `SPAWNED_BY.exe`, printable ASCII, at most 80 bytes. One ten-minute window per technique
-   and program, counted and resumed like a decoy's; at most 16 windows and one shared by the rest.
+   and program, counted and resumed like a decoy's; at most 12, an ended empty one reused, then one shared per technique.
+   A `CONFIG_CHANGE` that removes a persistence rule is "shadow: persistence rule removed <technique>".
 3. Nothing passes by program, a key read by ssh or git neither: a process chooses its exe and its parent (ADR 0090).
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 
@@ -42,7 +44,9 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   inside the lab's sandboxes) are not watched; cron is left out (PAM refuses the user's crontab on the host).
 - A changed rules file loads at the next boot (`-e 2`); a key made after the install is unwatched until reinstall,
   and the installer says a restart suffices only when the last boot loaded both files.
-- A watched directory absent at boot (no `~/.config/autostart`) loses its rule to `-c` without a word; the daily test
-  proves the decoys' rules only. Two programs sharing their first 77 bytes share a window and a name.
+- Open (HIGH, for the gate): a renamed parent of a `dir=` path (`mv ~/.config/systemd`) unhooks its rule with no
+  record; a path absent at boot loses its rule to `-c` without a word. The daily test proves the decoys' rules only.
+- Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
+  Two programs sharing their first 77 bytes share a window and a name.
 - Persistence messages carry a program path, which `acceptance/4.toml`'s `message_carries_path` counts for decoy
   messages only: this change merges after that week.

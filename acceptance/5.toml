@@ -28,10 +28,10 @@ method = "The same test: each twin's record is a message too; nothing passes by 
 [[metric]]
 id = "messages_per_window"
 max = 1
-unit = "messages per technique and program in ten minutes, the rest counted into the window's end; at most 17 windows whatever the programs"
+unit = "messages per technique and program in ten minutes, the rest counted into the window's end; at most 18 windows whatever the programs (12 own, one shared per technique)"
 rows = ["T43", "T20"]
 adr = "0097"
-method = "internal/decoy TestPersistenceOneWindowPerTechniqueAndProgram and TestPersistenceWindowsAreBounded."
+method = "internal/decoy TestPersistenceOneWindowPerTechniqueAndProgram, TestPersistenceWindowsAreBounded and TestPersistenceEndedWindowsAreReused."
 
 [[metric]]
 id = "record_to_message_s"
