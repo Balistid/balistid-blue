@@ -13,20 +13,16 @@ import (
 	"testing"
 )
 
-// The pilot's records (Balistid/balistid-blue#360, run 4) of each technique done by a script and by the user's own
-// tool, with the product's keys: every one is a message naming the technique, the program and its parent.
+// The pilot's records (Balistid/balistid-blue#360, run 4) of each technique done by a script, then by the user's own
+// tool, with the product's keys: the script's is a message naming the technique, the program and its parent, the
+// twin's is counted into the technique's window end.
 func TestPersistenceFromThePilotsRecords(t *testing.T) {
 	want := []string{
 		"shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12)",
-		"shadow: persistence rc by /usr/bin/bash (from /usr/sbin/runuser)",
 		"shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12)",
-		"shadow: persistence unit by /usr/bin/cp (from /usr/sbin/runuser)",
 		"shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12)",
-		"shadow: persistence autostart by /usr/bin/cp (from /usr/sbin/runuser)",
 		"shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12)",
-		"shadow: persistence authorized-keys by /usr/bin/bash (from /usr/bin/bash)",
 		"shadow: persistence key-read by /usr/bin/cat (from ?)",
-		"shadow: persistence key-read by /usr/bin/ssh-keygen (from /usr/sbin/runuser)",
 	}
 	f, err := os.Open("testdata/persist-pilot.jsonl")
 	if err != nil {
@@ -44,11 +40,22 @@ func TestPersistenceFromThePilotsRecords(t *testing.T) {
 		u.record(t, sc.Text())
 		n++
 	}
-	if err := sc.Err(); err != nil || n != len(want) {
+	if err := sc.Err(); err != nil || n != 2*len(want) {
 		t.Fatalf("%d lines, %v", n, err)
 	}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	got := u.out.take()
+	if len(got) != len(want) {
+		t.Fatalf("window ends: %q", got)
+	}
+	for i := range got {
+		if w := strings.Fields(want[i])[2]; got[i] != "shadow: persistence "+w+" 1 more time" {
+			t.Errorf("window end %d: %q", i, got[i])
+		}
 	}
 }
 
@@ -62,16 +69,15 @@ func persistRec(technique, exe, parent string) string {
 		`"PATH":[{"item":0,"name":"x","nametype":"NORMAL"}]}`, PersistPrefix+technique, exe, by)
 }
 
-// One window of ten minutes per technique and program, the decoys' spacing; a new parent shares its program's window.
-func TestPersistenceOneWindowPerTechniqueAndProgram(t *testing.T) {
+// One window of ten minutes per technique, the decoys' spacing: its first message names the program and parent, a
+// second program inside it is counted, not named.
+func TestPersistenceOneWindowPerTechnique(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
-	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/python3"))
 	u.record(t, persistRec("rc", "/usr/bin/vim", "/usr/bin/zsh"))
 	u.record(t, persistRec("unit", "/usr/bin/bash", "/usr/bin/zsh"))
 	want := []string{
 		"shadow: persistence rc by /usr/bin/bash (from /usr/bin/zsh)",
-		"shadow: persistence rc by /usr/bin/vim (from /usr/bin/zsh)",
 		"shadow: persistence unit by /usr/bin/bash (from /usr/bin/zsh)",
 	}
 	if got := u.out.take(); !same(got, want) {
@@ -84,44 +90,82 @@ func TestPersistenceOneWindowPerTechniqueAndProgram(t *testing.T) {
 	}
 	u.clock.add(1)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/bash 1 more time"}) {
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
 		t.Fatalf("the window's end: %q", got)
 	}
 }
 
-// The program is the writer's to choose: windows stop at maxPersist and the rest share the technique's; a program
-// named like the shared window gets a window of its own.
-func TestPersistenceWindowsAreBounded(t *testing.T) {
+// The program is the writer's to choose: a flood of programs on every technique, and of removals, leaves the fixed
+// windows and nothing of a program in the cursor, which still loads with every other label held at its largest.
+func TestPersistenceFloodKeepsTheWindowsFixed(t *testing.T) {
 	u := newUnit(t)
-	u.record(t, persistRec("rc", "/tmp/a by <other programs>", ""))
-	for i := range maxPersist + 2 {
-		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%d", i), ""))
+	for i := range 100 {
+		for _, technique := range append(slices.Clone(PersistTechniques), "cron") { // cron: the unknown technique
+			u.record(t, persistRec(technique, fmt.Sprintf("/tmp/w%03d", i)+strings.Repeat("<", 200), ""))
+			u.record(t, `{"ID":"1.2:3","CONFIG_CHANGE":[{"op":"remove_rule","key":"`+PersistPrefix+technique+`"}]}`)
+		}
 	}
-	got := u.out.take()
-	if len(got) != maxPersist+1 || got[0] != "shadow: persistence rc by /tmp/a by ?other programs? (from ?)" ||
-		got[maxPersist] != "shadow: persistence rc by <other programs> (from ?)" {
-		t.Fatalf("%d messages: %q", len(got), got)
+	if n := len(u.s.persist) + len(u.s.removed); n != 2*(len(PersistTechniques)+1) {
+		t.Fatalf("%d windows", n)
 	}
-	if len(u.s.persist) != maxPersist+1 || u.s.persist[maxPersist].suppressed != 2 {
-		t.Fatalf("%d windows, the shared one holds %d", len(u.s.persist), u.s.persist[len(u.s.persist)-1].suppressed)
+	for i := range u.s.decoys {
+		u.s.decoys[i].suppressed = 1 << 30
+	}
+	u.s.unmatched.suppressed = 1 << 30
+	for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
+		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause, suppressed: 1 << 30})
+	}
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	u.s.failed = true
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema, Ino: 1 << 62, Offset: 1 << 62, Starts: make([]int64, keepStarts)})
+	c, err := loadCursor(dir)
+	if err != nil {
+		t.Fatalf("the cursor does not load: %v", err)
+	}
+	if len(c.Held) != len(u.s.watchedAll()) {
+		t.Fatalf("held %d of %d", len(c.Held), len(u.s.watchedAll()))
+	}
+	for label := range c.Held {
+		if strings.Contains(label, "/tmp/") || strings.Contains(label, " by ") {
+			t.Errorf("a program in the cursor: %q", label)
+		}
+	}
+	if maxShown != 80 {
+		t.Fatalf("maxShown %d", maxShown)
 	}
 }
 
-// A window that ended and holds nothing is reused, so a technique is named again after the cap was reached once.
-func TestPersistenceEndedWindowsAreReused(t *testing.T) {
+// A held removal and a held write come back after a restart under their own labels, in the windows a live record
+// uses, so the next removal shares the restored window.
+func TestPersistenceHeldRemovalSurvivesARestart(t *testing.T) {
+	removal := `{"ID":"1.2:3","CONFIG_CHANGE":[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]}`
 	u := newUnit(t)
-	for i := range maxPersist {
-		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%d", i), ""))
-	}
+	u.record(t, removal)
+	u.record(t, removal)
+	u.record(t, persistRec("rc", "/p", ""))
+	u.record(t, persistRec("rc", "/q", ""))
 	u.out.take()
-	u.clock.add(wantSpacing)
-	u.tick(t)
-	u.record(t, persistRec("authorized-keys", "/usr/bin/python3", ""))
-	if got := u.out.take(); !same(got, []string{"shadow: persistence authorized-keys by /usr/bin/python3 (from ?)"}) {
-		t.Fatalf("after the windows ended: %q", got)
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	c, err := loadCursor(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(u.s.persist) != maxPersist {
-		t.Fatalf("%d windows", len(u.s.persist))
+	v := newUnit(t)
+	v.s.owe(c)
+	if len(v.s.gapWins) != 0 {
+		t.Fatalf("a persistence window came back as its own message: %+v", v.s.gapWins)
+	}
+	v.record(t, removal)
+	if got := v.out.take(); !same(got, []string{"shadow: persistence rule removed rc 2 more times"}) {
+		t.Fatalf("the next removal after the restart: %q", got)
+	}
+	v.clock.add(wantSpacing)
+	v.tick(t)
+	if got := v.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
+		t.Fatalf("the held write after the restart: %q", got)
 	}
 }
 
@@ -199,77 +243,17 @@ func TestPersistenceHeldAcrossARestart(t *testing.T) {
 	c := &cursor{SchemaVersion: cursorSchema}
 	u.s.keep(t.Context(), nil, c)
 	c, err := loadCursor(dir)
-	if err != nil || c.Held["persistence rc by /usr/bin/bash"] != 2 {
+	if err != nil || c.Held["persistence rc"] != 2 {
 		t.Fatalf("cursor %+v, %v", c, err)
 	}
 	v := newUnit(t)
 	v.s.owe(c)
 	v.s.flush(t.Context(), v.clock.Now())
-	if got := v.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/bash 2 more times"}) {
+	if got := v.out.take(); !same(got, []string{"shadow: persistence rc 2 more times"}) {
 		t.Fatalf("after the restart: %q", got)
 	}
 	if len(v.s.gapWins) != 0 {
 		t.Fatalf("a persistence window came back as a gap: %+v", v.s.gapWins)
-	}
-}
-
-// The longest labels a writer can make, in every window there is, with every other label held: the cursor still loads
-// after a restart, so a flood of program names cannot cost the service its place in Laurel's file.
-func TestPersistenceCursorAtItsLongestLoads(t *testing.T) {
-	u := newUnit(t)
-	for i := range maxPersist {
-		exe := fmt.Sprintf("/%02d", i) + strings.Repeat("<", 200)
-		u.record(t, persistRec("authorized-keys", exe, ""))
-		u.record(t, persistRec("authorized-keys", exe, ""))
-	}
-	for _, technique := range append(slices.Clone(PersistTechniques), "cron") { // cron: the unknown technique's window
-		u.record(t, persistRec(technique, "/x", ""))
-		u.record(t, persistRec(technique, "/x", ""))
-	}
-	if len(u.s.persist) != maxPersist+len(PersistTechniques)+1 {
-		t.Fatalf("%d windows", len(u.s.persist))
-	}
-	for i := range u.s.decoys {
-		u.s.decoys[i].suppressed = 1 << 30
-	}
-	u.s.unmatched.suppressed = 1 << 30
-	for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
-		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause, suppressed: 1 << 30})
-	}
-	dir := t.TempDir()
-	u.s.c.Cursor = dir
-	u.s.failed = true
-	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema, Ino: 1 << 62, Offset: 1 << 62, Starts: make([]int64, keepStarts)})
-	c, err := loadCursor(dir)
-	if err != nil {
-		t.Fatalf("the cursor at its longest does not load: %v", err)
-	}
-	if len(c.Held) != len(u.s.watchedAll()) {
-		t.Fatalf("held %d of %d", len(c.Held), len(u.s.watchedAll()))
-	}
-}
-
-// Held persistence labels past the cap add up in the technique's shared window on a restart; none overwrites another.
-func TestPersistenceHeldPastTheCapAddUp(t *testing.T) {
-	held := map[string]int{"persistence rc" + otherSuffix: 5}
-	for i := range maxPersist + 2 {
-		held[fmt.Sprintf("persistence rc by /w%02d", i)] = 1
-	}
-	u := newUnit(t)
-	u.s.owe(&cursor{Held: held})
-	total := 0
-	for _, w := range u.s.persist {
-		total += w.suppressed
-	}
-	if len(u.s.persist) != maxPersist+1 || total != 5+maxPersist+2 {
-		t.Fatalf("%d windows holding %d", len(u.s.persist), total)
-	}
-}
-
-// The caps, written apart from their constants, so a changed constant fails a test.
-func TestPersistenceCaps(t *testing.T) {
-	if maxPersist != 12 || maxShown != 80 {
-		t.Fatalf("maxPersist %d, maxShown %d", maxPersist, maxShown)
 	}
 }
 
@@ -291,52 +275,6 @@ func TestPersistenceIsLogged(t *testing.T) {
 			t.Errorf("no %s in\n%s", w, logs.String())
 		}
 	}
-}
-
-// Past the cap, a window is reused only when it is its own, its period ended and it holds nothing; else the record
-// goes to the technique's shared window, wherever that is in the list.
-func TestPersistenceReuseTakesOnlyEndedEmptyOwnWindows(t *testing.T) {
-	sharedRc := "shadow: persistence rc by <other programs> (from ?)"
-	t.Run("busy or shared windows are not reused", func(t *testing.T) {
-		u := newUnit(t)
-		for i := range maxPersist + 1 {
-			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
-		}
-		u.clock.add(wantSpacing)
-		u.tick(t)
-		for i := range maxPersist { // the own windows busy again, empty; the shared one ended and empty
-			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
-		}
-		u.out.take()
-		u.record(t, persistRec("rc", "/new", ""))
-		if got := u.out.take(); !same(got, []string{sharedRc}) {
-			t.Fatalf("got %q", got)
-		}
-	})
-	t.Run("ended windows holding reads are not reused", func(t *testing.T) {
-		u := newUnit(t)
-		for i := range maxPersist {
-			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
-			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
-		}
-		u.out.take()
-		u.clock.add(wantSpacing) // ended, no tick sent the held reads
-		u.record(t, persistRec("rc", "/new", ""))
-		if got := u.out.take(); !same(got, []string{sharedRc}) || len(u.s.persist) != maxPersist+1 {
-			t.Fatalf("got %q, %d windows", got, len(u.s.persist))
-		}
-	})
-	t.Run("a shared window first in the list", func(t *testing.T) {
-		u := newUnit(t)
-		u.s.owe(&cursor{Held: map[string]int{"persistence rc" + otherSuffix: 1}})
-		for i := range maxPersist + 1 {
-			u.record(t, persistRec("rc", fmt.Sprintf("/w%d", i), ""))
-		}
-		got := u.out.take()
-		if len(u.s.persist) != maxPersist+1 || got[len(got)-1] != "shadow: persistence rc by <other programs> 2 more times" {
-			t.Fatalf("%d windows, last %q", len(u.s.persist), got[len(got)-1])
-		}
-	})
 }
 
 // The pilot's record (#360, run 6) of `mv ~/.ssh` removing two rules at once, as Laurel wrote it: CONFIG_CHANGE a list,
@@ -396,12 +334,12 @@ func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 	got := u.out.take()
 	for i, w := range map[int]string{
 		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc; check: tail -n 5 " + h + "/.zshrc",
-		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
-		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
-		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
-		8: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
+		1: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
+		2: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
+		3: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
+		4: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
 	} {
-		if len(got) != 10 || got[i] != w {
+		if len(got) != 5 || got[i] != w {
 			t.Errorf("message %d: %q,\nwant %q", i, got[min(i, len(got)-1)], w)
 		}
 	}
@@ -429,10 +367,12 @@ func TestPersistenceExplainsTheSizeChange(t *testing.T) {
 	}
 	write(rc, "0123456789")
 	u.record(t, rec("/a", rc))
+	u.clock.add(wantSpacing)
 	write(rc, "01234")
 	u.record(t, rec("/b", ".zshrc")) // relative to the process's cwd
 	write(filepath.Join(tree, "x.desktop"), "1234567")
 	u.record(t, rec("/c", filepath.Join(tree, "x.desktop")))
+	u.clock.add(wantSpacing)
 	u.record(t, rec("/d", filepath.Join(home, "elsewhere.zshrc")))
 	want := []string{
 		"shadow: persistence rc by /a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
@@ -476,6 +416,7 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 		{rec("key-read", item(key, "NORMAL")), "~/id"},
 	} {
 		u.record(t, c.record)
+		u.clock.add(wantSpacing)
 		msgs := u.out.take()
 		if len(msgs) != 1 || !strings.HasSuffix(msgs[0], ")"+map[bool]string{true: "", false: " " + c.want}[c.want == ""]) {
 			t.Errorf("%s: %q, want suffix %q", c.record, msgs, c.want)
@@ -483,6 +424,7 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(tree, "a.desktop"), "1234567", 0o600)
 	u.record(t, rec("autostart", item(tree+"/a.desktop", "CREATE")))
+	u.clock.add(wantSpacing)
 	writeFile(t, late, "abc", 0o600)
 	u.record(t, rec("rc", item(late, "NORMAL")))
 	want := []string{"shadow: persistence autostart by /p7 (from ?) ~/autostart/a.desktop 7 B; check: ls -la ~/autostart",
@@ -523,8 +465,8 @@ func TestPersistenceExplainEdges(t *testing.T) {
 	}
 }
 
-// A file's name in a tree is the writer's: the message shows it as evidence, never inside the command, which names
-// the tree from the state (Codex F5 on #361).
+// A file's name in a tree and the program are the writer's: the message shows them as evidence, never inside the
+// command, which names the tree from the state.
 func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
@@ -532,37 +474,15 @@ func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 	must(t, os.Mkdir(tree, 0o700))
 	u.s.c.State.Persist = []PersistTarget{{tree, "autostart", "dir"}}
 	u.s = newService(u.s.c)
-	for _, name := range []string{"x; touch PWNED", "$(id)", "`id`", "a' b", "a\" b", "a b"} {
-		u.record(t, fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":"/p"},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"CREATE"}]}`,
-			PersistPrefix+"autostart", filepath.Join(tree, name)))
+	for _, c := range []struct{ exe, name string }{
+		{"/p", "x; touch PWNED"}, {"/p", "$(id)"}, {"/p", "`id`"}, {"/p", "a' b"}, {"/p", "a\" b"}, {"/p", "a b"},
+	} {
+		u.record(t, fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"CREATE"}]}`,
+			PersistPrefix+"autostart", c.exe, filepath.Join(tree, c.name)))
 		got := u.out.take()
 		if len(got) != 1 || !strings.HasSuffix(got[0], "; check: ls -la ~/autostart") {
-			t.Errorf("%q: %q", name, got)
+			t.Errorf("%q by %q: %q", c.name, c.exe, got)
 		}
 		u.clock.add(wantSpacing)
-	}
-}
-
-// A removed rule is named as a removal even after the program windows are full (Codex F6 on #361), and its window
-// is held in the cursor like any other.
-func TestPersistenceRemovalAfterFullWindows(t *testing.T) {
-	u := newUnit(t)
-	u.s.c.Cursor = t.TempDir()
-	for i := range maxPersist + 1 {
-		u.record(t, persistRec("rc", fmt.Sprintf("/p%d", i), ""))
-	}
-	u.out.take()
-	removal := func() string {
-		return `{"ID":"1.2:3","CONFIG_CHANGE":[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]}`
-	}
-	u.record(t, removal())
-	if got := u.out.take(); !same(got, []string{"shadow: persistence rule removed rc"}) {
-		t.Fatalf("got %q", got)
-	}
-	u.record(t, removal())
-	var c cursor
-	u.s.keep(t.Context(), nil, &c)
-	if c.Held["persistence rule removed rc"] != 1 {
-		t.Fatalf("held %v", c.Held)
 	}
 }

@@ -35,10 +35,6 @@ const PersistPrefix = auditKey + "-persist-"
 var PersistTechniques = []string{"rc", "unit", "autostart", "authorized-keys", "key-read"}
 
 const (
-	// maxPersist bounds the windows of distinct technique and exe; past it an ended, empty one is reused, else the
-	// technique's shared window takes the record, as the exe is the writer's to choose (T20).
-	maxPersist   = 12
-	otherSuffix  = " by <other programs>" // shown() turns < and > into ?, so no program's label ends so
 	persistLabel = "persistence "
 	// maxShown caps a program path in a message: the record carries what the process chose.
 	maxShown = 80
@@ -106,8 +102,8 @@ type service struct {
 	decoys    []watched
 	unmatched watched
 	gapWins   []watched        // one per cause seen, of the four a gap has
-	persist   []watched        // up to maxPersist per technique and exe, and one shared per technique
-	removed   []watched        // one per technique whose rule was removed, outside persist's cap
+	persist   []watched        // one per technique, unknown included: no label carries what a writer chose (T20)
+	removed   []watched        // one per technique, for a removal of its rule
 	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
 	home      string           // where the decoys lie, shown as ~
 	keyOnly   detect.Rule
@@ -218,6 +214,10 @@ func newService(c Config) *service {
 	for _, d := range c.State.Decoys {
 		s.home = filepath.Dir(d.Path) // the installer puts every decoy in the home
 	}
+	for _, t := range append(slices.Clone(PersistTechniques), "unknown") {
+		s.persist = append(s.persist, watched{label: persistLabel + t})
+		s.removed = append(s.removed, watched{label: persistLabel + "rule removed " + t})
+	}
 	s.sizes = map[string]int64{}
 	for _, t := range c.State.Persist {
 		if fi, err := os.Lstat(t.Path); err == nil {
@@ -315,7 +315,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if removed := removedRules(ev); removed != nil {
 		for _, technique := range removed {
 			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
-			s.touched(ctx, s.removedWindow(technique), "")
+			s.touched(ctx, window(s.removed, persistLabel+"rule removed "+technique), "")
 		}
 		return
 	}
@@ -399,9 +399,9 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 	slog.InfoContext(ctx, "decoy: a persistence record of the service's own uid outside its proofs", "rule_version", ruleVersion)
 }
 
-// persisted counts a persistence record in the window of its technique and exe. Nothing passes by exe: a user's own
-// edit alarms like a planted one and is told apart only by the program and its parent the message names, since a
-// process can choose both (dialogRule).
+// persisted counts a persistence record in its technique's window. Nothing passes by exe: a user's own edit alarms
+// like a planted one and is told apart only by the program and its parent the window's first message names, since a
+// process can choose both (dialogRule); a second program inside the window is counted, not named.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	exe, _ := sc["exe"].(string)
@@ -411,9 +411,8 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 			parent = shown(p)
 		}
 	}
-	label := persistLabel + technique + " by " + shown(exe)
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", shown(exe), "parent", parent)
-	s.touched(ctx, s.persistWindow(technique, label), " (from "+parent+")"+s.explain(ev, technique))
+	s.touched(ctx, window(s.persist, persistLabel+technique), " by "+shown(exe)+" (from "+parent+")"+s.explain(ev, technique))
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.
@@ -478,47 +477,13 @@ func (s *service) tilde(name string) string {
 	return name
 }
 
-// persistWindow is label's window: its own, a new one while fewer than maxPersist exist, an ended one that holds
-// nothing, or else the technique's shared one.
-// removedWindow is a technique's removed-rule window, kept apart from the program windows and their cap, so a removal
-// is always named as one (Codex F6 on #361); at most one per technique.
-func (s *service) removedWindow(technique string) *watched {
-	label := persistLabel + "rule removed " + technique
-	if i := slices.IndexFunc(s.removed, func(w watched) bool { return w.label == label }); i >= 0 {
-		return &s.removed[i]
+// window is label's window among a technique's fixed ones; techniqueOf names only techniques that have one, and
+// any other label counts in the last, the unknown technique's.
+func window(ws []watched, label string) *watched {
+	if i := slices.IndexFunc(ws, func(w watched) bool { return w.label == label }); i >= 0 {
+		return &ws[i]
 	}
-	s.removed = append(s.removed, watched{label: label})
-	return &s.removed[len(s.removed)-1]
-}
-
-func (s *service) persistWindow(technique, label string) *watched {
-	find := func(l string) int { return slices.IndexFunc(s.persist, func(w watched) bool { return w.label == l }) }
-	if i := find(label); i >= 0 {
-		return &s.persist[i]
-	}
-	own := 0
-	for _, w := range s.persist {
-		if !strings.HasSuffix(w.label, otherSuffix) {
-			own++
-		}
-	}
-	if own < maxPersist {
-		s.persist = append(s.persist, watched{label: label})
-		return &s.persist[len(s.persist)-1]
-	}
-	now := s.c.Now()
-	for i, w := range s.persist {
-		if !strings.HasSuffix(w.label, otherSuffix) && w.suppressed == 0 && now.Sub(w.last) >= spacing {
-			s.persist[i] = watched{label: label}
-			return &s.persist[i]
-		}
-	}
-	shared := persistLabel + technique + otherSuffix
-	if i := find(shared); i >= 0 {
-		return &s.persist[i]
-	}
-	s.persist = append(s.persist, watched{label: shared})
-	return &s.persist[len(s.persist)-1]
+	return &ws[len(ws)-1]
 }
 
 // shown is a program path as a message and the cursor may carry it: printable ASCII but what JSON escapes, so a label
@@ -634,12 +599,7 @@ func (s *service) owe(c *cursor) {
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
-			all[i].suppressed += c.Held[label] // a shared persistence window may hold counts of labels past the cap
-			continue
-		}
-		if rest, ok := strings.CutPrefix(label, persistLabel); ok {
-			technique, _, _ := strings.Cut(rest, " ")
-			s.persistWindow(technique, label).suppressed += c.Held[label] // past the cap, counts add up in a shared window
+			all[i].suppressed += c.Held[label]
 			continue
 		}
 		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})
