@@ -23,15 +23,15 @@ max = 0
 unit = "of 5 harmless twins (the user's own tool doing the same change) that pass without a message"
 rows = ["T43"]
 adr = "0097"
-method = "The same test: each twin's record is a message too; nothing passes by program."
+method = "The same test: each twin's record is counted into its technique's window end, a message too; nothing passes by program."
 
 [[metric]]
 id = "messages_per_window"
 max = 1
-unit = "messages per technique and program in ten minutes, the rest counted into the window's end; at most 18 windows whatever the programs (12 own, one shared per technique)"
+unit = "messages per technique in ten minutes, the first naming the program, the rest counted into the window's end; 12 fixed windows whatever the programs (one per technique and one per technique's removed rule, unknown included), none carrying a program (maintainer, 2026-12-07)"
 rows = ["T43", "T20"]
 adr = "0097"
-method = "internal/decoy TestPersistenceOneWindowPerTechniqueAndProgram, TestPersistenceWindowsAreBounded and TestPersistenceEndedWindowsAreReused."
+method = "internal/decoy TestPersistenceOneWindowPerTechnique, TestPersistenceFloodKeepsTheWindowsFixed and TestPersistenceHeldRemovalSurvivesARestart."
 
 [[metric]]
 id = "targets_proven_daily"
