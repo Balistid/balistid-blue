@@ -224,6 +224,37 @@ func TestPersistenceCountedWriteKeepsTheSizeBase(t *testing.T) {
 	}
 }
 
+// A record after its window ended but before a tick sent the held count goes out as a count, and is no named message
+// either: its bytes show in the next named one.
+func TestPersistenceLateCountKeepsTheSizeBase(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc := filepath.Join(home, ".zshrc")
+	writeFile(t, rc, "", 0o600)
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
+	u.s = newService(u.s.c)
+	rec := func(exe string) string {
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
+			PersistPrefix+"rc", exe, rc)
+	}
+	u.record(t, rec("/usr/bin/vim"))
+	u.record(t, rec("/a"))
+	u.clock.add(wantSpacing)
+	writeFile(t, rc, strings.Repeat("x", 100), 0o600)
+	u.record(t, rec("/b"))
+	writeFile(t, rc, strings.Repeat("x", 102), 0o600)
+	u.clock.add(wantSpacing)
+	u.record(t, rec("/usr/bin/vim"))
+	want := []string{
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc 2 more times",
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +102 B; check: tail -n 5 ~/.zshrc",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+}
+
 // A move of a watched path's parent makes the kernel remove the rule even under -e 2; only its CONFIG_CHANGE record
 // tells. The rules' load at boot and a watch following a replaced file are no alarm.
 func TestPersistenceRuleRemovedIsSent(t *testing.T) {
