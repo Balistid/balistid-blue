@@ -22,12 +22,12 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
    home and `~/.config/autostart`, and an open of either ABI for each `~/.ssh/id_*` private key (`perm=r` would add
    every stat, kernel 7.3.6). One key per technique, `balistid-decoy-persist-<technique>`, so the decoy service's
    marker passes them and their gaps. A FIFO, link or over-long listing at `~/.ssh` refuses the install before a write.
-2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": the program and the parent
-   are Laurel's `exe` and `SPAWNED_BY.exe`, printable ASCII without `:`, at most 80 bytes. One fixed ten-minute window
-   per technique, counted and resumed like a decoy's: its first message names the program, a second program inside it
-   is counted, not named (maintainer, 2026-12-07), so no label or cursor entry carries what a writer chose.
-   A `CONFIG_CHANGE` that removes a persistence rule is "shadow: persistence rule removed <technique>", in a fixed window
-   per technique of its own (Laurel writes it as a list, and the kernel's text glues `op=` into `ses`, pilot run 6).
+2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": Laurel's `exe` and
+   `SPAWNED_BY.exe`, printable ASCII without `:`, at most 80 bytes. One fixed ten-minute window per technique, counted
+   and resumed like a decoy's; only its first message names the program (maintainer, 2026-12-07), so no label or cursor
+   entry carries writer text, and a harmless write every ten minutes holds a window that counts the rest unnamed.
+   A `CONFIG_CHANGE` removing a persistence rule is "shadow: persistence rule removed <technique>", a fixed window per
+   technique of its own (Laurel writes it as a list, and the kernel's text glues `op=` into `ses`, pilot run 6).
 3. Nothing passes by program, a key read by ssh or git neither: a process chooses its exe and its parent (ADR 0090).
    A message explains without content (the channel is a third party's server, startup files hold tokens): the watched
    file the record names, its size change since the service last saw it, and a command that shows it on the host.
