@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-05 evening by claude/opus-5.5 (runner gone; range decoy check #354 drafted; #355, #356 merged)
+Updated: 2026-12-07 by claude/opus-5.5 (#361 persistence in shadow cut to one window per technique; #363, #365 parked)
 
 ## Where we are
 
@@ -19,19 +19,20 @@ phone; the shadow week ends about 2026-12-09. S3 (unmentioned activity) was meas
 | Installer, CLI (0048, 0053, 0058, 0068) | signed install of a component; `balistid status` | on `main`; recorder reinstalled 2026-11-29 with ADR 0083's bundle; the judge component is gone (0089) |
 | Host judge (0074, 0082, 0089) | the recorder's state and the users' execs from the sealed store | retired (ADR 0089): ran once on 2026-11-28, the probes missed; the installed copy (not enabled) leaves in the root cleanup after the S2 gate |
 | Decoys (0085, 0087) | a read of a decoy key file to the phone over ntfy, a daily test, in shadow | in shadow since 2026-12-02 22:32:59; 8c99544 since 2026-12-04 17:38: a read while the service was stopped arrived after its start |
+| Persistence (0097) | writes to startup files, user units, autostart, authorized_keys and key reads to the phone, in shadow | #361 (draft): one window per technique since 2026-12-07; install into shadow waits for the maintainer's approval; the dir= HIGH stays open for the shadow week |
 
 ## Done in the last sessions
-- 2026-12-05 evening: #355 removed the range code only the runner called (deadcode 23 to 10); #356 makes
-  docs_budget refuse invisible characters raw in source files (it found two in our tests). Gate pages prepared.
-- 2026-12-05: the daily test passed, all three rules seen; reads by relative name and via /proc/self/fd alarm.
-- 2026-12-04 17:38: decoys reinstalled from 8c99544, #340's cursor criterion met. #346: a file dialog's read is
-  labelled (ADR 0090). #344: the host judge retired (ADR 0089). #342: the R9 gate (ADR 0088).
+- 2026-12-07: #361 cut to one fixed window per technique and per removed rule (acceptance/5.toml and ADR 0097
+  changed by the maintainer); a writer's ':' no longer shows a command label; the Codex reply round's open findings
+  split into fixed, gone with the cut, and the maintainer's (F1, F2, F4). #363 (connects) and #365 (locks) parked.
+- 2026-12-05: #355 removed the runner's range code; #356 refuses invisible characters in source files.
 
 ## Next step
-1. The shadow week to about 2026-12-09. Until the decoys run live only what leads there is built.
+1. #361: the maintainer approves, a signed install of the decoy component in two installer passes, setfacl on the
+   home and ~/.ssh, a reboot; the shadow week of persistence starts then (own alarms over 2 a day = redesign).
 2. `plugin_queue_overflow`: auditd's state read as root after 2026-12-07 18:44 (#327).
-3. At the S2 gate: rg touched all three decoys (attribution or placement); the recorder's sensor config moving to
-   the decoy component (decision E); the range keeps a decoy check in its self-test (recommended).
+3. At the S2 gate: decoys live or not (D3); the sensor's config (E); #363 after #361's week and the overflow answer;
+   #365's installer half after #361 is live.
 
 ## Open decisions (maintainer)
 - Run `verify` from a clean checkout and sign the results tag (ADR 0077 point 6).
