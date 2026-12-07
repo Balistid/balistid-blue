@@ -615,7 +615,7 @@ func (s *service) owe(c *cursor) {
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
-			all[i].suppressed += c.Held[label]
+			all[i].suppressed = c.Held[label] // labels are unique and a fresh window holds nothing
 			continue
 		}
 		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})
