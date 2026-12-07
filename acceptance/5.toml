@@ -52,7 +52,7 @@ method = "On the host after the reboot: the maintainer appends one alias to the 
 [[metric]]
 id = "own_writes_per_day"
 max = 2
-unit = "persistence messages a day on average over the seven days that the maintainer confirms as their own change"
+unit = "persistence records a day on average over the seven days that the maintainer confirms as their own change"
 rows = ["T43"]
 adr = "0097"
-method = "The service's log of sent persistence messages is counted per day and each is asked about once; more than 2 a day means redesign (attribution or another reader) before going live."
+method = "The service's \"decoy: persistence\" log lines (one per record, with program and parent, whether its message named it or counted it) are counted per day and each is asked about once; more than 2 a day means redesign (attribution or another reader) before going live (maintainer, 2026-12-07)."
