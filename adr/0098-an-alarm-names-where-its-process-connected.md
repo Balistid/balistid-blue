@@ -25,8 +25,11 @@ which process to follow.
    week says otherwise) and names up to three inet or inet6 destinations of connects made in that time by the
    alarm's process or a process whose parent it is, the rest counted: `...; then connected to 127.0.0.4:4444`.
    A local socket names nothing. A connect raises nothing of its own and is not logged.
-3. The window opens at the alarm, so a second read in it is counted as before. A waiting message is owed: the cursor
-   counts it, and a restart sends it counted, without its connects. A failed send is flushed at the window's end.
+3. The window opens at the alarm, so a second read in it is counted as before. A waiting message goes out when a
+   record of the decoy rules more than 1 s past its wait by event time is read, or at a tick, after the file is read
+   to its end; one still waiting a `NetWait` later says "connects not all read", and an alarm past 16 waiting says
+   "connects not watched". A waiting message is owed: the cursor counts it, and a restart sends it counted, without
+   its connects. A failed send joins its window's count and goes out at the window's end with its connects.
 
 ## Alternatives considered
 

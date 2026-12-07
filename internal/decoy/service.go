@@ -43,6 +43,9 @@ const (
 	maxNets = 3
 	// maxWaiting bounds the alarms waiting at once; one more goes out at once, naming no connect.
 	maxWaiting = 16
+	// netSlack is how far past an alarm's wait, by event time, a record must be before the wait's connects count as
+	// read: Laurel may write a slightly earlier event after a later one.
+	netSlack = 1.0
 )
 
 // PersistTechniques are the keys' suffixes, in the order the installer writes them.
@@ -305,7 +308,7 @@ func testRule(path string, ino uint64, nonce string) detect.Rule {
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
-	s.deliver(ctx, s.c.Now()) // each line, not each tick: a flood of lines must not hold a due alarm (Codex on #363)
+	s.deliver(ctx, s.c.Now(), 0, false) // each line: a flood must not hold an alarm past its last chance
 	if !bytes.Contains(line, marker) {
 		return
 	}
@@ -320,6 +323,9 @@ func (s *service) record(ctx context.Context, line []byte) {
 	}
 	if netKeyRule.Holds(ev) {
 		s.connected(ev)
+	}
+	s.deliver(ctx, s.c.Now(), eventTime(ev), false)
+	if netKeyRule.Holds(ev) {
 		return
 	}
 	// A decoy's inode alerts under any name, the test path's too (a user namespace can bind-mount a decoy there).
@@ -687,7 +693,7 @@ func (s *service) tick(ctx context.Context) {
 		s.gap(ctx, gapSilent)
 	}
 	s.flush(ctx, now)
-	s.deliver(ctx, now)
+	s.deliver(ctx, now, 0, true) // Run ticks after a poll read the file to its end
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
@@ -890,8 +896,12 @@ var saddr = regexp.MustCompile(`saddr_fam=(inet6?) laddr=(\S+) lport=(\d+)`)
 func (s *service) alarm(ctx context.Context, d *watched, note string, ev map[string]any) {
 	pid, at := field(ev, "pid"), eventTime(ev)
 	now := s.c.Now()
-	if s.c.NetWait <= 0 || pid == "" || at == 0 || now.Sub(d.last) < spacing || d.suppressed > 0 || len(s.waiting) >= maxWaiting {
+	if s.c.NetWait <= 0 || pid == "" || at == 0 || now.Sub(d.last) < spacing || d.suppressed > 0 {
 		s.touched(ctx, d, note)
+		return
+	}
+	if len(s.waiting) >= maxWaiting {
+		s.touched(ctx, d, note+"; connects not watched")
 		return
 	}
 	d.last = now
@@ -925,24 +935,30 @@ func (s *service) connected(ev map[string]any) {
 	}
 }
 
-// deliver sends each waiting alarm whose wait is over, with the destinations its process connected to.
-func (s *service) deliver(ctx context.Context, now time.Time) {
+// deliver sends each waiting alarm whose connects are read: a record of the decoy rules more than netSlack past its
+// wait by event time (past), or the file read to its end once its wait is over (atEnd). One still waiting a NetWait
+// after its wait goes out saying so. A send that fails is the window's like any other: flush tries it again.
+func (s *service) deliver(ctx context.Context, now time.Time, past float64, atEnd bool) {
 	kept := s.waiting[:0]
 	for _, w := range s.waiting {
-		if now.Before(w.due) {
-			kept = append(kept, w)
-			continue
-		}
-		text := "shadow: " + w.d.label + w.note
+		text := w.note
 		if len(w.dests) > 0 {
 			text += "; then connected to " + strings.Join(w.dests, ", ")
 			if w.more > 0 {
 				text += fmt.Sprintf(" and %d more", w.more)
 			}
 		}
-		if !s.send(ctx, text) { // tried again a spacing later with its connects; the cursor owes it meanwhile
-			w.due = now.Add(spacing)
+		switch {
+		case past > w.at+s.c.NetWait.Seconds()+netSlack, atEnd && !now.Before(w.due):
+		case !now.Before(w.due.Add(s.c.NetWait)):
+			text += "; connects not all read"
+		default:
 			kept = append(kept, w)
+			continue
+		}
+		if !s.send(ctx, "shadow: "+w.d.label+text) {
+			w.d.suppressed++
+			w.d.unsent = text
 		}
 	}
 	s.waiting = kept
