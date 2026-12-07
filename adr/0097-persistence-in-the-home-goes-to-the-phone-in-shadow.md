@@ -38,8 +38,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Alternatives considered
 
-- Existing tool: Falco https://falco.org: its default rules caught 0 of the pilot's 8; own rules would add a root
-  eBPF daemon, kernel-coupled (ADR 0004: 0.45.0 failed on 7.2.7), for what auditd already records.
+- Existing tool: Falco https://falco.org: stable rules 0 of the pilot's 8; the incubating set (Modify Shell Configuration
+  File, Adding ssh keys to authorized_keys) was not run; deciding reason stays ADR 0004 (root eBPF daemon, kernel-coupled).
 - Existing tool: auditd and Laurel https://github.com/threathunters-io/laurel: on the host already (ADR 0004, 0083); chosen.
 - A pass for the user's tools by exe: a silent path for anything that runs as bash, cp or ssh.
 - The rules in the decoys' file: the installer refuses a reinstall whose decoy rules differ from its state.
