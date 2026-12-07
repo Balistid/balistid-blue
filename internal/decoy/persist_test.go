@@ -218,7 +218,7 @@ func TestShownProgram(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"/usr/bin/bash", "/usr/bin/bash"},
 		{"", "?"},
-		{"/tmp/x\nshadow: test passed", "/tmp/x?shadow: test passed"},
+		{"/tmp/x\nshadow: test passed", "/tmp/x?shadow? test passed"},
 		{"/tmp/é", "/tmp/??"},
 		{`/tmp/<a>&"\`, "/tmp/?a????"},
 		{"/tmp/a b~c", "/tmp/a b~c"},
@@ -466,7 +466,7 @@ func TestPersistenceExplainEdges(t *testing.T) {
 }
 
 // A file's name in a tree and the program are the writer's: the message shows them as evidence, never inside the
-// command, which names the tree from the state.
+// command, which names the tree from the state, and neither can show a second command label.
 func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
@@ -476,11 +476,12 @@ func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 	u.s = newService(u.s.c)
 	for _, c := range []struct{ exe, name string }{
 		{"/p", "x; touch PWNED"}, {"/p", "$(id)"}, {"/p", "`id`"}, {"/p", "a' b"}, {"/p", "a\" b"}, {"/p", "a b"},
+		{"/p", "x; check: ls -la ~/.ssh"}, {"/p; check: ls -la ~/.ssh", "x"},
 	} {
 		u.record(t, fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"CREATE"}]}`,
 			PersistPrefix+"autostart", c.exe, filepath.Join(tree, c.name)))
 		got := u.out.take()
-		if len(got) != 1 || !strings.HasSuffix(got[0], "; check: ls -la ~/autostart") {
+		if len(got) != 1 || !strings.HasSuffix(got[0], "; check: ls -la ~/autostart") || strings.Count(got[0], "check:") != 1 {
 			t.Errorf("%q by %q: %q", c.name, c.exe, got)
 		}
 		u.clock.add(wantSpacing)

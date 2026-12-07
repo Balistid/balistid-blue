@@ -486,12 +486,12 @@ func window(ws []watched, label string) *watched {
 	return &ws[len(ws)-1]
 }
 
-// shown is a program path as a message and the cursor may carry it: printable ASCII but what JSON escapes, so a label
-// is in the cursor as long as it reads, at most maxShown bytes, "?" when empty.
+// shown is a path as a message may carry it: printable ASCII but what JSON escapes and ':', so no text a writer chose
+// reads as a message's "shadow:" or "check:", at most maxShown bytes, "?" when empty.
 func shown(p string) string {
 	b := []byte(p)
 	for i, c := range b {
-		if c < ' ' || c > '~' || strings.IndexByte(`"\<>&`, c) >= 0 {
+		if c < ' ' || c > '~' || strings.IndexByte(`"\<>&:`, c) >= 0 {
 			b[i] = '?'
 		}
 	}
