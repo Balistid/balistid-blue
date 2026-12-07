@@ -232,6 +232,19 @@ func byExe(r, exe string) string {
 	return strings.Replace(r, `"syscall":257,`, fmt.Sprintf(`"syscall":257,"exe":%q,`, exe), 1)
 }
 
+// A write to a shell startup file under the persistence rule's key, as Laurel writes it, is a message on the phone
+// naming the technique, the program and its parent; the key and the record are spelled out, not taken from the code.
+func TestAPersistenceRecordIsAPhoneMessage(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, `{"ID":"1796555312.136:433","SYSCALL":{"syscall":257,"key":"balistid-decoy-persist-rc",`+
+		`"exe":"/usr/bin/dash","SPAWNED_BY":{"pid":7,"exe":"/usr/bin/python3.12"}},`+
+		`"PATH":[{"item":0,"name":".zshrc","nametype":"NORMAL"}]}`)
+	want := []string{"shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12)"}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("phone messages %q, want %q", got, want)
+	}
+}
+
 // A file dialog's read of a decoy alarms like any other, labelled; only the exact portal executables get the label,
 // and a window's count of held reads carries none.
 func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
