@@ -94,7 +94,7 @@ func TestNetWaitWindowAndCap(t *testing.T) {
 	u.clock.add(wantSpacing)
 	u.record(t, withPid(opened(t, u.f.st.Decoys[0].Path, "x"), 9, "100.0"))
 	conn := func(fam, addr, port string) string {
-		return fmt.Sprintf(`{"ID":"101.0:2","SYSCALL":{"key":%q,"pid":9,"ppid":1},"SOCKADDR":{"SADDR":"{saddr_fam=%s laddr=%s lport=%s}"}}`,
+		return fmt.Sprintf(`{"ID":"101.0:2","SYSCALL":{"key":%q,"pid":9,"ppid":1},"SOCKADDR":[{"SADDR":"{saddr_fam=%s laddr=%s lport=%s}"}]}`,
 			NetKey, fam, addr, port)
 	}
 	for _, c := range []string{conn("inet6", "2001:db8::1", "443"), conn("inet", "10.0.0.1", "22"), conn("inet", "10.0.0.1", "22"),
@@ -202,15 +202,16 @@ func TestNetWaitOff(t *testing.T) {
 	}
 }
 
-// netRec is a connect record of pid (parent ppid) at event time at to fam addr:port, SOCKADDR as one object.
+// netRec is a connect record of pid (parent ppid) at event time at to fam addr:port, SOCKADDR a list as Laurel writes it.
 func netRec(pid, ppid int, at, fam, addr, port string) string {
-	return fmt.Sprintf(`{"ID":"%s:2","SYSCALL":{"key":%q,"pid":%d,"ppid":%d},"SOCKADDR":{"SADDR":"{saddr_fam=%s laddr=%s lport=%s}"}}`,
+	return fmt.Sprintf(`{"ID":"%s:2","SYSCALL":{"key":%q,"pid":%d,"ppid":%d},"SOCKADDR":[{"SADDR":"{saddr_fam=%s laddr=%s lport=%s}"}]}`,
 		at, NetKey, pid, ppid, fam, addr, port)
 }
 
 // The wait's bounds by event time: a connect before the alarm's record, or after the wait, is not named; one at either
-// bound is. A parent's or a stranger's pid, a list or an object SOCKADDR, a local socket and a record with no
-// SOCKADDR; a second read in the window is counted, not held; one more destination than the cap is "and 1 more".
+// bound is. A parent's or a stranger's pid, a SOCKADDR that is no list, an address the kernel cannot have written, a
+// local socket and a record with no SOCKADDR; a second read in the window is counted, not held; one more destination
+// than the cap is "and 1 more".
 func TestNetWaitBounds(t *testing.T) {
 	if NetWait != 10*time.Second || maxNets != 3 {
 		t.Fatalf("NetWait %v, maxNets %d", NetWait, maxNets)
@@ -229,6 +230,9 @@ func TestNetWaitBounds(t *testing.T) {
 		netRec(9, 1, "101.0", "inet", "10.0.0.2", "2"), // a repeat
 		fmt.Sprintf(`{"ID":"101.0:3","SYSCALL":{"key":%q,"pid":9,"ppid":1},"SOCKADDR":[{"SADDR":"{saddr_fam=inet laddr=10.0.0.3 lport=3}"}]}`, NetKey),
 		fmt.Sprintf(`{"ID":"101.0:4","SYSCALL":{"key":%q,"pid":9,"ppid":1}}`, NetKey),
+		fmt.Sprintf(`{"ID":"101.0:5","SYSCALL":{"key":%q,"pid":9,"ppid":1},"SOCKADDR":{"SADDR":"{saddr_fam=inet laddr=10.0.0.8 lport=8}"}}`, NetKey),
+		netRec(9, 1, "101.0", "inet", "check:x", "9"),      // no address
+		netRec(9, 1, "101.0", "inet", "10.0.0.7", "70000"), // no port
 		netRec(9, 1, "102.0", "inet", "10.0.0.4", "4"),
 	} {
 		u.record(t, r)

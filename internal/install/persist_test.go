@@ -36,8 +36,10 @@ func TestPersistRulesText(t *testing.T) {
 		w("dir", ".local/share/systemd/user", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
 		w("path", ".ssh/authorized_keys", "wa", "authorized-keys"), open("b64", "id_ed25519"), open("b32", "id_ed25519"),
 		open("b64", "id_rsa"), open("b32", "id_rsa"),
-		fmt.Sprintf("-a always,exit -F arch=b64 -S connect -F uid=%d -k balistid-decoy-net", fakeUID),
-		fmt.Sprintf("-a always,exit -F arch=b32 -S connect -F uid=%d -k balistid-decoy-net", fakeUID))
+		fmt.Sprintf("-a always,exit -F arch=b64 -S connect -F uid=%d -F a2=16 -k balistid-decoy-net", fakeUID),
+		fmt.Sprintf("-a always,exit -F arch=b64 -S connect -F uid=%d -F a2=28 -k balistid-decoy-net", fakeUID),
+		fmt.Sprintf("-a always,exit -F arch=b32 -S connect -F uid=%d -F a2=16 -k balistid-decoy-net", fakeUID),
+		fmt.Sprintf("-a always,exit -F arch=b32 -S connect -F uid=%d -F a2=28 -k balistid-decoy-net", fakeUID))
 	if !slices.Equal(lines[2:], want) {
 		t.Fatalf("rules\n%q\nwant\n%q", lines[2:], want)
 	}

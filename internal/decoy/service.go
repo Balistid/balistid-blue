@@ -968,13 +968,13 @@ func eventTime(ev map[string]any) float64 {
 	return f
 }
 
-// sockaddrText is Laurel's decoded SOCKADDR text, whether it writes the record as an object or a list of them.
+// sockaddrText is Laurel's decoded SOCKADDR text from the list Laurel 0.8.2 writes; any other shape names nothing.
 func sockaddrText(ev map[string]any) string {
-	v := ev["SOCKADDR"]
-	if l, ok := v.([]any); ok && len(l) > 0 {
-		v = l[0]
+	l, _ := ev["SOCKADDR"].([]any)
+	if len(l) == 0 {
+		return ""
 	}
-	m, _ := v.(map[string]any)
+	m, _ := l[0].(map[string]any)
 	t, _ := m["SADDR"].(string)
 	return t
 }
