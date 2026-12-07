@@ -16,8 +16,10 @@ which process to follow.
 
 ## Decision
 
-1. The persistence rules file adds `-a always,exit -F arch=b64|b32 -S connect -F uid=<user> -k balistid-decoy-net`.
-   `-e 2` forbids a rule per process after boot, and the service is unprivileged, so the rule covers the user's uid.
+1. The persistence rules file adds `-a always,exit -F arch=b64|b32 -S connect -F uid=<user> -F a2=16|28
+   -k balistid-decoy-net`, one rule per address length (inet, inet6), so the kernel drops local sockets; a short unix
+   path can have either length, so the service still keeps inet and inet6 only. `-e 2` forbids a rule per process
+   after boot, and the service is unprivileged, so the rule covers the user's uid.
    The key begins with the decoy key, so the follower's byte marker passes it; the service routes it first.
 2. A decoy message or a `key-read` message that would go out now waits `NetWait` (10 s, a constant until the shadow
    week says otherwise) and names up to three inet or inet6 destinations of connects made in that time by the
@@ -25,6 +27,12 @@ which process to follow.
    A local socket names nothing. A connect raises nothing of its own and is not logged.
 3. The window opens at the alarm, so a second read in it is counted as before. A waiting message is owed: the cursor
    counts it, and a restart sends it counted, without its connects. A failed send is flushed at the window's end.
+
+## Alternatives considered
+
+- Existing tool: the Neo23x0 auditd ruleset https://github.com/Neo23x0/auditd filters connects by `a2=16`/`a2=28`; taken.
+- Existing tool: Laurel's `label-keys` and `propagate-labels` would replace the pid/ppid match and reach grandchildren;
+  they change the recorder's Laurel config, so they are evaluated before merge, with decision E.
 
 ## Consequences
 
