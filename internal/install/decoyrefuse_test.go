@@ -345,14 +345,14 @@ func TestDecoyPersistRulesLoadedOnlyWhenKeptAndOlderThanTheBoot(t *testing.T) {
 	}
 	for name, change := range map[string]func(){
 		"missing (an install before them)": func() { must(t, os.Remove(filepath.Join(h.cfg.Root, persistRules))) },
-		"another home's":                   func() { h.put(t, persistRules, persistRulesText(persistTargets("/srv/other", nil)), 0o640) },
+		"another home's":                   func() { h.put(t, persistRules, persistRulesText(persistTargets("/srv/other", nil), fakeUID), 0o640) },
 	} {
 		change()
 		must(t, h.installDecoys(t, s))
 		if s.rulesLoaded {
 			t.Errorf("%s: reported loaded", name)
 		}
-		if got := readFile(t, h, persistRules); string(got) != string(persistRulesText(persistTargets(fakeHome, nil))) {
+		if got := readFile(t, h, persistRules); string(got) != string(persistRulesText(persistTargets(fakeHome, nil), fakeUID)) {
 			t.Errorf("%s: written as %q", name, got)
 		}
 	}

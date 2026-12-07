@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,6 +24,9 @@ import (
 )
 
 const fakeHome = "/home/user"
+
+// fakeUID is the account's uid in the install tests: the test's own, as the fake passwd gives it.
+var fakeUID = os.Getuid()
 
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
@@ -231,7 +235,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	want[filepath.Join(h.cfg.Root, decoyRules)] = entryOf(0o640, s.uid, s.gid, rules)
 	persist := readFile(t, h, persistRules)
 	want[filepath.Join(h.cfg.Root, persistRules)] = entryOf(0o640, s.uid, s.gid, persist)
-	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil))) {
+	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil), fakeUID)) {
 		t.Errorf("persistence rules %q", persist)
 	}
 	if !slices.Equal(st.Persist, persistTargets(fakeHome, nil)) {
@@ -246,6 +250,23 @@ func TestDecoyFirstInstall(t *testing.T) {
 	if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=installed component=decoy") ||
 		strings.Contains(s.logs[0], strings.TrimSpace(string(topic))) || strings.Contains(s.logs[0], fakeHome) {
 		t.Errorf("logged %q", s.logs)
+	}
+}
+
+// The install watches the user's inet and inet6 connects, of both ABIs, under the key the decoy service follows;
+// the lines and the key are spelled out, not taken from the code.
+func TestDecoyInstallWatchesTheUsersInetConnects(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	got := string(readFile(t, h, persistRules))
+	for _, arch := range []string{"b64", "b32"} {
+		for _, addrlen := range []string{"16", "28"} {
+			want := "-a always,exit -F arch=" + arch + " -S connect -F uid=" + strconv.Itoa(s.uid) + " -F a2=" + addrlen +
+				" -k balistid-decoy-net\n"
+			if !strings.Contains(got, want) {
+				t.Errorf("no %q in\n%s", want, got)
+			}
+		}
 	}
 }
 

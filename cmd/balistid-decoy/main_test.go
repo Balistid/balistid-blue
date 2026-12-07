@@ -120,6 +120,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Errorf("uid %d, runs as %d", c.UID, os.Getuid())
 	case c.Poll != time.Second, c.Silence != decoy.SilenceLimit:
 		t.Errorf("poll %v, silence %v", c.Poll, c.Silence)
+	case c.NetWait != decoy.NetWait: // an alarm names its process's connects
+		t.Errorf("net wait %v", c.NetWait)
 	case c.Now == nil || time.Since(c.Now()).Abs() > time.Minute:
 		t.Error("no wall clock")
 	case c.Exec == nil || reflect.ValueOf(c.Exec).Pointer() != reflect.ValueOf(decoy.RunProbe).Pointer():

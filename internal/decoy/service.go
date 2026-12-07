@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +32,21 @@ const auditKey = "balistid-decoy"
 // PersistPrefix begins the keys of the persistence rules the installer writes beside the decoys' (ADR 0097), one key
 // per technique after it. It begins with auditKey, so the follower's marker passes these lines and their gaps too.
 const PersistPrefix = auditKey + "-persist-"
+
+// NetKey is the key of the user's connects (ADR 0098). It begins with auditKey for the follower's marker; its records
+// raise nothing of their own and only name where an alarm's process connected within Config.NetWait.
+const NetKey = auditKey + "-net"
+
+// NetWait is how long an alarm waits for its process's connects; maxNets is how many it names.
+const (
+	NetWait = 10 * time.Second
+	maxNets = 3
+	// maxWaiting bounds the alarms waiting at once; one more goes out at once, naming no connect.
+	maxWaiting = 16
+	// netSlack is how far past an alarm's wait, by event time, a record must be before the wait's connects count as
+	// read: Laurel may write a slightly earlier event after a later one.
+	netSlack = 1.0
+)
 
 // PersistTechniques are the keys' suffixes, in the order the installer writes them.
 var PersistTechniques = []string{"rc", "unit", "autostart", "authorized-keys", "key-read"}
@@ -64,6 +81,9 @@ type Config struct {
 	Send    Sender
 	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
 	Exec func(ctx context.Context, bin, nonce string) (readable []int, err error)
+	// NetWait is how long a decoy's or a key read's message waits for the connects of its process and that process's
+	// children, which it then names; 0 sends at once and names none.
+	NetWait time.Duration
 	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
 	// keeps none, and a start begins at the file's end.
 	Cursor string
@@ -78,6 +98,17 @@ type watched struct {
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
 	unsent     string // the note of a message ntfy did not accept, which its retry carries
+}
+
+// netWait is an alarm's message held for Config.NetWait: the connects of pid and its children since the alarm's own
+// record, at most maxNets named and the rest counted.
+type netWait struct {
+	d         *watched
+	note, pid string
+	at        float64 // the alarm record's event time
+	due       time.Time
+	dests     []string
+	more      int
 }
 
 type pending struct {
@@ -107,6 +138,8 @@ type service struct {
 	removed   []watched        // one per technique, for a removal of its rule
 	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
 	home      string           // where the decoys lie, shown as ~
+	waiting   []netWait        // alarms whose message waits for their process's connects
+	lastEvent float64          // the event time of the last record of the decoy rules read
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -276,6 +309,7 @@ func testRule(path string, ino uint64, nonce string) detect.Rule {
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
+	s.deliver(ctx, s.c.Now(), false) // each line: a flood must not hold an alarm past its last chance
 	if !bytes.Contains(line, marker) {
 		return
 	}
@@ -286,6 +320,12 @@ func (s *service) record(ctx context.Context, line []byte) {
 	ev, err := detect.DecodeRecord(line)
 	if err != nil {
 		s.gap(ctx, gapDecode)
+		return
+	}
+	s.lastEvent = eventTime(ev) // this line's, not the largest seen: a clock set back must not end every wait
+	s.deliver(ctx, s.c.Now(), false)
+	if netKeyRule.Holds(ev) { // a line inside one alarm's wait cannot also be past it, so the order does not matter
+		s.connected(ev)
 		return
 	}
 	// A decoy's inode alerts under any name, the test path's too (a user namespace can bind-mount a decoy there).
@@ -332,7 +372,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i], note)
+			s.alarm(ctx, &s.decoys[i], note, ev)
 		}
 	}
 	switch {
@@ -416,6 +456,10 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	w, note := techniqueWindow(s.persist, technique), ""
 	if s.c.Now().Sub(w.last) >= spacing && w.suppressed == 0 { // only a named message moves explain's size baseline
 		note = " by " + shown(exe) + " (from " + parent + ")" + s.explain(ev, technique)
+	}
+	if technique == "key-read" {
+		s.alarm(ctx, w, note, ev)
+		return
 	}
 	s.touched(ctx, w, note)
 }
@@ -574,12 +618,16 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		c.Ino, c.Offset = fl.committed()
 	}
 	c.Held, c.Failed = nil, s.failed
+	owed := map[*watched]int{} // a waiting alarm is owed too: after a restart it goes out counted, without its connects
+	for _, w := range s.waiting {
+		owed[w.d]++
+	}
 	for _, d := range s.watchedAll() { // unique labels: the decoys, the unmatched record, gap causes, persistence windows
-		if d.suppressed > 0 {
+		if n := d.suppressed + owed[d]; n > 0 {
 			if c.Held == nil {
 				c.Held = map[string]int{}
 			}
-			c.Held[d.label] = d.suppressed
+			c.Held[d.label] = n
 		}
 	}
 	s.saved = s.c.Now()
@@ -645,6 +693,7 @@ func (s *service) tick(ctx context.Context) {
 		s.gap(ctx, gapSilent)
 	}
 	s.flush(ctx, now)
+	s.deliver(ctx, now, true) // Run ticks after a poll read the file to its end
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
@@ -836,3 +885,112 @@ func (s *service) post(ctx context.Context, text string) bool {
 
 // heard resets the silence: Laurel's file gave a byte.
 func (s *service) heard() { s.lastByte = s.c.Now() }
+
+var netKeyRule = detect.Rule{Leaves: []detect.Leaf{{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: NetKey}}}
+
+// saddr is an inet or inet6 destination in Laurel's text of a SOCKADDR; a local socket names nothing.
+var saddr = regexp.MustCompile(`saddr_fam=(inet6?) laddr=(\S+) lport=(\d+)`)
+
+// alarm counts one occurrence of d like touched; a message that would go out now waits Config.NetWait for the
+// connects of the record's process instead, opening d's window at once.
+func (s *service) alarm(ctx context.Context, d *watched, note string, ev map[string]any) {
+	pid, at := field(ev, "pid"), eventTime(ev)
+	now := s.c.Now()
+	if s.c.NetWait <= 0 || pid == "" || at == 0 || now.Sub(d.last) < spacing || d.suppressed > 0 {
+		s.touched(ctx, d, note)
+		return
+	}
+	if len(s.waiting) >= maxWaiting {
+		s.touched(ctx, d, note+"; connects not watched")
+		return
+	}
+	d.last = now
+	s.waiting = append(s.waiting, netWait{d: d, note: note, pid: pid, at: at, due: now.Add(s.c.NetWait)})
+}
+
+// connected names a connect's destination in each waiting alarm of its process or that process's parent, made
+// within the wait after the alarm's record.
+func (s *service) connected(ev map[string]any) {
+	pid, ppid, at := field(ev, "pid"), field(ev, "ppid"), eventTime(ev)
+	m := saddr.FindStringSubmatch(sockaddrText(ev))
+	if m == nil {
+		return
+	}
+	addr, err := netip.ParseAddr(m[2])
+	port, perr := strconv.ParseUint(m[3], 10, 16)
+	if err != nil || perr != nil {
+		return // not an address the kernel wrote: nothing of it reaches the phone
+	}
+	dest := netip.AddrPortFrom(addr, uint16(port)).String()
+	for i := range s.waiting {
+		w := &s.waiting[i]
+		if (pid != w.pid && ppid != w.pid) || at < w.at || at > w.at+s.c.NetWait.Seconds() || slices.Contains(w.dests, dest) {
+			continue
+		}
+		if len(w.dests) < maxNets {
+			w.dests = append(w.dests, dest)
+		} else {
+			w.more++
+		}
+	}
+}
+
+// deliver sends each waiting alarm whose connects are read: a record of the decoy rules more than netSlack past its
+// wait by event time (lastEvent), or the file read to its end once its wait is over (atEnd). One still waiting a
+// NetWait after its wait goes out saying so. A send that fails is the window's like any other: flush tries it again.
+func (s *service) deliver(ctx context.Context, now time.Time, atEnd bool) {
+	kept := s.waiting[:0]
+	for _, w := range s.waiting {
+		text := w.note
+		if len(w.dests) > 0 {
+			text += "; then connected to " + strings.Join(w.dests, ", ")
+			if w.more > 0 {
+				text += fmt.Sprintf(" and %d more", w.more)
+			}
+		}
+		switch {
+		case s.lastEvent > w.at+s.c.NetWait.Seconds()+netSlack, atEnd && !now.Before(w.due):
+		case !now.Before(w.due.Add(s.c.NetWait)):
+			text += "; connects not all read"
+		default:
+			kept = append(kept, w)
+			continue
+		}
+		if !s.send(ctx, "shadow: "+w.d.label+text) {
+			w.d.suppressed++
+			w.d.unsent = text
+		}
+	}
+	s.waiting = kept
+}
+
+// field is a SYSCALL field as text, "" when absent.
+func field(ev map[string]any, name string) string {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	if v, ok := sc[name]; ok && v != nil {
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
+// eventTime is the record's own time from Laurel's ID ("<seconds>:<serial>"), 0 when it has none.
+func eventTime(ev map[string]any) float64 {
+	id, _ := ev["ID"].(string)
+	t, _, _ := strings.Cut(id, ":")
+	f, err := json.Number(t).Float64()
+	if err != nil {
+		return 0
+	}
+	return f
+}
+
+// sockaddrText is Laurel's decoded SOCKADDR text from the list Laurel 0.8.2 writes; any other shape names nothing.
+func sockaddrText(ev map[string]any) string {
+	l, _ := ev["SOCKADDR"].([]any)
+	if len(l) == 0 {
+		return ""
+	}
+	m, _ := l[0].(map[string]any)
+	t, _ := m["SADDR"].(string)
+	return t
+}

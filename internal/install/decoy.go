@@ -156,7 +156,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return fmt.Errorf("persistence rules: %w", err)
 	}
 	p.targets = persistTargets(acct.Home, keys)
-	p.persist = persistRulesText(p.targets)
+	p.persist = persistRulesText(p.targets, acct.UID)
 	if err := p.fits(); err != nil { // before the first write: every file it writes must be one its reader takes
 		return err
 	}
@@ -536,8 +536,10 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 }
 
 // persistRulesText is the targets' rules: writes and attribute changes of a path or a tree, and an open of either ABI
-// for a key (perm=r would add every stat of it). -c first: a path that does not exist stops no rule after it.
-func persistRulesText(targets []decoy.PersistTarget) []byte {
+// for a key (perm=r would add every stat of it); then the user's inet and inet6 connects of either ABI, by the
+// address length (16, 28; one rule each, as -F on one field is ANDed), which only name where an alarm's process
+// connected (ADR 0098). -c first: a path that does not exist stops no rule after it.
+func persistRulesText(targets []decoy.PersistTarget, uid int) []byte {
 	var b strings.Builder
 	b.WriteString("-c\n## Balistid Blue persistence in the home (ADR 0097), written by balistid-install; root's only.\n")
 	for _, t := range targets {
@@ -549,6 +551,11 @@ func persistRulesText(targets []decoy.PersistTarget) []byte {
 			}
 		default:
 			fmt.Fprintf(&b, "-a always,exit -F %s=%s -F perm=wa -k %s\n", t.Kind, t.Path, key)
+		}
+	}
+	for _, arch := range []string{"b64", "b32"} {
+		for _, addrlen := range []int{16, 28} {
+			fmt.Fprintf(&b, "-a always,exit -F arch=%s -S connect -F uid=%d -F a2=%d -k %s\n", arch, uid, addrlen, decoy.NetKey)
 		}
 	}
 	return []byte(b.String())
