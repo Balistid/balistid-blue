@@ -139,6 +139,7 @@ type service struct {
 	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
 	home      string           // where the decoys lie, shown as ~
 	waiting   []netWait        // alarms whose message waits for their process's connects
+	lastEvent float64          // the event time of the last record of the decoy rules read
 	keyOnly   detect.Rule
 	own       detect.Rule // a record of the decoy rules made by the service's uid
 	testPath  detect.Rule // a record of the test decoy's path
@@ -308,7 +309,7 @@ func testRule(path string, ino uint64, nonce string) detect.Rule {
 }
 
 func (s *service) record(ctx context.Context, line []byte) {
-	s.deliver(ctx, s.c.Now(), 0, false) // each line: a flood must not hold an alarm past its last chance
+	s.deliver(ctx, s.c.Now(), false) // each line: a flood must not hold an alarm past its last chance
 	if !bytes.Contains(line, marker) {
 		return
 	}
@@ -321,11 +322,10 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.gap(ctx, gapDecode)
 		return
 	}
-	if netKeyRule.Holds(ev) {
+	s.lastEvent = eventTime(ev) // this line's, not the largest seen: a clock set back must not end every wait
+	s.deliver(ctx, s.c.Now(), false)
+	if netKeyRule.Holds(ev) { // a line inside one alarm's wait cannot also be past it, so the order does not matter
 		s.connected(ev)
-	}
-	s.deliver(ctx, s.c.Now(), eventTime(ev), false)
-	if netKeyRule.Holds(ev) {
 		return
 	}
 	// A decoy's inode alerts under any name, the test path's too (a user namespace can bind-mount a decoy there).
@@ -693,7 +693,7 @@ func (s *service) tick(ctx context.Context) {
 		s.gap(ctx, gapSilent)
 	}
 	s.flush(ctx, now)
-	s.deliver(ctx, now, 0, true) // Run ticks after a poll read the file to its end
+	s.deliver(ctx, now, true) // Run ticks after a poll read the file to its end
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
@@ -936,9 +936,9 @@ func (s *service) connected(ev map[string]any) {
 }
 
 // deliver sends each waiting alarm whose connects are read: a record of the decoy rules more than netSlack past its
-// wait by event time (past), or the file read to its end once its wait is over (atEnd). One still waiting a NetWait
-// after its wait goes out saying so. A send that fails is the window's like any other: flush tries it again.
-func (s *service) deliver(ctx context.Context, now time.Time, past float64, atEnd bool) {
+// wait by event time (lastEvent), or the file read to its end once its wait is over (atEnd). One still waiting a
+// NetWait after its wait goes out saying so. A send that fails is the window's like any other: flush tries it again.
+func (s *service) deliver(ctx context.Context, now time.Time, atEnd bool) {
 	kept := s.waiting[:0]
 	for _, w := range s.waiting {
 		text := w.note
@@ -949,7 +949,7 @@ func (s *service) deliver(ctx context.Context, now time.Time, past float64, atEn
 			}
 		}
 		switch {
-		case past > w.at+s.c.NetWait.Seconds()+netSlack, atEnd && !now.Before(w.due):
+		case s.lastEvent > w.at+s.c.NetWait.Seconds()+netSlack, atEnd && !now.Before(w.due):
 		case !now.Before(w.due.Add(s.c.NetWait)):
 			text += "; connects not all read"
 		default:

@@ -77,6 +77,20 @@ func TestKeyReadMessageNamesItsChildsConnects(t *testing.T) {
 	}
 }
 
+// A key read's message keeps the program and parent it names before its connects, and any port up to 65535 is named.
+func TestKeyReadMessageKeepsItsNoteBeforeItsConnects(t *testing.T) {
+	u := netUnit(t)
+	u.record(t, withPid(persistRec("key-read", "/usr/bin/cat", "/usr/bin/zsh"), 9, "100.0"))
+	u.record(t, netRec(9, 1, "101.0", "inet", "192.0.2.7", "22"))
+	u.record(t, netRec(9, 1, "102.0", "inet", "192.0.2.8", "65535"))
+	u.clock.add(NetWait)
+	u.tick(t)
+	want := "shadow: persistence key-read by /usr/bin/cat (from /usr/bin/zsh); then connected to 192.0.2.7:22, 192.0.2.8:65535"
+	if got := u.out.take(); !same(got, []string{want}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // Only connects within the wait after the alarm's own record count; none leaves the message as it was; at most three
 // destinations are named, a repeat once, the rest counted; an inet6 destination is bracketed. An alarm goes out when
 // a record past its wait by event time is read, so decoy 2's (an earlier event) goes first.
@@ -174,12 +188,17 @@ func TestNetWaitDuringAFlood(t *testing.T) {
 	if got := u.out.take(); got != nil {
 		t.Fatalf("before a record past the wait: %q", got)
 	}
+	u.record(t, netRec(7, 1, "111.0", "inet", "10.0.0.1", "1")) // at the wait's end plus the slack: not past it
+	if got := u.out.take(); got != nil {
+		t.Fatalf("at the slack's end: %q", got)
+	}
 	u.record(t, netRec(7, 1, "111.5", "inet", "10.0.0.1", "1"))
 	if got := u.out.take(); !same(got, []string{"shadow: decoy 1 touched; then connected to 192.0.2.2:443"}) {
 		t.Fatalf("past the wait: %q", got)
 	}
 	v := netUnit(t)
 	v.record(t, withPid(opened(t, v.f.st.Decoys[0].Path, "x"), 9, "100.0"))
+	v.record(t, netRec(9, 1, "101.0", "inet", "192.0.2.3", "22"))
 	v.clock.add(2*NetWait - time.Millisecond)
 	v.record(t, "a line of another rule")
 	if got := v.out.take(); got != nil {
@@ -187,7 +206,7 @@ func TestNetWaitDuringAFlood(t *testing.T) {
 	}
 	v.clock.add(time.Millisecond)
 	v.record(t, "a line of another rule")
-	if got := v.out.take(); !same(got, []string{"shadow: decoy 1 touched; connects not all read"}) {
+	if got := v.out.take(); !same(got, []string{"shadow: decoy 1 touched; then connected to 192.0.2.3:22; connects not all read"}) {
 		t.Fatalf("at its last chance: %q", got)
 	}
 }
