@@ -131,9 +131,6 @@ func TestPersistenceFloodKeepsTheWindowsFixed(t *testing.T) {
 			t.Errorf("a program in the cursor: %q", label)
 		}
 	}
-	if maxShown != 80 {
-		t.Fatalf("maxShown %d", maxShown)
-	}
 }
 
 // A held removal and a held write come back after a restart under their own labels, in the windows a live record
@@ -166,6 +163,64 @@ func TestPersistenceHeldRemovalSurvivesARestart(t *testing.T) {
 	v.tick(t)
 	if got := v.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
 		t.Fatalf("the held write after the restart: %q", got)
+	}
+}
+
+// A message ntfy did not accept is sent again with its program, parent and file, the writes after it counted, both at
+// the window's end and when a record comes after the window ended but before a tick.
+func TestPersistenceRetryNamesTheProgram(t *testing.T) {
+	named := "shadow: persistence rc by /tmp/evil (from /usr/bin/zsh)"
+	for _, c := range []struct {
+		name string
+		late func(u *unit)
+		want string
+	}{
+		{"at the window's end", func(u *unit) { u.tick(t) }, named + " 1 more time"},
+		{"by a late record", func(u *unit) { u.record(t, persistRec("rc", "/usr/bin/vim", "")) }, named + " 2 more times"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u := newUnit(t)
+			u.out.fail = true
+			u.record(t, persistRec("rc", "/tmp/evil", "/usr/bin/zsh"))
+			u.out.fail = false
+			u.record(t, persistRec("rc", "/usr/bin/bash", ""))
+			u.clock.add(wantSpacing)
+			c.late(u)
+			if got := u.out.take(); !same(got, []string{c.want}) {
+				t.Fatalf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A startup file's size change in a named message counts from the last named one: a write only counted inside a
+// window does not move the base, so its bytes show in the next named message.
+func TestPersistenceCountedWriteKeepsTheSizeBase(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc := filepath.Join(home, ".zshrc")
+	writeFile(t, rc, "", 0o600)
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
+	u.s = newService(u.s.c)
+	rec := func(exe string) string {
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
+			PersistPrefix+"rc", exe, rc)
+	}
+	u.record(t, rec("/usr/bin/vim"))
+	writeFile(t, rc, strings.Repeat("x", 300), 0o600)
+	u.record(t, rec("/tmp/evil"))
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	writeFile(t, rc, strings.Repeat("x", 302), 0o600)
+	u.clock.add(wantSpacing)
+	u.record(t, rec("/usr/bin/vim"))
+	want := []string{
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc 1 more time",
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +302 B; check: tail -n 5 ~/.zshrc",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
 
@@ -228,6 +283,9 @@ func TestShownProgram(t *testing.T) {
 		if got := shown(tc.in); got != tc.want || len(got) > maxShown {
 			t.Errorf("%q: %q, want %q", tc.in, got, tc.want)
 		}
+	}
+	if maxShown != 80 {
+		t.Fatalf("maxShown %d", maxShown)
 	}
 }
 

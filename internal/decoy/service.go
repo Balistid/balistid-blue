@@ -77,6 +77,7 @@ type watched struct {
 	rule       detect.Rule
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
+	unsent     string // the note of a message ntfy did not accept, which its retry carries
 }
 
 type pending struct {
@@ -315,7 +316,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if removed := removedRules(ev); removed != nil {
 		for _, technique := range removed {
 			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
-			s.touched(ctx, window(s.removed, persistLabel+"rule removed "+technique), "")
+			s.touched(ctx, techniqueWindow(s.removed, technique), "")
 		}
 		return
 	}
@@ -412,7 +413,11 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 		}
 	}
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", shown(exe), "parent", parent)
-	s.touched(ctx, window(s.persist, persistLabel+technique), " by "+shown(exe)+" (from "+parent+")"+s.explain(ev, technique))
+	w, note := techniqueWindow(s.persist, technique), ""
+	if s.c.Now().Sub(w.last) >= spacing && w.suppressed == 0 { // only a named message moves explain's size baseline
+		note = " by " + shown(exe) + " (from " + parent + ")" + s.explain(ev, technique)
+	}
+	s.touched(ctx, w, note)
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.
@@ -477,13 +482,14 @@ func (s *service) tilde(name string) string {
 	return name
 }
 
-// window is label's window among a technique's fixed ones; techniqueOf names only techniques that have one, and
-// any other label counts in the last, the unknown technique's.
-func window(ws []watched, label string) *watched {
-	if i := slices.IndexFunc(ws, func(w watched) bool { return w.label == label }); i >= 0 {
-		return &ws[i]
+// techniqueWindow is a technique's window: newService makes one per technique in PersistTechniques' order, then the
+// unknown technique's last.
+func techniqueWindow(ws []watched, technique string) *watched {
+	i := slices.Index(PersistTechniques, technique)
+	if i < 0 {
+		i = len(ws) - 1
 	}
-	return &ws[len(ws)-1]
+	return &ws[i]
 }
 
 // shown is a path as a message may carry it: printable ASCII but what JSON escapes and ':', so no text a writer chose
@@ -513,13 +519,16 @@ func (s *service) touched(ctx context.Context, d *watched, note string) {
 		return
 	}
 	n := d.suppressed // a window that ended before a tick sent it
-	if n > 0 {
+	switch {
+	case d.unsent != "": // the unsent message is named, the rest counted
+		note = d.unsent
+	case n > 0:
 		n, note = n+1, ""
 	}
 	s.notify(ctx, d, now, n, note)
 }
 
-// notify sends d's message, with n reads since its last one when n is not 0 or else note, and opens its window.
+// notify sends d's message, note and then n more reads when n is not 0, and opens its window.
 func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
 	text := "shadow: " + d.label + note
 	switch n {
@@ -529,16 +538,23 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
-	d.last, d.suppressed = now, 0
-	if !s.send(ctx, text) {
-		d.suppressed = max(n, 1) // sent again at the window's end, by flush
+	d.last, d.suppressed, d.unsent = now, 0, ""
+	if !s.send(ctx, text) { // sent again at the window's end, by flush
+		d.suppressed = max(n, 1)
+		if note != "" {
+			d.suppressed, d.unsent = n+1, note
+		}
 	}
 }
 
 // flush sends the reads held back in each window that has ended.
 func (s *service) flush(ctx context.Context, now time.Time) {
 	ended := func(d *watched) {
-		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
+		switch {
+		case d.suppressed == 0 || now.Sub(d.last) < spacing:
+		case d.unsent != "":
+			s.notify(ctx, d, now, d.suppressed-1, d.unsent)
+		default:
 			s.notify(ctx, d, now, d.suppressed, "")
 		}
 	}
