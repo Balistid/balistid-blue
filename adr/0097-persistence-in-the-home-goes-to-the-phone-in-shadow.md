@@ -46,7 +46,7 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Consequences
 
-- Own edits alarm; program and parent, the only hint, can be forged. An EEXIST refusal (sandbox placeholder) is only logged.
+- Own edits alarm; program and parent, the only hint, can be forged. EEXIST (sandbox placeholder) is only logged, local fs.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
   file loads at the next boot (`-e 2`); a new key waits for a reinstall.
 - Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
