@@ -108,12 +108,11 @@ func TestPersistenceFloodKeepsTheWindowsFixed(t *testing.T) {
 	if n := len(u.s.persist) + len(u.s.removed); n != 2*(len(PersistTechniques)+1) {
 		t.Fatalf("%d windows", n)
 	}
-	for i := range u.s.decoys {
-		u.s.decoys[i].suppressed = 1 << 30
-	}
-	u.s.unmatched.suppressed = 1 << 30
 	for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
-		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause, suppressed: 1 << 30})
+		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause})
+	}
+	for _, w := range u.s.watchedAll() { // the decoys, the unmatched record, the gaps and the labelled readers too
+		w.suppressed = 1 << 30
 	}
 	dir := t.TempDir()
 	u.s.c.Cursor = dir
