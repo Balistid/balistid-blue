@@ -495,7 +495,7 @@ func techniqueWindow(ws []watched, technique string) *watched {
 }
 
 // shown is a path as a message may carry it: printable ASCII but what JSON escapes and ':', so no text a writer chose
-// reads as a message's "shadow:" or "check:", at most maxShown bytes, "?" when empty.
+// reads as a message's line ("test passed", "shadow:") or its "check:", at most maxShown bytes, "?" when empty.
 func shown(p string) string {
 	b := []byte(p)
 	for i, c := range b {
