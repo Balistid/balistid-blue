@@ -245,10 +245,38 @@ func TestAPersistenceRecordIsAPhoneMessage(t *testing.T) {
 	}
 }
 
-// A file dialog's read of a decoy alarms like any other, labelled; only the exact portal executables get the label,
-// and a window's count of held reads carries none.
+// A labelled reader's reads of several decoys share one window: a file dialog listing a folder with decoys 1 and 2
+// makes one message at once and one count at the window's end, while an unlabelled read of each decoy goes out at once.
+func TestALabelledReaderSharesOneWindowAcrossDecoys(t *testing.T) {
+	u := newUnit(t)
+	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
+	portal := "/usr/lib/xdg-desktop-portal-gtk"
+	u.record(t, byExe(opened(t, one, "x"), portal))
+	u.record(t, byExe(opened(t, two, "x"), portal))
+	u.record(t, byExe(opened(t, one, "x"), portal))
+	if got := u.out.take(); !same(got, []string{"file dialog read decoy 1 (did you just open a file?)"}) {
+		t.Fatalf("the dialog's reads: %q", got)
+	}
+	u.record(t, opened(t, one, "cat"))
+	u.record(t, opened(t, two, "cat"))
+	if got := u.out.take(); !same(got, []string{"decoy 1 touched", "decoy 2 touched"}) {
+		t.Fatalf("unlabelled reads: %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"file dialog read 2 more times"}) {
+		t.Fatalf("the window's end: %q", got)
+	}
+	u.record(t, byExe(opened(t, two, "x"), "/usr/bin/nautilus"))
+	if got := u.out.take(); !same(got, []string{"file manager read decoy 2 (did you just browse your files?)"}) {
+		t.Fatalf("the file manager, a window of its own: %q", got)
+	}
+}
+
+// A file dialog's read of a decoy alarms like any other, labelled, in the dialog's own window; only the exact portal
+// executables get the label, and a window's count of held reads carries none.
 func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
-	const labelled = "decoy 1 touched (file dialog: did you just open a file?)"
+	const labelled = "file dialog read decoy 1 (did you just open a file?)"
 	for _, tc := range []struct{ exe, want string }{
 		{"/usr/lib/xdg-desktop-portal-gtk", labelled},
 		{"/usr/lib/xdg-desktop-portal-gnome", labelled},
@@ -283,12 +311,12 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		u.record(t, opened(t, one, "rg"))
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
-		if got := u.out.take(); !same(got, []string{"decoy 1 touched"}) {
+		if got := u.out.take(); !same(got, []string{"decoy 1 touched", labelled}) {
 			t.Fatalf("within the window: got %q", got)
 		}
 		u.clock.add(wantSpacing)
 		u.tick(t)
-		if got := u.out.take(); !same(got, []string{"decoy 1 touched 2 more times"}) {
+		if got := u.out.take(); !same(got, []string{"file dialog read 1 more time"}) {
 			t.Fatalf("the window's end: got %q", got)
 		}
 		u.clock.add(wantSpacing)
@@ -297,7 +325,7 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.clock.add(wantSpacing)
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: a count
-		if got := u.out.take(); !same(got, []string{labelled, "decoy 1 touched 2 more times"}) {
+		if got := u.out.take(); !same(got, []string{labelled, "file dialog read 2 more times"}) {
 			t.Fatalf("a count after a labelled read: got %q", got)
 		}
 	})
