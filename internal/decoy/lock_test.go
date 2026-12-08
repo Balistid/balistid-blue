@@ -83,6 +83,11 @@ func TestImmutableOnAFile(t *testing.T) {
 	if _, err := Immutable(p + "x"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a missing file: %v", err)
 	}
+	link := p + "-link"
+	must(t, os.Symlink(p+"x", link)) // the link itself is checked, never followed to its missing target
+	if _, err := Immutable(link); errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a link followed: %v", err)
+	}
 }
 
 // The state's locked files: at most nine, each a clean absolute path, none repeated and none a decoy's.

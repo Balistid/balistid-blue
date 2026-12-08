@@ -562,7 +562,7 @@ var lockNames = []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc",
 // is skipped, as tmpfiles does not follow one. Anything else stops the install before its first write: a file of
 // another owner, or with another name too, whose lock would lock that name as well.
 func lockTargets(home *os.Root, a Account) ([]string, error) {
-	if strings.ContainsAny(a.Home, `%\"'`) { // tmpfiles reads % as a specifier and \ and quotes as escapes
+	if !lockablePath.MatchString(a.Home) { // tmpfiles reads % as a specifier, \ and quotes as escapes, *?[]{} as a glob
 		return nil, errors.New("lock: the home path has a character tmpfiles would not read as written")
 	}
 	var locks []string
@@ -587,6 +587,9 @@ func lockTargets(home *os.Root, a Account) ([]string, error) {
 	}
 	return locks, nil
 }
+
+// lockablePath is a home tmpfiles reads as written: no specifier, escape, quote or glob character.
+var lockablePath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 
 // lockConfText is tmpfiles' `h` line, +i, for each lock: the home is printable ASCII without spaces (decoyAccount).
 func lockConfText(locks []string) []byte {

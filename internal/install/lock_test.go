@@ -19,13 +19,10 @@ func TestDecoyInstallLocksTheStartupFiles(t *testing.T) {
 	h.put(t, home+"/.ssh/authorized_keys", []byte("ssh-ed25519 AAAA k\n"), 0o600)
 	must(t, h.installDecoys(t, s))
 	got := string(readFile(t, h, "etc/tmpfiles.d/balistid-lock.conf"))
-	for _, want := range []string{"h " + fakeHome + "/.zshrc - - - - +i\n", "h " + fakeHome + "/.ssh/authorized_keys - - - - +i\n"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("no %q in\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, ".bashrc") {
-		t.Errorf("an absent file is locked:\n%s", got)
+	want := "# Balistid Blue: the shell's startup files and authorized_keys, immutable (ADR 0099), written by balistid-install.\n" +
+		"h " + fakeHome + "/.zshrc - - - - +i\n" + "h " + fakeHome + "/.ssh/authorized_keys - - - - +i\n"
+	if got != want { // the whole file: nothing else locked, an absent file not listed
+		t.Errorf("lock file\n%s\nwant\n%s", got, want)
 	}
 	ran := strings.Join(s.cmds, "\n")
 	if !strings.Contains(ran, "/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-lock.conf") {
@@ -62,13 +59,35 @@ func TestDecoyLockTargets(t *testing.T) {
 	}
 }
 
+// Another owner's file stops the install: root would lock a file the user does not own.
+func TestDecoyLockRefusesAnotherOwnersFile(t *testing.T) {
+	h, _ := newDecoyHost(t)
+	home := strings.TrimPrefix(fakeHome, "/")
+	h.put(t, home+"/.zshrc", []byte("x\n"), 0o600)
+	r, err := os.OpenRoot(filepath.Join(h.cfg.Root, home))
+	must(t, err)
+	defer r.Close() //nolint:errcheck // read only
+	if _, err := lockTargets(r, Account{UID: os.Getuid() + 1, Home: fakeHome}); err == nil || err.Error() != "lock ~/.zshrc: not the user's" {
+		t.Fatalf("%v", err)
+	}
+}
+
 // tmpfiles drops a failed attribute change with exit code 0, so the install checks each lock after it and stops on
 // one not held.
 func TestDecoyInstallStopsOnALockNotHeld(t *testing.T) {
 	h, s := newDecoyHost(t)
 	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o600)
-	h.cfg.Immutable = func(string) (bool, error) { return false, nil }
-	h.stoppedDecoys(t, s, "a lock not held", "step lock .zshrc: not immutable after tmpfiles", errNotHeld)
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.profile", []byte("x\n"), 0o600)
+	var asked []string
+	h.cfg.Immutable = func(p string) (bool, error) { // each lock's own path; only the second is off
+		asked = append(asked, p)
+		return !strings.HasSuffix(p, "/.profile"), nil
+	}
+	h.stoppedDecoys(t, s, "a lock not held", "step lock .profile: not immutable after tmpfiles", errNotHeld)
+	want := []string{filepath.Join(h.cfg.Root, fakeHome, ".zshrc"), filepath.Join(h.cfg.Root, fakeHome, ".profile")}
+	if !slices.Equal(asked, want) {
+		t.Errorf("checked %q, want %q", asked, want)
+	}
 	if !slices.Equal(s.cmds, wantDecoyCmds) { // detection is enabled before the locks
 		t.Errorf("ran %q", s.cmds)
 	}
@@ -80,7 +99,7 @@ func TestDecoyInstallStopsOnALockNotHeld(t *testing.T) {
 
 // A home whose path tmpfiles would read otherwise (a % specifier, an escape) stops before the first write.
 func TestDecoyLockRefusesAHomeTmpfilesRewrites(t *testing.T) {
-	for _, home := range []string{"/home/a%u", `/home/a\x`, `/home/a"b`, "/home/a'b"} {
+	for _, home := range []string{"/home/a%u", `/home/a\x`, `/home/a"b`, "/home/a'b", "/home/a[b]", "/home/{a,b}", "/home/a*", "/home/a?"} {
 		if _, err := lockTargets(nil, Account{Home: home}); err == nil || !strings.Contains(err.Error(), "tmpfiles would not read") {
 			t.Errorf("%s: %v", home, err)
 		}
