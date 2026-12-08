@@ -56,5 +56,5 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   ancestor between the home and a tree. A test shows only whether a rule is attached now, never a write made while
   it was not. Traverse on `~/.ssh` lets the service's uid open its world-readable files (`*.pub`, `known_hosts`,
   `config`); a `~/.ssh` made after the install has no ACL and fails the test until `setfacl` again.
-- Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
-  Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.
+- Unwatched: `~/.local/bin`, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files. Paths in messages
+  are counted for decoys only. A call refused with EEXIST (a sandbox's placeholder) is logged, not counted (2026-12-08).
