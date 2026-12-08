@@ -51,6 +51,18 @@ func TestDailyTestProvesEachPersistenceTarget(t *testing.T) {
 	if got := u.out.take(); !same(got, []string{"test passed " + u.execs[0] + " (restarted)"}) {
 		t.Fatalf("all proofs: %q", got)
 	}
+	w, targets := persistUnit(t, "autostart") // a probe that meets a name A1 planted from its nonce gets EEXIST: still a proof
+	exec := w.onExec
+	w.onExec = func(nonce string) error {
+		w.record(t, strings.Replace(persistProofRec("autostart", PersistProbeName(targets[2].Path, nonce), nonce, serviceUID, "no"),
+			`"success":"no"`, `"success":"no","exit":-17`, 1))
+		return exec(nonce)
+	}
+	w.startTest(t)
+	w.tick(t)
+	if got := w.out.take(); !same(got, []string{"test passed " + w.execs[0] + " (restarted)"}) {
+		t.Fatalf("an EEXIST proof: %q", got)
+	}
 	v, _ := persistUnit(t, "autostart")
 	v.startTest(t)
 	v.clock.add(wantWait)

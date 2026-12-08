@@ -258,10 +258,9 @@ func recordExe(ev map[string]any) string {
 // shell's startup files that way on every sandboxed command (bwrap, openat a2=0xa01c1, exit -17: Lab's records of
 // 2026-12-08), 140 records in 15 minutes whose window then counted the maintainer's own write unnamed. It holds
 // for any program, as another sandbox does the same; a write that succeeds and any other refusal (the lock's EPERM)
-// still count.
-var placeholderRule = detect.Rule{All: true, Leaves: []detect.Leaf{
-	{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"},
-	{Field: []string{"SYSCALL", "exit"}, Op: detect.OpEq, Value: json.Number("-17")}, // EEXIST
+// still count. The daily test's own proofs are matched before it, so a probe that meets a planted name still proves.
+var placeholderRule = detect.Rule{Leaves: []detect.Leaf{
+	{Field: []string{"SYSCALL", "exit"}, Op: detect.OpEq, Value: json.Number("-17")}, // EEXIST: a failed call
 }}
 
 // dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
@@ -456,17 +455,17 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 // process can choose both (dialogRule); a second program inside the window is counted, not named.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	sc, _ := ev["SYSCALL"].(map[string]any)
-	exe, _ := sc["exe"].(string)
+	exe := recordExe(ev)
 	parent := "?"
 	if by, ok := sc["SPAWNED_BY"].(map[string]any); ok {
 		if p, ok := by["exe"].(string); ok {
 			parent = shown(p)
 		}
 	}
-	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", shown(exe), "parent", parent)
+	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
 	w, note := techniqueWindow(s.persist, technique), ""
 	if s.c.Now().Sub(w.last) >= spacing && w.suppressed == 0 { // only a named message moves explain's size baseline
-		note = " by " + shown(exe) + " (from " + parent + ")" + s.explain(ev, technique)
+		note = " by " + exe + " (from " + parent + ")" + s.explain(ev, technique)
 	}
 	s.touched(ctx, w, note)
 }
