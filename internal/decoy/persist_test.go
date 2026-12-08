@@ -305,6 +305,7 @@ func TestShownProgram(t *testing.T) {
 		{"/usr/bin/bash", "/usr/bin/bash"},
 		{"", "?"},
 		{"/tmp/x\nshadow: test passed", "/tmp/x?shadow? test passed"},
+		{"/tmp/x\ntest passed 123", "/tmp/x?test passed 123"}, // a live message's text stays on the path's line
 		{"/tmp/é", "/tmp/??"},
 		{`/tmp/<a>&"\`, "/tmp/?a????"},
 		{"/tmp/a b~c", "/tmp/a b~c"},
