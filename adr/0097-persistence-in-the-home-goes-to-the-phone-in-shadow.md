@@ -46,9 +46,9 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Consequences
 
-- The maintainer's own edits alarm; the message's program and parent are the only hint and both can be forged.
-- Rules need absolute paths: a project's agent settings and git hooks are unwatched; cron is out (PAM refuses it). A
-  changed rules file loads at the next boot (`-e 2`); a new key waits for a reinstall.
+- Own edits alarm; program and parent, the only hint, can be forged. An EEXIST refusal (sandbox placeholder) is only logged.
+- Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
+  file loads at the next boot (`-e 2`); a new key waits for a reinstall.
 - Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
   fails the next daily test. For `dir=` targets an actor who studies the rules still gets past: move the tree's
   ancestor, plant a new tree, and keep it absent while the test runs at its fixed hour (an absent target is skipped,
@@ -56,5 +56,5 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   ancestor between the home and a tree. A test shows only whether a rule is attached now, never a write made while
   it was not. Traverse on `~/.ssh` lets the service's uid open its world-readable files (`*.pub`, `known_hosts`,
   `config`); a `~/.ssh` made after the install has no ACL and fails the test until `setfacl` again.
-- Unwatched: `~/.local/bin`, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files. Paths in messages
-  are counted for decoys only. A call refused with EEXIST (a sandbox's placeholder) is logged, not counted (2026-12-08).
+- Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
+  Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.
