@@ -67,6 +67,8 @@ type Config struct {
 	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
 	// keeps none, and a start begins at the file's end.
 	Cursor string
+	// Immutable reports whether a locked file has the immutable attribute: Immutable on the host.
+	Immutable func(path string) (bool, error)
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -687,6 +689,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	var unreachable []string
 	t.persist, unreachable = persistProofs(s.c.State.Persist, nonce, s.c.UID)
 	t.causes = append(t.causes, unreachable...)
+	t.causes = append(t.causes, s.locksNotHeld()...)
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
@@ -752,6 +755,44 @@ func errnoName(err error) string {
 	var errno syscall.Errno
 	errors.As(err, &errno)
 	return unix.ErrnoName(errno)
+}
+
+// locksNotHeld are the daily test's causes for the locked files: tmpfiles drops a failed attribute change with exit
+// code 0 and acts only on --create, so only this check tells a lock that never held, or was taken off, from one held.
+func (s *service) locksNotHeld() []string {
+	var causes []string
+	for i, l := range s.c.State.Locks {
+		if s.c.Immutable == nil {
+			causes = append(causes, fmt.Sprintf("lock %d not checked", i+1))
+			continue
+		}
+		held, err := s.c.Immutable(l)
+		switch {
+		case errors.Is(err, syscall.EACCES):
+			causes = append(causes, fmt.Sprintf("lock %d unreachable (acl)", i+1))
+		case err != nil || !held:
+			causes = append(causes, fmt.Sprintf("lock %d not held", i+1))
+		}
+	}
+	return causes
+}
+
+// Immutable reports whether path, a link not followed, has the immutable attribute, by statx; a filesystem that does
+// not report the attribute is an error, never "not immutable".
+func Immutable(path string) (bool, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &st); err != nil {
+		return false, fmt.Errorf("decoy: statx: %w", err)
+	}
+	return immutableIn(st.Attributes_mask, st.Attributes)
+}
+
+// immutableIn reads the immutable bit of statx's attributes, an error when the mask says it is not reported.
+func immutableIn(mask, attributes uint64) (bool, error) {
+	if mask&unix.STATX_ATTR_IMMUTABLE == 0 {
+		return false, errors.New("decoy: statx: the filesystem does not report the immutable attribute")
+	}
+	return attributes&unix.STATX_ATTR_IMMUTABLE != 0, nil
 }
 
 // persistProven reports whether every persistence proof came.

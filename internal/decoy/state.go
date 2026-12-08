@@ -56,6 +56,8 @@ type State struct {
 	TestPath      string          `json:"test_path"`
 	TestIno       uint64          `json:"test_ino"`
 	Persist       []PersistTarget `json:"persist,omitempty"`
+	// Locks are the files the installer had systemd-tmpfiles set immutable (ADR 0099); the daily test checks each.
+	Locks []string `json:"locks,omitempty"`
 }
 
 // PersistTarget is one persistence rule's path: Kind "path" (a file, write or attribute change), "dir" (a tree) or
@@ -68,6 +70,9 @@ type PersistTarget struct {
 
 // maxPersistTargets bounds the targets: eight startup files, three unit directories, autostart, authorized_keys, keys.
 const maxPersistTargets = 32
+
+// maxLocks bounds the locked files: eight shell startup files and authorized_keys (ADR 0099).
+const maxLocks = 9
 
 // Owner is who may own the installer's files: the uid, root on the host, and the group, the service's own.
 type Owner struct{ UID, GID int }
@@ -142,6 +147,14 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
 		}
 		paths[t.Path] = true
+	}
+	if len(s.Locks) > maxLocks {
+		return State{}, fmt.Errorf("decoy: state: %d locked files, at most %d", len(s.Locks), maxLocks)
+	}
+	for i, l := range s.Locks {
+		if !plainPath(l) || slices.Contains(s.Locks[:i], l) || slices.ContainsFunc(s.Decoys, func(d Decoy) bool { return d.Path == l }) {
+			return State{}, fmt.Errorf("decoy: state: locked file %d: path not clean and absolute, repeated or a decoy's", i)
+		}
 	}
 	return s, nil
 }

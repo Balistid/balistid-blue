@@ -124,6 +124,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Error("no wall clock")
 	case c.Exec == nil || reflect.ValueOf(c.Exec).Pointer() != reflect.ValueOf(decoy.RunProbe).Pointer():
 		t.Error("the test's child is not RunProbe")
+	case c.Immutable == nil || reflect.ValueOf(c.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer():
+		t.Error("the locks are not checked by statx")
 	}
 }
 

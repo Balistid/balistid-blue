@@ -30,7 +30,8 @@ func newHost(t *testing.T) *fakeHost {
 	t.Helper()
 	h := &fakeHost{dir: t.TempDir(), key: newKey(t), bundle: decoyComponent.bundle()}
 	h.cfg = Config{Root: t.TempDir(), UID: os.Getuid(), GID: os.Getgid(), SSHKeygen: sshKeygen,
-		VerifyTimeout: 10 * time.Second, BootTime: bootedLongAgo}
+		VerifyTimeout: 10 * time.Second, BootTime: bootedLongAgo,
+		Immutable: func(string) (bool, error) { return true, nil }} // tmpfiles is a fake: a lock holds once it ran
 	h.mkdir(t, "etc/balistid", 0o755)
 	h.put(t, "etc/balistid/allowed_signers", h.key.signers, 0o644)
 	return h

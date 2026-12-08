@@ -191,7 +191,7 @@ func TestChecksStopOnAUnitSeenOnlyAfterTheReload(t *testing.T) {
 			h, s := newDecoyHost(t)
 			s.after = map[string]map[string]string{u: {c[0]: c[1]}}
 			h.stoppedDecoys(t, s, u+" "+c[0]+" "+c[1], "step check after the reload", nil)
-			if !slices.Equal(s.cmds, wantDecoyCmds[:3]) {
+			if !slices.Equal(s.cmds, wantDecoyCmds[:4]) { // through the reload
 				t.Errorf("%s %s: ran %q", u, c[0], s.cmds)
 			}
 		}
