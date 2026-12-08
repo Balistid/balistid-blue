@@ -59,6 +59,23 @@ func TestDecoyLockTargets(t *testing.T) {
 	}
 }
 
+// A reinstall stops when a file the last install locked is no longer one it would lock: moving ~/.ssh aside must not
+// drop the lock, and its daily check, without a word (ADR 0099, the maintainer 2026-12-08).
+func TestDecoyReinstallKeepsEachLock(t *testing.T) {
+	h, s := newDecoyHost(t)
+	home := strings.TrimPrefix(fakeHome, "/")
+	h.mkdir(t, home+"/.ssh", 0o700)
+	h.put(t, home+"/.ssh/authorized_keys", []byte("ssh-ed25519 AAAA k\n"), 0o600)
+	must(t, h.installDecoys(t, s))
+	must(t, os.Rename(filepath.Join(h.cfg.Root, home, ".ssh"), filepath.Join(h.cfg.Root, home, ".ssh.old")))
+	h.mkdir(t, home+"/.ssh", 0o700)
+	s.cmds, s.logs = nil, nil
+	h.refusedDecoys(t, s, "a lock moved aside", "lock authorized_keys: locked by the last install and no longer the user's plain file")
+	h.put(t, home+"/.ssh/authorized_keys", []byte("ssh-ed25519 AAAA k\n"), 0o600)
+	s.cmds, s.logs = nil, nil
+	must(t, h.installDecoys(t, s)) // restored, the reinstall goes on
+}
+
 // Another owner's file stops the install: root would lock a file the user does not own.
 func TestDecoyLockRefusesAnotherOwnersFile(t *testing.T) {
 	h, _ := newDecoyHost(t)
