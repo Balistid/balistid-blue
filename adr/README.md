@@ -97,4 +97,4 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0090 | in force | A file dialog's read of a decoy alarms with a label, never a pass |
 | 0092 | rejected | No scheduled-message dead-man on a laptop: NetworkManager is down before sleep.target, and a suspend opens a silent window |
 | 0093 | proposed | The host runner is retired: its code, component and units go; the installer's shared checks move to the decoy and recorder tests |
-| 0097 | proposed | Persistence writes and key reads in the home go to the phone in shadow through the decoy service, one window per technique |
+| 0097, 0099 | proposed | Persistence writes and key reads in the home go to the phone in shadow through the decoy service, one window per technique; 0099: tmpfiles locks the existing startup files and authorized_keys, the daily test checks each |

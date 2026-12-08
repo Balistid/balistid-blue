@@ -52,7 +52,10 @@ const (
 	decoyRules = rulesDir + "/" + decoyRulesName
 	// persistRules is generated from the home alone, so every install writes it whole (ADR 0097).
 	persistRules = rulesDir + "/" + persistRulesName
-	decoyGroup   = "balistid-decoy"
+	// lockConf is systemd-tmpfiles' list of the files to set immutable, generated from the home on every install
+	// (ADR 0099); tmpfiles applies it at the install and at each boot.
+	lockConf   = "etc/tmpfiles.d/balistid-lock.conf"
+	decoyGroup = "balistid-decoy"
 	// DecoyTopic is where root reads the phone's topic: the installer never prints or logs it (ADR 0085 point 5).
 	DecoyTopic = "/" + decoyTopic
 	// maxDraws bounds the draws of a free decoy name and of a test decoy on no decoy's inode.
@@ -93,6 +96,7 @@ type decoyPlan struct {
 	targets     []decoy.PersistTarget
 	persist     []byte
 	persistSame bool
+	locks       []string // the files tmpfiles sets immutable, absolute
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
@@ -157,6 +161,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	p.targets = persistTargets(acct.Home, keys)
 	p.persist = persistRulesText(p.targets)
+	if p.locks, err = lockTargets(home, acct); err != nil {
+		return err
+	}
 	if err := p.fits(); err != nil { // before the first write: every file it writes must be one its reader takes
 		return err
 	}
@@ -177,6 +184,12 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return err
 	}
 	if err := p.place(cfg, host, home); err != nil {
+		return err
+	}
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-tmpfiles", "--create", "/" + lockConf}); err != nil {
+		return err
+	}
+	if err := locksHeld(cfg, p.locks); err != nil {
 		return err
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
@@ -435,9 +448,12 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
-	st.Persist = p.targets
+	st.Persist, st.Locks = p.targets, p.locks
 	if err := p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] }); err != nil {
 		return err
+	}
+	if err := wholefile.WriteIn(host, lockConf, lockConfText(p.locks), 0o644); err != nil {
+		return fmt.Errorf("step write /%s: %w", lockConf, err)
 	}
 	if p.persistSame { // unchanged keeps its time, by which a reinstall tells the last boot loaded it
 		return nil
@@ -533,6 +549,61 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 		add(".ssh/"+k, "key-read", "open")
 	}
 	return t
+}
+
+// lockNames are the shell's startup files and authorized_keys, relative to the home (ADR 0099). No directory: its
+// parent's rename gets past a locked one (pilot #364).
+var lockNames = []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login",
+	".profile", ".ssh/authorized_keys"}
+
+// lockTargets are the lockNames that exist in the home as a regular file of the user with one link, absolute; a link
+// is skipped, as tmpfiles does not follow one. Anything else stops the install before its first write: a file of
+// another owner, or with another name too, whose lock would lock that name as well.
+func lockTargets(home *os.Root, a Account) ([]string, error) {
+	var locks []string
+	for _, name := range lockNames {
+		fi, err := home.Lstat(name)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || err == nil && fi.Mode()&fs.ModeSymlink != 0:
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("lock ~/%s: %w", name, unnamed(err))
+		}
+		st, _ := fi.Sys().(*syscall.Stat_t) // a Stat on Linux
+		switch {
+		case !fi.Mode().IsRegular():
+			return nil, fmt.Errorf("lock ~/%s: not a regular file", name)
+		case int64(st.Uid) != int64(a.UID):
+			return nil, fmt.Errorf("lock ~/%s: not the user's", name)
+		case st.Nlink != 1:
+			return nil, fmt.Errorf("lock ~/%s: %d links", name, st.Nlink)
+		}
+		locks = append(locks, path.Join(a.Home, name))
+	}
+	return locks, nil
+}
+
+// lockConfText is tmpfiles' `h` line, +i, for each lock: the home is printable ASCII without spaces (decoyAccount).
+func lockConfText(locks []string) []byte {
+	var b strings.Builder
+	b.WriteString("# Balistid Blue: the shell's startup files and authorized_keys, immutable (ADR 0099), written by balistid-install.\n")
+	for _, l := range locks {
+		fmt.Fprintf(&b, "h %s - - - - +i\n", l)
+	}
+	return []byte(b.String())
+}
+
+var errNotHeld = errors.New("not held")
+
+// locksHeld fails the install when tmpfiles left a lock off: it drops a failed attribute change with exit code 0.
+func locksHeld(cfg Config, locks []string) error {
+	for _, l := range locks {
+		held, err := cfg.Immutable(filepath.Join(cfg.Root, l))
+		if err != nil || !held {
+			return fmt.Errorf("step lock %s: not immutable after tmpfiles: %w", path.Base(l), errors.Join(err, errNotHeld))
+		}
+	}
+	return nil
 }
 
 // persistRulesText is the targets' rules: writes and attribute changes of a path or a tree, and an open of either ABI
@@ -747,7 +818,7 @@ func (p *decoyPlan) fits() error {
 		return fmt.Errorf("persistence rules: %d bytes, the reader takes %d (a long home path)", len(p.persist), maxConfBytes)
 	}
 	st := decoy.State{SchemaVersion: decoy.SchemaVersion, TestPath: "/" + path.Join(decoyDir, p.test), TestIno: math.MaxInt64,
-		Persist: p.targets}
+		Persist: p.targets, Locks: p.locks}
 	for _, d := range p.decoys {
 		st.Decoys = append(st.Decoys, decoy.Decoy{Number: d.Number, Path: d.Path, Dev: math.MaxUint64, Ino: math.MaxInt64,
 			UID: math.MaxUint32, CtimeSec: math.MaxInt64, CtimeNsec: 999999999})

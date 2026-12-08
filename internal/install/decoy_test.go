@@ -26,6 +26,7 @@ const fakeHome = "/home/user"
 
 var wantDecoyCmds = []string{"/usr/bin/systemd-sysusers /etc/sysusers.d/balistid-decoy.conf",
 	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-decoy.conf",
+	"/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/balistid-lock.conf",
 	"/usr/bin/systemctl daemon-reload",
 	"/usr/bin/systemctl enable -- balistid-decoy.service"}
 
@@ -237,6 +238,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	if !slices.Equal(st.Persist, persistTargets(fakeHome, nil)) {
 		t.Errorf("the state's persistence targets %+v, not the rules'", st.Persist)
 	}
+	want[filepath.Join(h.cfg.Root, lockConf)] = entryOf(0o644, s.uid, s.gid, readFile(t, h, lockConf))
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
 	}

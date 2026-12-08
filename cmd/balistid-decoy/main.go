@@ -101,7 +101,8 @@ func serve(ctx context.Context, h host) error {
 
 func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
 	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
-		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor}
+		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor,
+		Immutable: decoy.Immutable}
 }
 
 // cursorDir is the unit's one StateDirectory: systemd sets $STATE_DIRECTORY to its absolute path. Anything else, a
