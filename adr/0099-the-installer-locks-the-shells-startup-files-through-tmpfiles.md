@@ -38,8 +38,8 @@ removed a lock from an ioctl record that carries no file; the R9 audits of 7 and
   and writing a new authorized_keys gets past the lock (ADR 0097's remove_rule record sees the move); a file absent
   at install is not locked; root removes any lock, and only the next daily test says so. The relock at boot trusts the
   path: a startup file the user replaced by a second name of another of their files locks that file at the next boot.
-- A reinstall builds the list from the home again, so a lock whose file was moved aside drops without a message
-  (open: the maintainer's decision at the gate). A home on a filesystem without the attribute (NFS, sshfs) stops
+- A reinstall stops when a file the last install locked is no longer one it would lock (a ~/.ssh moved aside, a
+  file the maintainer removed): restore it, or remove it from the state as root (2026-12-08). A home on a filesystem without the attribute (NFS, sshfs) stops
   every install after the service is enabled, and the daily test fails each day.
 - The state's new `locks` field is refused by a decoy binary older than this change; the installer writes the binary
   before the state. The installer has no rollback: the root batch saves the state before an install.

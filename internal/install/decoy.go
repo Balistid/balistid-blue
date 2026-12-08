@@ -97,6 +97,7 @@ type decoyPlan struct {
 	persist     []byte
 	persistSame bool
 	locks       []string // the files tmpfiles sets immutable, absolute
+	wasLocked   []string // the installed state's locks: each must still be one (ADR 0099)
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
@@ -163,6 +164,11 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	p.persist = persistRulesText(p.targets)
 	if p.locks, err = lockTargets(home, acct); err != nil {
 		return err
+	}
+	for _, l := range p.wasLocked { // a lock never drops silently: a file moved aside stops the reinstall
+		if !slices.Contains(p.locks, l) {
+			return fmt.Errorf("lock %s: locked by the last install and no longer the user's plain file; restore it, or remove it from the state's locks as root", path.Base(l))
+		}
 	}
 	if err := p.fits(); err != nil { // before the first write: every file it writes must be one its reader takes
 		return err
@@ -271,7 +277,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	if err != nil {
 		return p, fmt.Errorf("the installed state: %w", err)
 	}
-	p.keep, p.test = true, path.Base(st.TestPath)
+	p.keep, p.test, p.wasLocked = true, path.Base(st.TestPath), st.Locks
 	if path.Dir(st.TestPath) != "/"+decoyDir {
 		return p, errors.New("the installed test decoy is not in /" + decoyDir)
 	}
