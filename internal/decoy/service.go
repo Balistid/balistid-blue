@@ -101,24 +101,25 @@ type persistProof struct {
 }
 
 type service struct {
-	c         Config
-	decoys    []watched
-	unmatched watched
-	gapWins   []watched        // one per cause seen, of the four a gap has
-	persist   []watched        // one per technique, unknown included: no label carries what a writer chose (T20)
-	removed   []watched        // one per technique, for a removal of its rule
-	sizes     map[string]int64 // per target: its size when the service last saw it, the explanation's base
-	home      string           // where the decoys lie, shown as ~
-	keyOnly   detect.Rule
-	own       detect.Rule // a record of the decoy rules made by the service's uid
-	testPath  detect.Rule // a record of the test decoy's path
-	next      time.Time   // the next test, wall clock
-	restarted bool        // no test finished since the service started
-	test      *pending
-	gaps      []string  // since the last test
-	failed    bool      // a send failed since the last test message ntfy accepted
-	lastByte  time.Time // when Laurel's file last gave a byte, or the start
-	saved     time.Time // when the cursor was last written
+	c          Config
+	decoys     []watched
+	unmatched  watched
+	gapWins    []watched        // one per cause seen, of the four a gap has
+	persist    []watched        // one per technique, unknown included: no label carries what a writer chose (T20)
+	readerWins []watched        // one per labelled reader, in readers' order, shared by its reads of every decoy
+	removed    []watched        // one per technique, for a removal of its rule
+	sizes      map[string]int64 // per target: its size when the service last saw it, the explanation's base
+	home       string           // where the decoys lie, shown as ~
+	keyOnly    detect.Rule
+	own        detect.Rule // a record of the decoy rules made by the service's uid
+	testPath   detect.Rule // a record of the test decoy's path
+	next       time.Time   // the next test, wall clock
+	restarted  bool        // no test finished since the service started
+	test       *pending
+	gaps       []string  // since the last test
+	failed     bool      // a send failed since the last test message ntfy accepted
+	lastByte   time.Time // when Laurel's file last gave a byte, or the start
+	saved      time.Time // when the cursor was last written
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -221,6 +222,9 @@ func newService(c Config) *service {
 		s.persist = append(s.persist, watched{label: persistLabel + t})
 		s.removed = append(s.removed, watched{label: persistLabel + "rule removed " + t})
 	}
+	for _, r := range readers {
+		s.readerWins = append(s.readerWins, watched{label: r.label})
+	}
 	s.sizes = map[string]int64{}
 	for _, t := range c.State.Persist {
 		if fi, err := os.Lstat(t.Path); err == nil {
@@ -258,8 +262,28 @@ var dialogRule = func() detect.Rule {
 	return r
 }()
 
-// dialogNote is the label a file dialog's read adds to its decoy's message, never a path.
-const dialogNote = " (file dialog: did you just open a file?)"
+// managerRule holds on a record of the desktop's file manager, which reads the files of a folder it shows through GIO
+// as the portal does (Nautilus read decoys 1 and 2 on 2026-12-04 23:15). Like dialogRule it only labels.
+var managerRule = func() detect.Rule {
+	r := detect.Rule{All: false}
+	for _, v := range []string{"/usr/bin/nautilus", "/usr/bin/nautilus (deleted)"} {
+		r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"SYSCALL", "exe"}, Op: detect.OpEq, Value: v})
+	}
+	return r
+}()
+
+// labelled is a reader that gets a label and a question instead of being passed.
+type labelled struct {
+	rule       detect.Rule
+	label, ask string
+}
+
+// readers are the labelled readers: one listing a folder touches each decoy in it, so their reads of every decoy share
+// one window, named by the decoy it opened with and a question, never a path. Each still alarms (ADR 0090).
+var readers = []labelled{
+	{dialogRule, "file dialog read", " (did you just open a file?)"},
+	{managerRule, "file manager read", " (did you just browse your files?)"},
+}
 
 // decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
 // relative name (`cd ~; cat .x`) is the kernel's record too. No device: on btrfs the record carries the
@@ -326,15 +350,17 @@ func (s *service) record(ctx context.Context, line []byte) {
 		s.persisted(ctx, ev, technique)
 		return
 	}
-	matched, note := false, ""
-	if dialogRule.Holds(ev) {
-		note = dialogNote
-	}
+	matched := false
+	reader := slices.IndexFunc(readers, func(r labelled) bool { return r.rule.Holds(ev) })
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			s.touched(ctx, &s.decoys[i], note)
+			if reader < 0 {
+				s.touched(ctx, &s.decoys[i], "")
+			} else {
+				s.touched(ctx, &s.readerWins[reader], fmt.Sprintf(" decoy %d%s", s.decoys[i].number, readers[reader].ask))
+			}
 		}
 	}
 	switch {
@@ -608,6 +634,9 @@ func (s *service) watchedAll() []*watched {
 	}
 	for i := range s.removed {
 		all = append(all, &s.removed[i])
+	}
+	for i := range s.readerWins {
+		all = append(all, &s.readerWins[i])
 	}
 	return all
 }

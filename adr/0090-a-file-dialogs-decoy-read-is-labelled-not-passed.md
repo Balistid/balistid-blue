@@ -16,10 +16,12 @@ alarm the maintainer cannot tell from a theft at a glance.
 ## Decision
 
 1. A decoy read whose SYSCALL `exe` is exactly `/usr/lib/xdg-desktop-portal-gtk`, `-gnome` or `-kde` (or that path
-   with the kernel's " (deleted)" after an upgrade) alarms as before, and its message adds "(file dialog: did you
-   just open a file?)". The list is fixed in the code.
-2. Only a message that reports that read alone carries the label; a window's count of held reads may mix readers and
-   carries none, so a dialog's read that ends a window no tick sent is counted without it. The label never mutes, delays or merges a message, and it carries no path.
+   with the kernel's " (deleted)" after an upgrade) alarms as "file dialog read decoy N (did you just open a file?)";
+   `/usr/bin/nautilus` (2026-12-04 23:15) as "file manager read decoy N (did you just browse your files?)". The
+   lists are fixed in the code.
+2. A labelled reader lists a folder and touches each decoy in it, so its reads of every decoy share one ten-minute
+   window of its own (amended 2026-12-08): the first goes out at once, the rest are counted into the window's end
+   ("file dialog read 2 more times"). It never mutes or delays the first message, and carries no path.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
 
 ## Alternatives considered
@@ -38,3 +40,5 @@ alarm the maintainer cannot tell from a theft at a glance.
   are the process's own too. The label misleads only when the maintainer did just open a file at that moment.
 - Distributions that put the portal under /usr/libexec get no label.
 - A new portal executable (another desktop) alarms without the label until it is added here.
+- A read by a forged portal or file manager inside a real one's window is counted, not sent at once; the journal's
+  `decoy: touched` line still names each decoy and the count arrives at the window's end.
