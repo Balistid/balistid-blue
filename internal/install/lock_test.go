@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,4 +69,20 @@ func TestDecoyInstallStopsOnALockNotHeld(t *testing.T) {
 	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o600)
 	h.cfg.Immutable = func(string) (bool, error) { return false, nil }
 	h.stoppedDecoys(t, s, "a lock not held", "step lock .zshrc: not immutable after tmpfiles", errNotHeld)
+	if !slices.Equal(s.cmds, wantDecoyCmds) { // detection is enabled before the locks
+		t.Errorf("ran %q", s.cmds)
+	}
+	again, s2 := h, s
+	s2.cmds, s2.logs = nil, nil
+	again.cfg.Immutable = func(string) (bool, error) { return true, nil }
+	must(t, again.installDecoys(t, s2)) // a re-run sets them again
+}
+
+// A home whose path tmpfiles would read otherwise (a % specifier, an escape) stops before the first write.
+func TestDecoyLockRefusesAHomeTmpfilesRewrites(t *testing.T) {
+	for _, home := range []string{"/home/a%u", `/home/a\x`, `/home/a"b`, "/home/a'b"} {
+		if _, err := lockTargets(nil, Account{Home: home}); err == nil || !strings.Contains(err.Error(), "tmpfiles would not read") {
+			t.Errorf("%s: %v", home, err)
+		}
+	}
 }

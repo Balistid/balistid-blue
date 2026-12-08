@@ -16,10 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Balistid/balistid-blue/internal/decoy"
 	"github.com/Balistid/balistid-blue/internal/status"
 	"github.com/Balistid/balistid-blue/internal/wholefile"
-
-	"github.com/Balistid/balistid-blue/internal/decoy"
 )
 
 // Config is where and as whom balistid-install works. DefaultConfig is the host's; tests point it at a fake root
