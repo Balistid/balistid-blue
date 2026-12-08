@@ -36,4 +36,7 @@ removed a lock from an ioctl record that carries no file; the R9 audits of 7 and
 - With the locks on, an rc installer's appended line, an editor's save by rename and ssh-copy-id fail.
 - Open: a process that opened a file for writing before the lock keeps writing (chattr(1)); moving `~/.ssh` aside
   and writing a new authorized_keys gets past the lock (ADR 0097's remove_rule record sees the move); a file absent
-  at install is not locked; root removes any lock, and only the next daily test says so.
+  at install is not locked; root removes any lock, and only the next daily test says so. The relock at boot trusts the
+  path: a startup file the user replaced by a second name of another file locks that file at the next boot.
+- The state's new `locks` field is refused by a decoy binary older than this change; the installer writes the binary
+  before the state, and a rollback restores the state saved before the install.

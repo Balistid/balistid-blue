@@ -186,12 +186,6 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err := p.place(cfg, host, home); err != nil {
 		return err
 	}
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-tmpfiles", "--create", "/" + lockConf}); err != nil {
-		return err
-	}
-	if err := locksHeld(cfg, p.locks); err != nil {
-		return err
-	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
 		return err
 	}
@@ -199,6 +193,14 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return fmt.Errorf("step check after the reload: %w", err)
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "balistid-decoy.service"}); err != nil {
+		return err
+	}
+	// The locks come last: one tmpfiles leaves off stops the install with the service enabled, whose daily test then
+	// reports it, never with detection off. A re-run sets them again.
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-tmpfiles", "--create", "/" + lockConf}); err != nil {
+		return err
+	}
+	if err := locksHeld(cfg, p.locks); err != nil {
 		return err
 	}
 	return c.writeInstaller(host, r)
@@ -560,6 +562,9 @@ var lockNames = []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc",
 // is skipped, as tmpfiles does not follow one. Anything else stops the install before its first write: a file of
 // another owner, or with another name too, whose lock would lock that name as well.
 func lockTargets(home *os.Root, a Account) ([]string, error) {
+	if strings.ContainsAny(a.Home, `%\"'`) { // tmpfiles reads % as a specifier and \ and quotes as escapes
+		return nil, errors.New("lock: the home path has a character tmpfiles would not read as written")
+	}
 	var locks []string
 	for _, name := range lockNames {
 		fi, err := home.Lstat(name)
