@@ -19,7 +19,7 @@ const (
 	maxCursor   = 4 << 10
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
-	maxHeld     = 64 // labels held back: decoys, the unmatched record, gap causes
+	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (28 at most)
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
 )

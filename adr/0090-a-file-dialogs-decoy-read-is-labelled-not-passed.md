@@ -40,5 +40,6 @@ alarm the maintainer cannot tell from a theft at a glance.
   are the process's own too. The label misleads only when the maintainer did just open a file at that moment.
 - Distributions that put the portal under /usr/libexec get no label.
 - A new portal executable (another desktop) alarms without the label until it is added here.
-- A read by a forged portal or file manager inside a real one's window is counted, not sent at once; the journal's
-  `decoy: touched` line still names each decoy and the count arrives at the window's end.
+- A read by a forged portal or file manager inside a real one's window is counted, not sent at once, and so is a
+  file manager a thief starts on the home (`nautilus ~`): the first read alarms at once, labelled; the count at the
+  window's end names no decoy, only the journal's `decoy: touched` lines do.
