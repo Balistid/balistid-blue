@@ -5,12 +5,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Balistid/balistid-blue/internal/decoy"
 )
 
 // The host's configuration is root's paths and names its tools by absolute path (ADR 0058).
@@ -22,6 +25,9 @@ func TestDefaultConfigIsTheHosts(t *testing.T) {
 	if got.Run == nil || got.Show == nil || got.LookupUser == nil || got.LookupGroup == nil || got.Log == nil ||
 		got.LookupAccount == nil || got.BootTime == nil {
 		t.Fatal("a host command is missing")
+	}
+	if got.Immutable == nil || reflect.ValueOf(got.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer() {
+		t.Fatal("the locks are not checked by statx")
 	}
 }
 
