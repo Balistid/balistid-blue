@@ -36,7 +36,7 @@ func TestDailyTestChecksEachLock(t *testing.T) {
 			u.startTest(t)
 			u.tick(t)
 			got := u.out.take()
-			pass := len(got) == 1 && strings.HasPrefix(got[0], "shadow: test passed")
+			pass := len(got) == 1 && strings.Contains(got[0], "test passed ") // with or without "shadow: " (ADR 0094)
 			if c.want == "" && !pass || c.want != "" && (len(got) != 1 || !strings.Contains(got[0], c.want)) {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
