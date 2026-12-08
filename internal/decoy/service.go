@@ -246,6 +246,24 @@ func nameLeaf(path string) detect.Leaf {
 	return detect.Leaf{Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}
 }
 
+// recordExe is a record's program as a message may carry it.
+func recordExe(ev map[string]any) string {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	exe, _ := sc["exe"].(string)
+	return shown(exe)
+}
+
+// placeholderRule holds on a call that failed with EEXIST: an exclusive create (O_CREAT|O_EXCL), a mkdir or a link
+// onto a name that is there changes nothing. Claude Code's sandbox makes its placeholder mount points over the
+// shell's startup files that way on every sandboxed command (bwrap, openat a2=0xa01c1, exit -17: Lab's records of
+// 2026-12-08), 140 records in 15 minutes whose window then counted the maintainer's own write unnamed. It holds
+// for any program, as another sandbox does the same; a write that succeeds and any other refusal (the lock's EPERM)
+// still count.
+var placeholderRule = detect.Rule{All: true, Leaves: []detect.Leaf{
+	{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"},
+	{Field: []string{"SYSCALL", "exit"}, Op: detect.OpEq, Value: json.Number("-17")}, // EEXIST
+}}
+
 // dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
 // one of these, so a dialog over the home reads the decoys. Its read alarms like any other and only gets a label: any
 // process of the user can open a dialog over D-Bus, so a pass by exe would be a silent path past the decoys. The exe
@@ -347,6 +365,11 @@ func (s *service) record(ctx context.Context, line []byte) {
 		return
 	}
 	if technique, ok := persistKey(ev); ok {
+		if placeholderRule.Holds(ev) {
+			slog.InfoContext(ctx, "decoy: a create that found the file, not counted", "rule_version", ruleVersion, "technique", technique,
+				"exe", recordExe(ev))
+			return
+		}
 		s.persisted(ctx, ev, technique)
 		return
 	}

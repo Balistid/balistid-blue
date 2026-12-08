@@ -576,3 +576,53 @@ func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
 		u.clock.add(wantSpacing)
 	}
 }
+
+// placeholderRec is a persistence record of a refused or done write, as Laurel writes the SYSCALL's outcome.
+func placeholderRec(exe, parent, success string, exit int) string {
+	return fmt.Sprintf(`{"ID":"1796555312.136:433","SYSCALL":{"syscall":257,"success":%q,"exit":%d,"key":%q,"exe":%q,`+
+		`"SPAWNED_BY":{"pid":7,"exe":%q}},"PATH":[{"item":0,"name":"x","nametype":"NORMAL"}]}`,
+		success, exit, PersistPrefix+"rc", exe, parent)
+}
+
+// Claude Code's sandbox mounts placeholders over the startup files on every sandboxed command: bwrap's exclusive
+// create of a file that exists (Lab's raw record: openat a2=0xa01c1, exit=-17) writes nothing, so it is not counted,
+// and the window stays shut for the maintainer's own refused write, which is then named (8.12.: 140 placeholders
+// hid it as "105 more times"). EEXIST from any program is the same; a write or another refusal still counts.
+func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	for range 140 {
+		u.record(t, placeholderRec("/usr/bin/bwrap", "/usr/bin/bwrap", "no", -17))
+	}
+	if got := u.out.take(); len(got) != 0 {
+		t.Fatalf("placeholders sent %q", got)
+	}
+	logged := `"msg":"decoy: a create that found the file, not counted","rule_version":"decoy/1","technique":"rc","exe":"/usr/bin/bwrap"`
+	if n := strings.Count(logs.String(), logged); n != 140 { // still logged, with its program: a weak signal kept
+		t.Fatalf("logged %d placeholders", n)
+	}
+	u.record(t, placeholderRec("/usr/bin/zsh", "/usr/bin/kitty", "no", -1))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/zsh (from /usr/bin/kitty)"}) {
+		t.Fatalf("the refused write after them: %q", got)
+	}
+	v := newUnit(t)
+	v.record(t, placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17)) // another sandbox: not counted either
+	if got := v.out.take(); len(got) != 0 {
+		t.Fatalf("another program's EEXIST sent %q", got)
+	}
+	for name, rec := range map[string]string{ // each still counts: a fresh unit's first one is named
+		"bwrap wrote":          placeholderRec("/usr/bin/bwrap", "/usr/bin/bwrap", "yes", 3),
+		"bwrap refused (lock)": placeholderRec("/usr/bin/bwrap", "/usr/bin/bwrap", "no", -1),
+		"refused, not found":   placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -2),
+		"done, exit 17":        placeholderRec("/usr/bin/cp", "/usr/bin/bash", "yes", 17),
+	} {
+		v := newUnit(t)
+		v.record(t, rec)
+		if got := v.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "shadow: persistence rc by ") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
