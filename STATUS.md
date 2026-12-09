@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-09 by claude/opus-5.5 (decoys live and persistence in shadow on the host; another program in a window is named)
+Updated: 2026-12-09 night by claude/opus-5.5 (decoy hardening after Codex; decoys live and persistence in shadow on the host; another program in a window is named)
 
 ## Where we are
 
@@ -27,6 +27,8 @@ Persistence (ADR 0097) is in shadow from the same boot, its 8 startup-file locks
 - 2026-12-08: one install of c008394 (#361 persistence, #368 locks, #370, #371 live): two installer passes, RC=0,
   15 persistence targets, 8 locks; after the boot 16 persistence and 11 decoy rules, "started" without shadow.
   auditd's state read (2026-12-08 17:29): plugin queue overflow detected = yes, 10 "queue to plugins is full".
+
+- 2026-12-09 night: Codex on #368/#374 (NO-GO); this branch fixes what it reproduced (locks, a 68 s alert delay).
 
 ## Next step
 1. This branch: the maintainer approves, then a reinstall without a reboot (the rules stay), as for #373.
