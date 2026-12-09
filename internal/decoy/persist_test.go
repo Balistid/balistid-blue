@@ -924,3 +924,19 @@ func TestPersistencePairsAreTheRecordedFields(t *testing.T) {
 		t.Fatalf("%d counted as repeats", w.suppressed)
 	}
 }
+
+// A queued name whose window was reset before the tick counts nowhere if its send fails: the new window keeps its
+// own count and names (code review of #378).
+func TestQueuedNameFailureStaysInItsWindow(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/vim", "/usr/bin/zsh"))
+	u.out.take()
+	u.s.record(t.Context(), []byte(persistRec("rc", "/usr/bin/nano", "/usr/bin/zsh")))
+	w := techniqueWindow(u.s.persist, "rc")
+	w.last, w.suppressed, w.named = w.last.Add(time.Hour), 0, []string{"other"}
+	u.out.fail = true
+	u.s.sendNames(t.Context())
+	if w.suppressed != 0 || len(w.named) != 1 || w.named[0] != "other" {
+		t.Fatalf("the new window changed: %d, %q", w.suppressed, w.named)
+	}
+}
