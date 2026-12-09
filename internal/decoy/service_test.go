@@ -116,6 +116,7 @@ const (
 	wantWait      = 60 * time.Second // the daily test's wait for its record
 	wantSilence   = 60 * time.Second // Laurel's longest silence
 	wantDecodeCap = 256 << 10        // the longest decoy line that is decoded
+	wantMaxNamed  = 3                // pairs a persistence window names after its first
 )
 
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.

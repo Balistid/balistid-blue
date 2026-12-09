@@ -155,6 +155,128 @@ func TestPersistenceAfterARestartTheFirstWriteIsNamed(t *testing.T) {
 	}
 }
 
+// While ntfy fails, a flood of pairs inside a window tries at most maxNamed sends, so a writer that breaks the channel
+// cannot stall the service with retries; every write is still counted.
+func TestPersistenceFailedNamesAreCappedPerWindow(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/vim", ""))
+	u.out.take()
+	u.out.fail = true
+	before := u.out.tries
+	for i := range 100 {
+		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%03d", i), ""))
+	}
+	if n := u.out.tries - before; n != wantMaxNamed {
+		t.Fatalf("%d sends tried inside one window", n)
+	}
+	u.out.fail = false
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 100 more times"}) {
+		t.Fatalf("the window's end: %q", got)
+	}
+}
+
+// A named message inside the window carries its file and bytes; one ntfy did not take leaves the size base, so the
+// bytes show in the next named message.
+func TestPersistenceInWindowMessageExplainsAndKeepsTheBase(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc := filepath.Join(home, ".zshrc")
+	writeFile(t, rc, "", 0o600)
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
+	u.s = newService(u.s.c)
+	rec := func(exe string) string {
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
+			PersistPrefix+"rc", exe, rc)
+	}
+	u.record(t, rec("/usr/bin/vim"))
+	writeFile(t, rc, strings.Repeat("x", 10), 0o600)
+	u.record(t, rec("/tmp/a"))
+	writeFile(t, rc, strings.Repeat("x", 310), 0o600)
+	u.out.fail = true
+	u.record(t, rec("/tmp/evil"))
+	u.out.fail = false
+	writeFile(t, rc, strings.Repeat("x", 312), 0o600)
+	u.record(t, rec("/tmp/b"))
+	want := []string{
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc by /tmp/a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc by /tmp/b (from ?) ~/.zshrc +302 B; check: tail -n 5 ~/.zshrc",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+}
+
+// While ntfy fails, a late record after a window whose note is already unsent stays counted: the earlier note is the
+// one sent when ntfy answers, and the late one's program is named on its next write.
+func TestPersistenceTheFirstUnsentNoteIsKept(t *testing.T) {
+	u := newUnit(t)
+	u.out.fail = true
+	u.record(t, persistRec("rc", "/tmp/first", ""))
+	u.clock.add(wantSpacing)
+	u.record(t, persistRec("rc", "/tmp/late", ""))
+	u.out.fail = false
+	u.out.take()
+	u.record(t, persistRec("rc", "/tmp/late", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/late (from ?)"}) {
+		t.Fatalf("the late program's next write: %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/first (from ?) 1 more time"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// While ntfy fails, a late record's note waits in unsent when none does, and its pair counts as named; a late note
+// that is dropped, as another already waits, leaves the size base, so its bytes show when its program is named.
+func TestPersistenceLateNoteUnderFailure(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	rc := filepath.Join(home, ".zshrc")
+	writeFile(t, rc, "", 0o600)
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
+	u.s = newService(u.s.c)
+	rec := func(exe string) string {
+		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
+			PersistPrefix+"rc", exe, rc)
+	}
+	t.Run("waits in unsent", func(t *testing.T) {
+		u.record(t, rec("/usr/bin/vim"))
+		u.record(t, rec("/usr/bin/vim"))
+		u.clock.add(wantSpacing)
+		u.out.fail = true
+		u.record(t, rec("/tmp/evil"))
+		u.out.fail = false
+		u.out.take()
+		u.record(t, rec("/tmp/evil"))
+		if got := u.out.take(); got != nil {
+			t.Fatalf("its pair waits named, so its next write is counted: %q", got)
+		}
+		u.clock.add(wantSpacing)
+		u.tick(t)
+		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/evil (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc 2 more times"}) {
+			t.Fatalf("flushed: %q", got)
+		}
+	})
+	t.Run("dropped", func(t *testing.T) {
+		u.clock.add(wantSpacing)
+		u.out.fail = true
+		u.record(t, rec("/tmp/first"))
+		u.clock.add(wantSpacing)
+		writeFile(t, rc, strings.Repeat("x", 300), 0o600)
+		u.record(t, rec("/tmp/late"))
+		u.out.fail = false
+		u.out.take()
+		u.record(t, rec("/tmp/late"))
+		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/late (from ?) ~/.zshrc +300 B; check: tail -n 5 ~/.zshrc"}) {
+			t.Fatalf("got %q", got)
+		}
+	})
+}
+
 // The user's own bash opens the window; a bash a dropper spawned is another pair and is named, not counted.
 func TestPersistenceSameProgramAnotherParentIsNamed(t *testing.T) {
 	u := newUnit(t)

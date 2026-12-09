@@ -84,6 +84,7 @@ type watched struct {
 	suppressed int
 	unsent     string   // the note of a message ntfy did not accept, which its retry carries
 	named      []string // a persistence window's program and parent pairs sent since it opened; never in a label or the cursor
+	tries      int      // the window's sends of another pair, tried since it opened: maxNamed caps them, sent or not
 }
 
 type pending struct {
@@ -469,21 +470,26 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	}
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
 	w, now := techniqueWindow(s.persist, technique), s.c.Now()
-	by := " by " + exe + " (from " + parent + ")"
+	by, base := " by "+exe+" (from "+parent+")", maps.Clone(s.sizes) // only a named message moves the size base
 	if now.Sub(w.last) < spacing {
-		if slices.Contains(w.named, by) || len(w.named) > maxNamed {
+		if slices.Contains(w.named, by) || w.tries >= maxNamed {
 			w.suppressed++
 			return
 		}
-		if !s.send(ctx, w.message(by+s.explain(ev, technique))) { // only a named message moves explain's size baseline
-			w.suppressed++ // counted for the window's end; its next write is named again
+		w.tries++
+		if !s.send(ctx, w.message(by+s.explain(ev, technique))) {
+			w.suppressed++ // counted for the window's end; its next write may try again, within maxNamed
+			s.sizes = base
 			return
 		}
 		w.named = append(w.named, by)
 		return
 	}
-	s.touched(ctx, w, by+s.explain(ev, technique))
-	w.named = []string{by}
+	if s.touched(ctx, w, by+s.explain(ev, technique)) {
+		w.named = []string{by}
+		return
+	}
+	s.sizes = base
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.
@@ -578,35 +584,39 @@ func shown(p string) string {
 
 // touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
 // note labels a message that reports this occurrence alone; a count of held reads may mix readers, so it has none.
-func (s *service) touched(ctx context.Context, d *watched, note string) {
+// It reports whether note went out or waits in unsent, so a caller knows the occurrence was not merely counted.
+func (s *service) touched(ctx context.Context, d *watched, note string) bool {
 	now := s.c.Now()
 	if now.Sub(d.last) < spacing {
 		d.suppressed++
-		return
+		return false
 	}
-	n := d.suppressed        // a window that ended before a tick sent it
-	if n > 0 && note != "" { // the ended window's message first, then this occurrence named
-		if d.unsent != "" {
-			s.notify(ctx, d, now, n-1, d.unsent)
-		} else {
-			s.notify(ctx, d, now, n, "")
+	if d.suppressed > 0 { // a window that ended before a tick sent it
+		if note == "" {
+			s.notify(ctx, d, now, d.suppressed+1, "")
+			return false
 		}
+		s.held(ctx, d, now)   // its message first, then this occurrence named
 		if d.suppressed > 0 { // not sent: this occurrence waits for flush too, named when nothing else is
 			d.suppressed++
 			if d.unsent == "" {
 				d.unsent = note
+				return true
 			}
-			return
+			return false
 		}
-		n = 0
 	}
-	switch {
-	case d.unsent != "": // the unsent message is named, the rest counted
-		note = d.unsent
-	case n > 0:
-		n, note = n+1, ""
+	s.notify(ctx, d, now, 0, note)
+	return note != ""
+}
+
+// held sends the message d's ended window still owes: its unsent note with the reads after it, or their count.
+func (s *service) held(ctx context.Context, d *watched, now time.Time) {
+	if d.unsent != "" {
+		s.notify(ctx, d, now, d.suppressed-1, d.unsent)
+		return
 	}
-	s.notify(ctx, d, now, n, note)
+	s.notify(ctx, d, now, d.suppressed, "")
 }
 
 // message is d's label and note as the phone shows it.
@@ -627,7 +637,7 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
-	d.last, d.suppressed, d.unsent, d.named = now, 0, "", nil
+	d.last, d.suppressed, d.unsent, d.named, d.tries = now, 0, "", nil, 0
 	if !s.send(ctx, text) { // sent again at the window's end, by flush
 		d.suppressed = max(n, 1)
 		if note != "" {
@@ -638,17 +648,10 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 
 // flush sends the reads held back in each window that has ended.
 func (s *service) flush(ctx context.Context, now time.Time) {
-	ended := func(d *watched) {
-		switch {
-		case d.suppressed == 0 || now.Sub(d.last) < spacing:
-		case d.unsent != "":
-			s.notify(ctx, d, now, d.suppressed-1, d.unsent)
-		default:
-			s.notify(ctx, d, now, d.suppressed, "")
-		}
-	}
 	for _, d := range s.watchedAll() {
-		ended(d)
+		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
+			s.held(ctx, d, now)
+		}
 	}
 }
 
