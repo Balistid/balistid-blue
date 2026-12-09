@@ -490,7 +490,7 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 		w.tries++
 		w.named = append(w.named, pair)
 		text := w.message(by + s.explain(ev, technique))
-		s.names = append(s.names, queuedName{w: w, by: pair, text: text, base: base, after: maps.Clone(s.sizes)})
+		s.names = append(s.names, queuedName{w: w, last: w.last, by: pair, text: text, base: base, after: maps.Clone(s.sizes)})
 		return
 	}
 	if s.touched(ctx, w, by+s.explain(ev, technique)) {
@@ -562,12 +562,11 @@ func (s *service) tilde(name string) string {
 	return name
 }
 
-// techniqueWindow is a technique's window: newService makes one per technique in PersistTechniques' order, then the
-// unknown technique's last.
 // queuedName is a name inside a persistence window that waits for the tick, with the size base before and after its
 // note, so a failed send gives back only the base it moved.
 type queuedName struct {
 	w           *watched
+	last        time.Time // the window's start when queued: a failure counts only in that window
 	by, text    string
 	base, after map[string]int64
 }
@@ -585,8 +584,10 @@ func (s *service) sendNames(ctx context.Context) {
 		if s.send(ctx, n.text) {
 			continue
 		}
-		n.w.suppressed++
-		n.w.named = slices.DeleteFunc(n.w.named, func(b string) bool { return b == n.by })
+		if n.w.last.Equal(n.last) { // a window opened since keeps its own count and names
+			n.w.suppressed++
+			n.w.named = slices.DeleteFunc(n.w.named, func(b string) bool { return b == n.by })
+		}
 		for k, v := range n.after {
 			if b, ok := n.base[k]; s.sizes[k] == v && b != v {
 				if ok {
@@ -599,6 +600,8 @@ func (s *service) sendNames(ctx context.Context) {
 	}
 }
 
+// techniqueWindow is a technique's window: newService makes one per technique in PersistTechniques' order, then the
+// unknown technique's last.
 func techniqueWindow(ws []watched, technique string) *watched {
 	i := slices.Index(PersistTechniques, technique)
 	if i < 0 {
@@ -826,7 +829,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	var unreachable []string
 	t.persist, unreachable = persistProofs(s.c.State.Persist, nonce, s.c.UID)
 	t.causes = append(t.causes, unreachable...)
-	t.causes = append(t.causes, s.locksNotHeld()...)
+	t.causes = append(t.causes, s.locksNotHeld(ctx)...)
 	s.test = t
 	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
 	for _, d := range s.c.State.Decoys {
@@ -896,16 +899,24 @@ func errnoName(err error) string {
 
 // locksNotHeld are the daily test's causes for the locked files: tmpfiles drops a failed attribute change with exit
 // code 0 and acts only on --create, so only this check tells a lock that never held, or was taken off, from one held.
-func (s *service) locksNotHeld() []string {
+func (s *service) locksNotHeld(ctx context.Context) []string {
 	var causes []string
+	locks := s.c.State.Locks
 	if s.c.Locks != nil {
-		locks, err := s.c.Locks()
+		reread, err := s.c.Locks()
 		if err != nil {
+			slog.WarnContext(ctx, "decoy: locks not reread", "rule_version", ruleVersion, "err", err)
 			return []string{"locks not reread from the state"}
 		}
-		s.c.State.Locks = locks
+		// The start's list and the state's now, both: a state that names fewer locks hides none (code review).
+		locks = slices.Clone(locks)
+		for _, l := range reread {
+			if !slices.Contains(locks, l) {
+				locks = append(locks, l)
+			}
+		}
 	}
-	for i, l := range s.c.State.Locks {
+	for i, l := range locks {
 		if s.c.Immutable == nil {
 			causes = append(causes, fmt.Sprintf("lock %d not checked", i+1))
 			continue

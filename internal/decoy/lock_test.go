@@ -164,3 +164,16 @@ func TestLockedIn(t *testing.T) {
 		t.Fatalf("a directory: %v, %v", held, err)
 	}
 }
+
+// A reread that names fewer locks hides none: the start's list is still checked (code review of #378).
+func TestDailyTestKeepsTheStartsLocks(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.State.Locks = []string{"/home/u/a", "/home/u/b"}
+	u.s.c.Immutable = func(p string) (bool, error) { return strings.HasSuffix(p, "a"), nil }
+	u.s.c.Locks = func() ([]string, error) { return []string{"/home/u/a"}, nil }
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "lock 2 not held") {
+		t.Fatalf("a dropped lock went unchecked: %q", got)
+	}
+}
