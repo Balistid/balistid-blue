@@ -389,7 +389,11 @@ def r9_violations(repo: Path, entries: list[tuple[str, str, str]]) -> list[str]:
     if len(LEGACY_PACKAGES) > LEGACY_MAX:
         violations.append(f"LEGACY_PACKAGES: {len(LEGACY_PACKAGES)} > {LEGACY_MAX}; a new package goes into NEW_PACKAGES")
     violations += [f"{p}: a legacy package names ADR {n:04d}, which is new" for p, n in LEGACY_PACKAGES.items() if n >= R9_FROM]
+    # A listed package with no Go file in the tree (a fixture repository) has nothing to justify yet.
+    present = {path.rpartition("/")[0] for _, _, path in entries if path.endswith(".go")}
     for package, number in NEW_PACKAGES.items():
+        if package not in present:
+            continue
         if number < R9_FROM:
             violations.append(f"{package}: a new package needs an ADR from {R9_FROM:04d} on, not {number:04d} (R9)")
             continue

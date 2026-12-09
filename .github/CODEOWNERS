@@ -42,6 +42,7 @@
 /internal/wholefile/ @Jvc0n
 /internal/detect/ @Jvc0n
 /internal/decoy/ @Jvc0n
+/internal/fetchsign/ @Jvc0n
 /cmd/balistid-lab/ @Jvc0n
 /cmd/balistid-collector/ @Jvc0n
 /cmd/balistid-ledger/ @Jvc0n
@@ -54,4 +55,5 @@
 /cmd/balistid-range-guest/ @Jvc0n
 /cmd/balistid-install/ @Jvc0n
 /cmd/balistid-decoy/ @Jvc0n
+/cmd/balistid-fetch-sign/ @Jvc0n
 /internal/install/ @Jvc0n

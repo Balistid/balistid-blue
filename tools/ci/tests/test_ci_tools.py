@@ -270,6 +270,8 @@ class DocsBudgetTest(unittest.TestCase):
                     self.assertEqual(docs_budget.main(["--repo", tmp]), code)
             with self._repo_with({"internal/newpkg/x.go": go}) as tmp:  # its ADR is not tracked
                 self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
+            with self._repo_with({"LICENSE": "x\n"}) as tmp:  # listed, not in the tree: nothing to justify yet
+                self.assertEqual(docs_budget.main(["--repo", tmp]), 0)
         with gate({"internal/newpkg": 85}), self._repo_with({"internal/newpkg/x.go": go}) as tmp:  # an old ADR
             self.assertEqual(docs_budget.main(["--repo", tmp]), 1)
         grown = dict(docs_budget.LEGACY_PACKAGES, **{"internal/newpkg": 85})  # the frozen list grows
@@ -749,7 +751,7 @@ class OwnedDepsTest(unittest.TestCase):
               "/cmd/balistid-range-guest/ @Jvc0n\n/cmd/balistid/ @Jvc0n\n"
               "/cmd/balistid-collector/ @Jvc0n\n/cmd/balistid-ledger/ @Jvc0n\n/cmd/balistid-relay/ @Jvc0n\n"
               "/cmd/balistid-pi/ @Jvc0n\n/cmd/balistid-auditstat/ @Jvc0n\n/cmd/balistid-install/ @Jvc0n\n"
-              "/cmd/balistid-lab/ @Jvc0n\n/cmd/balistid-decoy/ @Jvc0n\n"
+              "/cmd/balistid-lab/ @Jvc0n\n/cmd/balistid-decoy/ @Jvc0n\n/cmd/balistid-fetch-sign/ @Jvc0n\n"
               "/internal/rangevm/ @Jvc0n\n")
     MOD = "module example.com/balistid\n\ngo 1.27\n\ntoolchain go1.27.1\n"
 
@@ -762,7 +764,7 @@ class OwnedDepsTest(unittest.TestCase):
                 self.pkg("cmd/balistid"), self.pkg("cmd/balistid-collector"),
                 self.pkg("cmd/balistid-ledger"), self.pkg("cmd/balistid-relay"), self.pkg("cmd/balistid-pi"),
                 self.pkg("cmd/balistid-auditstat"), self.pkg("cmd/balistid-install"),
-                self.pkg("cmd/balistid-lab"), self.pkg("cmd/balistid-decoy"), *extra]
+                self.pkg("cmd/balistid-lab"), self.pkg("cmd/balistid-decoy"), self.pkg("cmd/balistid-fetch-sign"), *extra]
         return "\n".join(json.dumps(p, indent=1) for p in pkgs)
 
     def problems(self, deps=None, owners=None, mod=None):
@@ -901,7 +903,7 @@ class OwnedDepsTest(unittest.TestCase):
     def test_gate_roots_match_ci(self):
         root = Path(__file__).resolve().parents[3]
         self.assertTrue({"cmd/balistid", "cmd/balistid-collector", "cmd/balistid-install",
-                         "cmd/balistid-lab", "cmd/balistid-decoy"} <= set(go_gate.OWNED_ROOTS))
+                         "cmd/balistid-lab", "cmd/balistid-decoy", "cmd/balistid-fetch-sign"} <= set(go_gate.OWNED_ROOTS))
         ci = (root / ".github/workflows/ci.yml").read_text()
         listed = [line for line in ci.splitlines() if "go list -deps -json" in line]
         self.assertEqual(len(listed), 1)
