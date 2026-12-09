@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -466,30 +467,34 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	exe := recordExe(ev)
-	parent := "?"
+	rawExe, _ := sc["exe"].(string)
+	parent, rawParent := "?", "\x00none"
 	if by, ok := sc["SPAWNED_BY"].(map[string]any); ok {
 		if p, ok := by["exe"].(string); ok {
-			parent = shown(p)
+			parent, rawParent = shown(p), p
 		}
 	}
+	// A pair is its recorded fields, not their display: two programs whose shown paths are cut alike stay two (Codex
+	// on #374, MED 4). The digest bounds what a window keeps of a program the writer chose.
+	pair := fmt.Sprintf("%x", sha256.Sum256([]byte(rawExe+"\x00"+rawParent)))
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
 	w, now := techniqueWindow(s.persist, technique), s.c.Now()
 	by, base := " by "+exe+" (from "+parent+")", maps.Clone(s.sizes) // only a named message moves the size base
 	if now.Sub(w.last) < spacing {
-		if slices.Contains(w.named, by) || w.tries >= maxNamed || len(s.names) >= namesMax {
+		if slices.Contains(w.named, pair) || w.tries >= maxNamed || len(s.names) >= namesMax {
 			w.suppressed++
 			return
 		}
 		// A name inside a window waits for the tick: the batch's other records, a decoy's read among them, are not
 		// held back by its send (Codex on #374, H1).
 		w.tries++
-		w.named = append(w.named, by)
+		w.named = append(w.named, pair)
 		text := w.message(by + s.explain(ev, technique))
-		s.names = append(s.names, queuedName{w: w, by: by, text: text, base: base, after: maps.Clone(s.sizes)})
+		s.names = append(s.names, queuedName{w: w, by: pair, text: text, base: base, after: maps.Clone(s.sizes)})
 		return
 	}
 	if s.touched(ctx, w, by+s.explain(ev, technique)) {
-		w.named = []string{by}
+		w.named = []string{pair}
 		return
 	}
 	s.sizes = base
