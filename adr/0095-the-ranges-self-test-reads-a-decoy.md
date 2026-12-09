@@ -35,7 +35,10 @@ first step, a draft that closes if the gate picks variant (a).
    `systemctl freeze` holds within 10 s (the store's own delay is logged, it is the range's path, not the host's); the
    same user's three attempts (write cgroup.freeze, move the worker into its own delegated cgroup, `systemctl thaw`)
    fail with the permission's message; a root thaw keeps the pid and a gapless count. Not measured: an agent that
-   leaves its unit through the user manager before the touch, and an agent's own uid with a session and polkit agent.
+   leaves its unit through the user manager before the touch, an agent's own uid with a session and polkit agent, and
+   the host's latency (audit, Laurel, the decoy service, the freeze). Result v1 (18c0dba, 10 s from the touch):
+   `frozen=3/5`, two rounds over 10 s with the range's store wait; then the 10 s moved to the read's arrival in the
+   store (2026-12-09, written while ec400b8 ran, before its result); both times are logged per round.
 
 ## Alternatives considered
 
