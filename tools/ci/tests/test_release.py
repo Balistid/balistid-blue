@@ -73,7 +73,7 @@ RELEASE_JOB = """
           git archive HEAD | tar -x -C "$b"
           # balistid-pi runs on the maintainer's arm64 Pi, installed by the hash printed below (ADR 0031).
           for target in balistid:amd64 balistid-auditstat:amd64 balistid-collector:amd64 balistid-ledger:amd64 \\
-            balistid-decoy:amd64 balistid-install:amd64 balistid-pi:arm64; do
+            balistid-decoy:amd64 balistid-fetch-sign:amd64 balistid-install:amd64 balistid-pi:arm64; do
             cmd="${target%:*}" arch="${target#*:}"
             (cd "$a" && GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags "$flags" -o "$cmd" "./cmd/$cmd")
             (cd "$b" && umask 077 && HOME="$RUNNER_TEMP/home-b" TMPDIR="$RUNNER_TEMP/tmp-b" \\
@@ -83,7 +83,7 @@ RELEASE_JOB = """
           # No built binary runs in this job: one run here could change what is bundled before it is
           # hashed. test_release.py checks the -X path names the real variable (it is ignored silently).
           for cmd in balistid balistid-auditstat balistid-collector balistid-ledger \\
-            balistid-decoy balistid-install balistid-pi; do
+            balistid-decoy balistid-fetch-sign balistid-install balistid-pi; do
             python3 tools/ci/go_gate.py same "$a/$cmd" "$b/$cmd"
             sha256sum "$a/$cmd"
           done

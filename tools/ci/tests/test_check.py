@@ -549,7 +549,7 @@ class ReadCiTest(unittest.TestCase):
         self.assertEqual(re.findall(r"(?<=\s)\./(?:internal|cmd)/[a-z0-9-]+/", step), [
             "./internal/anchor/", "./internal/unixsock/", "./internal/cosign/", "./internal/link/", "./internal/collector/",
             "./internal/rangevm/", "./internal/relay/", "./internal/entry/", "./internal/shard/", "./internal/store/",
-            "./internal/watch/", "./internal/detect/", "./internal/decoy/", "./internal/wholefile/",
+            "./internal/watch/", "./internal/detect/", "./internal/decoy/", "./internal/fetchsign/", "./internal/wholefile/",
             "./cmd/balistid-ledger/", "./cmd/balistid-lab/", "./cmd/balistid-decoy/"])
 
     def test_missing_value_fails_closed(self):

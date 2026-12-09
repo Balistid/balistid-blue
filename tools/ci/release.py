@@ -52,7 +52,7 @@ COMPONENTS = {
         "laurel-config.toml": "deploy/laurel/host.toml",
         "sysctl.conf": "deploy/sysctl/balistid.conf",
     }),
-    "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
+    "decoy": (("balistid-decoy", "balistid-fetch-sign"), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }
 FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
