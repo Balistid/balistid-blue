@@ -139,6 +139,22 @@ func TestPersistenceAnotherProgramInsideTheWindowIsNamed(t *testing.T) {
 	}
 }
 
+// After a restart the held count goes out with the first flush and opens the window; the next write inside it is
+// named (on the host on 2026-12-09 it was counted: "shadow: persistence rc 1 more time" ten minutes later).
+func TestPersistenceAfterARestartTheFirstWriteIsNamed(t *testing.T) {
+	u := newUnit(t)
+	u.s.owe(&cursor{SchemaVersion: cursorSchema, Held: map[string]int{persistLabel + "rc": 84}})
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 84 more times"}) {
+		t.Fatalf("the held count: %q", got)
+	}
+	u.clock.add(wantSpacing / 2)
+	u.record(t, persistRec("rc", "/usr/bin/zsh", "/usr/bin/kitty"))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/zsh (from /usr/bin/kitty)"}) {
+		t.Fatalf("the write after it: %q", got)
+	}
+}
+
 // The user's own bash opens the window; a bash a dropper spawned is another pair and is named, not counted.
 func TestPersistenceSameProgramAnotherParentIsNamed(t *testing.T) {
 	u := newUnit(t)
