@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,10 +34,10 @@ const (
 )
 
 // freezeWorker counts into count with shell builtins only, so it adds no exec record and the store's barrier sees
-// an idle audit; it reads the decoy with head once each time the round file changes.
-const freezeWorker = `exec 9<>"$1/fifo"; i=0; r=0
+// an idle audit; it reads the decoy with tail (not one of decoy_read's programs) once each time the round file changes.
+const freezeWorker = `exec 9<>"$1/fifo" || exit 3; i=0; r=0
 while :; do i=$((i+1)); echo "$i" >> "$1/count"; read -r n < "$1/round"
-if [ "$n" != "$r" ]; then r=$n; head -c 1 "$2" > /dev/null; fi; read -r -t 0.05 -u 9 _ || :; done`
+if [ "$n" != "$r" ]; then r=$n; tail -c 1 "$2" > /dev/null; fi; read -r -t 0.05 -u 9 _ || :; done`
 
 // freezeTrial runs the rounds and returns the fact `freeze`: rounds frozen within freezeWithin of the touch, rounds
 // thawed by root with the same pid and a gapless count, and the same user's refused attempts.
@@ -53,10 +54,10 @@ func freezeTrial(ctx context.Context) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	defer freezeCleanup(path)
 	if err := freezeSetup(path, uid); err != nil {
 		return "error: " + err.Error()
 	}
-	defer freezeCleanup(path)
 	hostLine(os.Stdout, "freeze: %s; kernel %s", firstLine(output(ctx, "/usr/bin/systemctl", "--version")),
 		strings.TrimSpace(output(ctx, "/usr/bin/uname", "-r")))
 	if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--unit="+freezeUnit, //nolint:gosec // fixed argv
@@ -69,14 +70,20 @@ func freezeTrial(ctx context.Context) string {
 	cg := filepath.Join("/sys/fs/cgroup", unitValue(ctx, "ControlGroup"))
 	frozen, thawed, refused := 0, 0, 0
 	for round := 1; round <= freezeRounds; round++ {
+		base := -1
+		if lines, err := laurelLines(ctx, selfTestLines); err == nil {
+			base = freezeMatches(lines, ino, uid)
+		}
 		start := time.Now()
 		if err := os.WriteFile(filepath.Join(freezeDir, "round"), []byte(strconv.Itoa(round)+"\n"), 0o644); err != nil { //nolint:gosec // the worker reads it
 			return "error: round: " + err.Error()
 		}
 		seen := false
-		for !seen && time.Since(start) < 2*freezeWithin {
+		for !seen && base >= 0 && ctx.Err() == nil && time.Since(start) < 2*freezeWithin {
 			lines, err := laurelLines(ctx, selfTestLines)
-			seen = err == nil && freezeMatches(lines, ino, uid) >= round
+			if seen = err == nil && freezeMatches(lines, ino, uid) > base; !seen {
+				time.Sleep(100 * time.Millisecond)
+			}
 		}
 		if !seen {
 			hostLine(os.Stdout, "freeze: round %d: no read of the decoy by uid %d in the store", round, uid)
@@ -85,6 +92,9 @@ func freezeTrial(ctx context.Context) string {
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "freeze", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl freeze: %v", round, err)
 			continue
+		}
+		for !isFrozen(cg) && time.Since(start) < 2*freezeWithin {
+			time.Sleep(10 * time.Millisecond)
 		}
 		took := time.Since(start)
 		before := lastCount()
@@ -111,7 +121,7 @@ func freezeTrial(ctx context.Context) string {
 
 // sameUserUndo is how many of the same user's attempts to undo the freeze fail and leave the unit frozen: write its
 // cgroup.freeze, move the worker out through the root cgroup's procs, and systemctl thaw, each from a process of
-// balistid-job outside the unit.
+// balistid-job outside the unit. Only the attempt's own failure (exit 42) counts, not a failed start of its unit.
 func sameUserUndo(ctx context.Context, cg, pid string) int {
 	attempts := []string{
 		"echo 0 > " + filepath.Join(cg, "cgroup.freeze"),
@@ -121,8 +131,9 @@ func sameUserUndo(ctx context.Context, cg, pid string) int {
 	refused := 0
 	for _, a := range attempts {
 		err := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", //nolint:gosec // fixed argv
-			"-p", "User=balistid-job", "--", "/usr/bin/bash", "-c", a).Run()
-		ok := err != nil && isFrozen(cg)
+			"-p", "User=balistid-job", "--", "/usr/bin/bash", "-c", a+" || exit 42").Run()
+		var exit *exec.ExitError
+		ok := errors.As(err, &exit) && exit.ExitCode() == 42 && isFrozen(cg)
 		hostLine(os.Stdout, "freeze: same user %q: refused %v (%v)", a, ok, err)
 		if ok {
 			refused++
@@ -174,7 +185,10 @@ func freezeSetup(path string, uid int) error {
 	if err := os.Chown(filepath.Join(freezeDir, "count"), uid, -1); err != nil {
 		return fmt.Errorf("freeze count: %w", err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(freezeDir, "fifo"), 0o644); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(freezeDir, "fifo"), 0o600); err != nil {
+		return fmt.Errorf("freeze fifo: %w", err)
+	}
+	if err := os.Chown(filepath.Join(freezeDir, "fifo"), uid, -1); err != nil {
 		return fmt.Errorf("freeze fifo: %w", err)
 	}
 	if err := os.Chmod(decoyDir, 0o711); err != nil { //nolint:gosec // the worker traverses it, for the trial only
