@@ -23,7 +23,7 @@ matches a decoy by its inode.
    either is the product's or does not exist. Persistence messages (ADR 0097) keep "shadow: " until their own week
    ends (amended 2026-12-08); the daily test that also proves them is live.
 2. Nothing else changes: the rules, the matching, the channel, what a message may carry (the decoy's number, no path,
-   no content, no secret), the daily test and the open window.
+   no content, no secret), the daily test and the open window (a reader's window came later, ADR 0090).
 3. The change installs as a decoy reinstall from a signed release (names, topic and rules kept); it is merged and
    installed only after the S2 gate decides D3 on `acceptance/4.toml`.
 

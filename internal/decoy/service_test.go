@@ -324,11 +324,39 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.clock.add(wantSpacing)
-		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: a count
-		if got := u.out.take(); !same(got, []string{labelled, "file dialog read 2 more times"}) {
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: the count, then named
+		if got := u.out.take(); !same(got, []string{labelled, "file dialog read 1 more time", labelled}) {
 			t.Fatalf("a count after a labelled read: got %q", got)
 		}
 	})
+}
+
+// A reader window's held reads come back after a restart in that window, not as a message of their own: the next
+// labelled read sends their count, then itself.
+func TestAReaderWindowsHeldReadsSurviveARestart(t *testing.T) {
+	const portal = "/usr/lib/xdg-desktop-portal-gtk"
+	u := newUnit(t)
+	one := u.f.st.Decoys[0].Path
+	u.record(t, byExe(opened(t, one, "x"), portal))
+	u.record(t, byExe(opened(t, one, "x"), portal))
+	u.out.take()
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	c, err := loadCursor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newUnit(t)
+	v.s.owe(c)
+	if len(v.s.gapWins) != 0 {
+		t.Fatalf("a reader window came back as its own message: %+v", v.s.gapWins)
+	}
+	v.record(t, byExe(opened(t, v.f.st.Decoys[0].Path, "x"), portal))
+	want := []string{"file dialog read 1 more time", "file dialog read decoy 1 (did you just open a file?)"}
+	if got := v.out.take(); !same(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 }
 
 func TestUnmatchedRecordsHeldBackAreSent(t *testing.T) {

@@ -14,15 +14,20 @@ import (
 )
 
 // The pilot's records (Balistid/balistid-blue#360, run 4) of each technique done by a script, then by the user's own
-// tool, with the product's keys: the script's is a message naming the technique, the program and its parent, the
-// twin's is counted into the technique's window end.
+// tool, with the product's keys: each is a message naming the technique, the program and its parent, the twin's
+// inside the script's window as well, and the window ends with nothing held.
 func TestPersistenceFromThePilotsRecords(t *testing.T) {
 	want := []string{
 		"shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12)",
+		"shadow: persistence rc by /usr/bin/bash (from /usr/sbin/runuser)",
 		"shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12)",
+		"shadow: persistence unit by /usr/bin/cp (from /usr/sbin/runuser)",
 		"shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12)",
+		"shadow: persistence autostart by /usr/bin/cp (from /usr/sbin/runuser)",
 		"shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12)",
+		"shadow: persistence authorized-keys by /usr/bin/bash (from /usr/bin/bash)",
 		"shadow: persistence key-read by /usr/bin/cat (from ?)",
+		"shadow: persistence key-read by /usr/bin/ssh-keygen (from /usr/sbin/runuser)",
 	}
 	f, err := os.Open("testdata/persist-pilot.jsonl")
 	if err != nil {
@@ -40,7 +45,7 @@ func TestPersistenceFromThePilotsRecords(t *testing.T) {
 		u.record(t, sc.Text())
 		n++
 	}
-	if err := sc.Err(); err != nil || n != 2*len(want) {
+	if err := sc.Err(); err != nil || n != len(want) {
 		t.Fatalf("%d lines, %v", n, err)
 	}
 	if got := u.out.take(); !same(got, want) {
@@ -48,14 +53,8 @@ func TestPersistenceFromThePilotsRecords(t *testing.T) {
 	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	got := u.out.take()
-	if len(got) != len(want) {
+	if got := u.out.take(); got != nil {
 		t.Fatalf("window ends: %q", got)
-	}
-	for i := range got {
-		if w := strings.Fields(want[i])[2]; got[i] != "shadow: persistence "+w+" 1 more time" {
-			t.Errorf("window end %d: %q", i, got[i])
-		}
 	}
 }
 
@@ -69,12 +68,12 @@ func persistRec(technique, exe, parent string) string {
 		`"PATH":[{"item":0,"name":"x","nametype":"NORMAL"}]}`, PersistPrefix+technique, exe, by)
 }
 
-// One window of ten minutes per technique, the decoys' spacing: its first message names the program and parent, a
-// second program inside it is counted, not named.
+// One window of ten minutes per technique, the decoys' spacing: its first message names the program and parent, the
+// same program inside it is counted.
 func TestPersistenceOneWindowPerTechnique(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
-	u.record(t, persistRec("rc", "/usr/bin/vim", "/usr/bin/zsh"))
+	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
 	u.record(t, persistRec("unit", "/usr/bin/bash", "/usr/bin/zsh"))
 	want := []string{
 		"shadow: persistence rc by /usr/bin/bash (from /usr/bin/zsh)",
@@ -92,6 +91,76 @@ func TestPersistenceOneWindowPerTechnique(t *testing.T) {
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
 		t.Fatalf("the window's end: %q", got)
+	}
+}
+
+// A harmless write every ten minutes holds the window, so a program it has not named gets its own message at once:
+// the maintainer's zsh inside a window a sandbox opened, up to maxNamed programs after the first, the window's count
+// going on; past them a program is counted.
+func TestPersistenceAnotherProgramInsideTheWindowIsNamed(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/bwrap", "/usr/bin/bwrap"))
+	u.record(t, persistRec("rc", "/usr/bin/bwrap", "/usr/bin/bwrap"))
+	u.record(t, persistRec("rc", "/usr/bin/zsh", "/usr/bin/kitty"))
+	u.record(t, persistRec("rc", "/usr/bin/zsh", "/usr/bin/kitty"))
+	for _, exe := range []string{"/tmp/a", "/tmp/b", "/tmp/c", "/tmp/d"} {
+		u.record(t, persistRec("rc", exe, ""))
+	}
+	want := []string{
+		"shadow: persistence rc by /usr/bin/bwrap (from /usr/bin/bwrap)",
+		"shadow: persistence rc by /usr/bin/zsh (from /usr/bin/kitty)",
+		"shadow: persistence rc by /tmp/a (from ?)",
+		"shadow: persistence rc by /tmp/b (from ?)",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 4 more times"}) {
+		t.Fatalf("the window's end: %q", got)
+	}
+	u.record(t, persistRec("rc", "/tmp/c", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/c (from ?)"}) {
+		t.Fatalf("the next window names again: %q", got)
+	}
+	u.out.fail = true
+	u.record(t, persistRec("rc", "/tmp/e", ""))
+	u.out.fail = false
+	u.out.take()
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
+		t.Fatalf("a name ntfy did not take is counted: %q", got)
+	}
+}
+
+// A record after its window ended but before a tick sent the held count: the count goes out first, then the record
+// with its program, for a persistence window and a reader's alike.
+func TestALateRecordAfterAnUnsentCountIsNamed(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/vim", ""))
+	u.record(t, persistRec("rc", "/usr/bin/vim", ""))
+	u.clock.add(wantSpacing)
+	u.record(t, persistRec("rc", "/tmp/evil", "/usr/bin/zsh"))
+	want := []string{
+		"shadow: persistence rc by /usr/bin/vim (from ?)",
+		"shadow: persistence rc 1 more time",
+		"shadow: persistence rc by /tmp/evil (from /usr/bin/zsh)",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
+	}
+	u.out.fail = true
+	u.record(t, persistRec("rc", "/tmp/evil", "/usr/bin/zsh"))
+	u.clock.add(wantSpacing)
+	u.record(t, persistRec("rc", "/usr/bin/vim", ""))
+	u.out.fail = false
+	u.out.take()
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/vim (from ?) 1 more time"}) {
+		t.Fatalf("not sent, then flushed: %q", got)
 	}
 }
 
@@ -140,7 +209,7 @@ func TestPersistenceHeldRemovalSurvivesARestart(t *testing.T) {
 	u.record(t, removal)
 	u.record(t, removal)
 	u.record(t, persistRec("rc", "/p", ""))
-	u.record(t, persistRec("rc", "/q", ""))
+	u.record(t, persistRec("rc", "/p", ""))
 	u.out.take()
 	dir := t.TempDir()
 	u.s.c.Cursor = dir
@@ -165,27 +234,28 @@ func TestPersistenceHeldRemovalSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A message ntfy did not accept is sent again with its program, parent and file, the writes after it counted, both at
-// the window's end and when a record comes after the window ended but before a tick.
+// A message ntfy did not accept is sent again with its program, parent and file, its program's writes after it
+// counted, both at the window's end and when a record comes after the window ended but before a tick.
 func TestPersistenceRetryNamesTheProgram(t *testing.T) {
 	named := "shadow: persistence rc by /tmp/evil (from /usr/bin/zsh)"
 	for _, c := range []struct {
 		name string
 		late func(u *unit)
-		want string
+		want []string
 	}{
-		{"at the window's end", func(u *unit) { u.tick(t) }, named + " 1 more time"},
-		{"by a late record", func(u *unit) { u.record(t, persistRec("rc", "/usr/bin/vim", "")) }, named + " 2 more times"},
+		{"at the window's end", func(u *unit) { u.tick(t) }, []string{named + " 1 more time"}},
+		{"by a late record", func(u *unit) { u.record(t, persistRec("rc", "/usr/bin/vim", "")) },
+			[]string{named + " 1 more time", "shadow: persistence rc by /usr/bin/vim (from ?)"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := newUnit(t)
 			u.out.fail = true
 			u.record(t, persistRec("rc", "/tmp/evil", "/usr/bin/zsh"))
 			u.out.fail = false
-			u.record(t, persistRec("rc", "/usr/bin/bash", ""))
+			u.record(t, persistRec("rc", "/tmp/evil", "/usr/bin/zsh"))
 			u.clock.add(wantSpacing)
 			c.late(u)
-			if got := u.out.take(); !same(got, []string{c.want}) {
+			if got := u.out.take(); !same(got, c.want) {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})
@@ -207,7 +277,7 @@ func TestPersistenceCountedWriteKeepsTheSizeBase(t *testing.T) {
 	}
 	u.record(t, rec("/usr/bin/vim"))
 	writeFile(t, rc, strings.Repeat("x", 300), 0o600)
-	u.record(t, rec("/tmp/evil"))
+	u.record(t, rec("/usr/bin/vim"))
 	u.clock.add(wantSpacing)
 	u.tick(t)
 	writeFile(t, rc, strings.Repeat("x", 302), 0o600)
@@ -223,9 +293,9 @@ func TestPersistenceCountedWriteKeepsTheSizeBase(t *testing.T) {
 	}
 }
 
-// A record after its window ended but before a tick sent the held count goes out as a count, and is no named message
-// either: its bytes show in the next named one.
-func TestPersistenceLateCountKeepsTheSizeBase(t *testing.T) {
+// A record after its window ended but before a tick sent the held count goes out named after the count, with the
+// bytes since the last named message; the next named one counts from it.
+func TestPersistenceLateRecordMovesTheSizeBase(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	rc := filepath.Join(home, ".zshrc")
@@ -237,7 +307,7 @@ func TestPersistenceLateCountKeepsTheSizeBase(t *testing.T) {
 			PersistPrefix+"rc", exe, rc)
 	}
 	u.record(t, rec("/usr/bin/vim"))
-	u.record(t, rec("/a"))
+	u.record(t, rec("/usr/bin/vim"))
 	u.clock.add(wantSpacing)
 	writeFile(t, rc, strings.Repeat("x", 100), 0o600)
 	u.record(t, rec("/b"))
@@ -246,8 +316,9 @@ func TestPersistenceLateCountKeepsTheSizeBase(t *testing.T) {
 	u.record(t, rec("/usr/bin/vim"))
 	want := []string{
 		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc 2 more times",
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +102 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc 1 more time",
+		"shadow: persistence rc by /b (from ?) ~/.zshrc +100 B; check: tail -n 5 ~/.zshrc",
+		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +2 B; check: tail -n 5 ~/.zshrc",
 	}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("got %q,\nwant %q", got, want)
@@ -421,14 +492,14 @@ func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 		u.record(t, strings.TrimSpace(line))
 	}
 	got := u.out.take()
-	for i, w := range map[int]string{
+	for i, w := range map[int]string{ // the twin's message follows each script's
 		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc; check: tail -n 5 " + h + "/.zshrc",
-		1: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
-		2: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
-		3: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
-		4: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
+		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
+		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
+		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
+		8: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
 	} {
-		if len(got) != 5 || got[i] != w {
+		if len(got) != 10 || got[i] != w {
 			t.Errorf("message %d: %q,\nwant %q", i, got[min(i, len(got)-1)], w)
 		}
 	}

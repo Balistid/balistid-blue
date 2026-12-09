@@ -43,6 +43,9 @@ const (
 const (
 	// spacing is the least time between two messages for one decoy; the next carries the reads held back.
 	spacing = 10 * time.Minute
+	// maxNamed is how many programs a persistence window names after its first: the writer chooses its exe, so a
+	// flood of programs past it is counted, not sent.
+	maxNamed = 3
 	// testHour is the daily test's hour, UTC, on the wall clock, so a suspend over it is caught up on resume.
 	testHour = 11
 	// day is how far the wall clock may move back before the schedule follows it.
@@ -79,7 +82,8 @@ type watched struct {
 	rule       detect.Rule
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
-	unsent     string // the note of a message ntfy did not accept, which its retry carries
+	unsent     string   // the note of a message ntfy did not accept, which its retry carries
+	named      []string // a persistence window's programs named since it opened; never in a label or the cursor
 }
 
 type pending struct {
@@ -264,7 +268,7 @@ var placeholderRule = detect.Rule{Leaves: []detect.Leaf{
 }}
 
 // dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
-// one of these, so a dialog over the home reads the decoys. Its read alarms like any other and only gets a label: any
+// one of these, so a dialog over the home reads the decoys. Its read alarms in the reader's window with a label: any
 // process of the user can open a dialog over D-Bus, so a pass by exe would be a silent path past the decoys. The exe
 // can be forged too (a bind mount in a user namespace), so the label asks and never reassures. " (deleted)" is the
 // kernel's suffix for a portal still running after an upgrade replaced its file.
@@ -452,7 +456,8 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 
 // persisted counts a persistence record in its technique's window. Nothing passes by exe: a user's own edit alarms
 // like a planted one and is told apart only by the program and its parent the window's first message names, since a
-// process can choose both (dialogRule); a second program inside the window is counted, not named.
+// process can choose both (dialogRule). A program the open window has not named gets its own message, up to maxNamed;
+// the window and its count go on.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	exe := recordExe(ev)
@@ -463,11 +468,20 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 		}
 	}
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
-	w, note := techniqueWindow(s.persist, technique), ""
-	if s.c.Now().Sub(w.last) >= spacing && w.suppressed == 0 { // only a named message moves explain's size baseline
-		note = " by " + exe + " (from " + parent + ")" + s.explain(ev, technique)
+	w, now := techniqueWindow(s.persist, technique), s.c.Now()
+	if now.Sub(w.last) < spacing {
+		if slices.Contains(w.named, exe) || len(w.named) > maxNamed {
+			w.suppressed++
+			return
+		}
+		w.named = append(w.named, exe) // only a named message moves explain's size baseline
+		if !s.send(ctx, w.message(" by "+exe+" (from "+parent+")"+s.explain(ev, technique))) {
+			w.suppressed++ // counted for the window's end
+		}
+		return
 	}
-	s.touched(ctx, w, note)
+	s.touched(ctx, w, " by "+exe+" (from "+parent+")"+s.explain(ev, technique))
+	w.named = []string{exe}
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.
@@ -568,7 +582,22 @@ func (s *service) touched(ctx context.Context, d *watched, note string) {
 		d.suppressed++
 		return
 	}
-	n := d.suppressed // a window that ended before a tick sent it
+	n := d.suppressed        // a window that ended before a tick sent it
+	if n > 0 && note != "" { // the ended window's message first, then this occurrence named
+		if d.unsent != "" {
+			s.notify(ctx, d, now, n-1, d.unsent)
+		} else {
+			s.notify(ctx, d, now, n, "")
+		}
+		if d.suppressed > 0 { // not sent: this occurrence waits for flush too, named when nothing else is
+			d.suppressed++
+			if d.unsent == "" {
+				d.unsent = note
+			}
+			return
+		}
+		n = 0
+	}
 	switch {
 	case d.unsent != "": // the unsent message is named, the rest counted
 		note = d.unsent
@@ -578,12 +607,17 @@ func (s *service) touched(ctx context.Context, d *watched, note string) {
 	s.notify(ctx, d, now, n, note)
 }
 
+// message is d's label and note as the phone shows it.
+func (d *watched) message(note string) string {
+	if strings.HasPrefix(d.label, persistLabel) { // persistence stays in shadow for its own week (ADR 0094, 0097)
+		return "shadow: " + d.label + note
+	}
+	return d.label + note
+}
+
 // notify sends d's message, note and then n more reads when n is not 0, and opens its window.
 func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
-	text := d.label + note
-	if strings.HasPrefix(d.label, persistLabel) { // persistence stays in shadow for its own week (ADR 0094, 0097)
-		text = "shadow: " + text
-	}
+	text := d.message(note)
 	switch n {
 	case 0:
 	case 1:
@@ -591,7 +625,7 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	default:
 		text += fmt.Sprintf(" %d more times", n)
 	}
-	d.last, d.suppressed, d.unsent = now, 0, ""
+	d.last, d.suppressed, d.unsent, d.named = now, 0, "", nil
 	if !s.send(ctx, text) { // sent again at the window's end, by flush
 		d.suppressed = max(n, 1)
 		if note != "" {
