@@ -51,6 +51,29 @@ func TestDailyTestChecksEachLock(t *testing.T) {
 	}
 }
 
+// The daily test checks the locks the state names now, not the ones loaded at the start: a reinstall that added a lock
+// and left the service running has it checked; a state it cannot reread fails the test.
+func TestDailyTestRereadsTheLocks(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.State.Locks = []string{"/home/u/a"}
+	u.s.c.Immutable = func(p string) (bool, error) { return !strings.HasSuffix(p, "new"), nil }
+	u.s.c.Locks = func() ([]string, error) { return []string{"/home/u/a", "/home/u/new"}, nil }
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "lock 2 not held") {
+		t.Fatalf("the reinstall's lock unchecked: %q", got)
+	}
+	u = newUnit(t)
+	u.s.c.State.Locks = []string{"/home/u/a"}
+	u.s.c.Immutable = func(string) (bool, error) { return true, nil }
+	u.s.c.Locks = func() ([]string, error) { return nil, os.ErrPermission }
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "locks not reread from the state") {
+		t.Fatalf("an unreadable state passed: %q", got)
+	}
+}
+
 // The immutable bit counts only where statx's mask says the filesystem reports it.
 func TestImmutableIn(t *testing.T) {
 	const imm = unix.STATX_ATTR_IMMUTABLE
@@ -113,5 +136,31 @@ func TestStateLocks(t *testing.T) {
 		if _, err := decodeState(mustJSON(t, s)); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A lock is held only on a regular file with one link (Codex on #368, H1): a directory or a hard link the user put
+// at the path is never a held lock, whatever its immutable bit says.
+func TestLockedIn(t *testing.T) {
+	const imm = unix.STATX_ATTR_IMMUTABLE
+	for _, c := range []struct {
+		name      string
+		mode      uint16
+		nlink     uint32
+		held, err bool
+	}{
+		{"a regular file", unix.S_IFREG | 0o644, 1, true, false},
+		{"a directory", unix.S_IFDIR | 0o755, 2, false, true},
+		{"a hard link", unix.S_IFREG | 0o644, 2, false, true},
+		{"a symlink", unix.S_IFLNK | 0o777, 1, false, true},
+	} {
+		held, err := lockedIn(c.mode, c.nlink, imm, imm)
+		if held != c.held || (err != nil) != c.err {
+			t.Errorf("%s: %v, %v", c.name, held, err)
+		}
+	}
+	dir := t.TempDir()
+	if held, err := Immutable(dir); held || err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a directory: %v, %v", held, err)
 	}
 }

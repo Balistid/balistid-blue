@@ -126,6 +126,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Error("the test's child is not RunProbe")
 	case c.Immutable == nil || reflect.ValueOf(c.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer():
 		t.Error("the locks are not checked by statx")
+	case c.Locks == nil:
+		t.Error("the daily test does not reread the locks")
 	}
 }
 
