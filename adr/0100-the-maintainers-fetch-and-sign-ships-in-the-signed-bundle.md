@@ -16,7 +16,8 @@ install also took about sixteen manual steps, the maintainer's main obstacle to 
 ## Decision
 
 1. `balistid-fetch-sign <run> <go-release job> <commit>` checks that the run is a green push of `ci.yml` to main at
-   the commit and the job is that run's green go-release, takes the decoy MANIFEST from the job's log by the
+   the commit, that the commit is on main (a tag named main passes the name), and that the job is that run's green
+   go-release, takes the decoy MANIFEST from the job's log by the
    MANIFEST's grammar (one header on a line gh prefixed, three head lines, then a sha256 and a name per line), and
    downloads the bundle into `~/balistid-decoy-<commit 7>`, which it creates and which must not exist.
 2. It signs the MANIFEST inside the bundle tar, the one the installer verifies, only if it equals that block: those

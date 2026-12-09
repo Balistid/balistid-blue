@@ -102,13 +102,13 @@ type call struct {
 // fake answers the tools' calls: the token, the run, the job, the log, the download (writing the bundle tar and a
 // loose MANIFEST), and the signature; it records every call and fails the one named in fail.
 type fake struct {
-	tok, run, job, log, fail string
-	bundle                   []byte
-	loose                    string
-	extra                    map[string]string
-	gone                     bool // the directory is moved away after the download
-	signed                   []byte
-	calls                    []call
+	tok, run, on, job, log, fail string
+	bundle                       []byte
+	loose                        string
+	extra                        map[string]string
+	gone                         bool // the directory is moved away after the download
+	signed                       []byte
+	calls                        []call
 }
 
 // errTool is every failing tool's error, so a caller that drops it from its own error is caught.
@@ -120,6 +120,8 @@ func kindOf(args []string) string {
 		return "run log"
 	case args[0] == "api" && strings.Contains(args[1], "/runs/"):
 		return "api run"
+	case args[0] == "api" && strings.Contains(args[1], "/compare/"):
+		return "api compare"
 	case args[0] == "api":
 		return "api job"
 	}
@@ -141,6 +143,8 @@ func (f *fake) Run(ctx context.Context, env []string, stdin io.Reader, stdout, s
 		_, _ = io.WriteString(stdout, f.tok)
 	case "api run":
 		_, _ = io.WriteString(stdout, f.run)
+	case "api compare":
+		_, _ = io.WriteString(stdout, f.on)
 	case "api job":
 		_, _ = io.WriteString(stdout, f.job)
 	case "run log":
@@ -200,7 +204,7 @@ func setup(t *testing.T, f *fake, v *verifier) (Config, *bytes.Buffer) {
 
 func good(t *testing.T) (*fake, *verifier) {
 	t.Helper()
-	return &fake{tok: token + "\n", run: commit + " main push success .github/workflows/ci.yml\n",
+	return &fake{tok: token + "\n", run: commit + " main push success .github/workflows/ci.yml\n", on: "identical\n",
 			job: runID + " go-release success\n", log: ciLog(manifest(commit)), bundle: bundleOf(t, manifest(commit)),
 			loose: manifest(commit)},
 		&verifier{got: Verified{Component: "decoy", Commit: commit, Signer: "SHA256:abc"}}
@@ -226,6 +230,7 @@ func TestFetchSignSignsOnlyAnEqualManifest(t *testing.T) {
 		{[]string{"HOME=/home/m"}, []string{"/usr/bin/gh", "auth", "token", "-h", "github.com"}},
 		{ghEnv, []string{"/usr/bin/gh", "api", "repos/Balistid/balistid-blue/actions/runs/" + runID,
 			"--jq", `"\(.head_sha) \(.head_branch) \(.event) \(.conclusion) \(.path)"`}},
+		{ghEnv, []string{"/usr/bin/gh", "api", "repos/Balistid/balistid-blue/compare/" + commit + "...main", "--jq", ".status"}},
 		{ghEnv, []string{"/usr/bin/gh", "api", "repos/Balistid/balistid-blue/actions/jobs/" + jobID, "--jq", `"\(.run_id) \(.name) \(.conclusion)"`}},
 		{ghEnv, []string{"/usr/bin/gh", "run", "view", runID, "-R", "Balistid/balistid-blue", "--job", jobID, "--log"}},
 		{ghEnv, []string{"/usr/bin/gh", "run", "download", runID, "-R", "Balistid/balistid-blue", "-n", "balistid-decoy-bundle", "-D", dest}},
@@ -246,6 +251,16 @@ func TestFetchSignSignsOnlyAnEqualManifest(t *testing.T) {
 	if o := out.String(); !strings.Contains(o, "is the one CI printed for "+commit+" - touch the key") ||
 		!strings.HasSuffix(o, "SHODA: "+dest+" signed, verified as the installer will (signer SHA256:abc)\n") {
 		t.Fatalf("output %q", o)
+	}
+}
+
+// A commit main has moved past is still on main.
+func TestFetchSignTakesACommitMainMovedPast(t *testing.T) {
+	f, v := good(t)
+	f.on = "ahead\n"
+	c, out := setup(t, f, v)
+	if err := c.FetchSign(t.Context(), runID, jobID, commit); err != nil || !strings.Contains(out.String(), "SHODA") {
+		t.Fatalf("err %v, out %q", err, out.String())
 	}
 }
 
@@ -270,6 +285,9 @@ func TestFetchSignRefusesBeforeSigning(t *testing.T) {
 		"another branch":       {edit: func(f *fake) { f.run = commit + " feat push success .github/workflows/ci.yml" }, want: "not a green push"},
 		"a failed run":         {edit: func(f *fake) { f.run = commit + " main push failure .github/workflows/ci.yml" }, want: "not a green push"},
 		"another workflow":     {edit: func(f *fake) { f.run = commit + " main push success .github/workflows/codeql.yml" }, want: "not a green push"},
+		"a commit off main":    {edit: func(f *fake) { f.on = "behind" }, want: "is not on main (main is \"behind\" of it)"},
+		"a diverged commit":    {edit: func(f *fake) { f.on = "diverged" }, want: "is not on main"},
+		"gh compare fails":     {edit: func(f *fake) { f.fail = "api compare" }, want: "gh api: exit status 1"},
 		"a job of another run": {edit: func(f *fake) { f.job = "2 go-release success" }, want: "not run " + runID + "'s green go-release"},
 		"another job":          {edit: func(f *fake) { f.job = runID + " range-kvm success" }, want: "green go-release"},
 		"a failed job":         {edit: func(f *fake) { f.job = runID + " go-release failure" }, want: "green go-release"},

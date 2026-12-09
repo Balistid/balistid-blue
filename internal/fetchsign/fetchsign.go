@@ -90,6 +90,14 @@ func (c Config) FetchSign(ctx context.Context, runID, jobID, commit string) erro
 	if got := strings.Fields(run); !slices.Equal(got, []string{commit, "main", "push", "success", workflow}) {
 		return fmt.Errorf("run %s is %q, not a green push of %s to main at %s", runID, strings.TrimSpace(run), workflow, commit)
 	}
+	// A tag named main would pass the branch name: the commit itself must be on main.
+	on, err := gh("api", "repos/"+c.Repo+"/compare/"+commit+"...main", "--jq", ".status")
+	if err != nil {
+		return err
+	}
+	if s := strings.TrimSpace(on); s != "identical" && s != "ahead" {
+		return fmt.Errorf("%s is not on main (main is %q of it)", commit, s)
+	}
 	j, err := gh("api", "repos/"+c.Repo+"/actions/jobs/"+jobID, "--jq", `"\(.run_id) \(.name) \(.conclusion)"`)
 	if err != nil {
 		return err
