@@ -107,3 +107,27 @@ func TestEscapeFact(t *testing.T) {
 		t.Error("lastLine")
 	}
 }
+
+// The child's liveness comes from the kernel's cpu.stat, and a job-written count file is read only up to its cap.
+func TestEscapeReadsKernelStateAndCapsCounts(t *testing.T) {
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "cpu.stat"), []byte("usage_usec 1234\nuser_usec 1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := cpuUsage(d); err != nil || n != 1234 {
+		t.Fatalf("cpuUsage %d, %v", n, err)
+	}
+	if _, err := cpuUsage(t.TempDir()); err == nil {
+		t.Fatal("no cpu.stat read as usage")
+	}
+	big := filepath.Join(d, "count")
+	if err := os.WriteFile(big, []byte(strings.Repeat("1\n", countMax)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if len(readCapped(big, 10)) != 10 || gapless(big) {
+		t.Fatal("an oversized count file passed")
+	}
+	if got := escapeChildCgroup(962); got != "/sys/fs/cgroup/user.slice/user-962.slice/user@962.service/app.slice/balistid-freeze-escape-child.service" {
+		t.Fatalf("child cgroup %s", got)
+	}
+}

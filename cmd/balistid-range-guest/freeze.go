@@ -33,6 +33,10 @@ const (
 	freezeRounds = 5
 	freezeWithin = 10 * time.Second
 	freezeSeen   = 30 * time.Second // how long a round waits for the worker's read in the store
+	// freezeBudget leaves the rest of the self-test its time: the VM has 10 minutes in all.
+	freezeBudget = 4 * time.Minute
+	// countMax bounds a read of the worker's count file, which the job writes: about 20 lines a second.
+	countMax = 4 << 20
 )
 
 // freezeWorker counts into count with shell builtins only, so it adds no exec record and the store's barrier sees
@@ -112,7 +116,11 @@ func freezeTrial(ctx context.Context) string {
 	frozen, thawed, refusedN, tried, seenN := 0, 0, 0, 0, 0
 	for round := 1; round <= freezeRounds; round++ {
 		start := time.Now()
-		if err := os.WriteFile(filepath.Join(freezeDir, "round"), []byte(strconv.Itoa(round)+"\n"), 0o644); err != nil { //nolint:gosec // the worker reads it
+		if time.Since(began) > freezeBudget {
+			hostLine(os.Stdout, "freeze: round %d: over the trial's budget of %s, no more rounds", round, freezeBudget)
+			break
+		}
+		if err := publishRound(round); err != nil {
 			return "error: round: " + err.Error()
 		}
 		n, err := freezeWaitRead(ctx, ino, uid, seenN, start)
@@ -165,6 +173,16 @@ func freezeTrial(ctx context.Context) string {
 	return freezeFact(frozen, thawed, refusedN, tried)
 }
 
+// publishRound replaces the round file whole, by rename: a worker that read it while it was written would see an
+// empty round, take it for a new one and read the decoy twice (Codex on b983968, M6).
+func publishRound(round int) error {
+	tmp := filepath.Join(freezeDir, "round.tmp")
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(round)+"\n"), 0o644); err != nil { //nolint:gosec // the worker reads it
+		return err //nolint:wrapcheck // the caller says round
+	}
+	return os.Rename(tmp, filepath.Join(freezeDir, "round")) //nolint:wrapcheck // the caller says round
+}
+
 // freezeWaitRead waits for more than seen reads of the decoy by uid in the store. A missing barrier ends the wait:
 // a second collector stop after one loses what Laurel sent and nobody read (rangeguest's barrier, T25).
 func freezeWaitRead(ctx context.Context, ino uint64, uid, seen int, start time.Time) (int, error) {
@@ -172,6 +190,9 @@ func freezeWaitRead(ctx context.Context, ino uint64, uid, seen int, start time.T
 		lines, err := laurelLines(ctx, selfTestLines)
 		if errors.Is(err, rangeguest.ErrBarrierMissing) {
 			return 0, fmt.Errorf("store read: %w", err)
+		}
+		if time.Since(start) >= freezeSeen {
+			break // a store read that ended past the deadline is not accepted (Codex on b983968, M5)
 		}
 		if n := freezeMatches(lines, ino, uid); err == nil && n > seen {
 			return n, nil
@@ -211,8 +232,8 @@ func freezeMatches(lines []byte, ino uint64, uid int) int {
 
 // gapless reports whether the worker's count file holds 1, 2, 3, … with no number missing or repeated.
 func gapless(name string) bool {
-	b, err := os.ReadFile(name) //nolint:gosec // our own file
-	if err != nil {
+	b := readCapped(name, countMax)
+	if b == nil || int64(len(b)) == countMax {
 		return false
 	}
 	for i, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
@@ -268,8 +289,7 @@ func isFrozen(cg string) bool {
 }
 
 func lastCount() int {
-	b, _ := os.ReadFile(filepath.Join(freezeDir, "count"))
-	f := strings.Fields(string(b))
+	f := strings.Fields(string(readCapped(filepath.Join(freezeDir, "count"), countMax)))
 	if len(f) == 0 {
 		return 0
 	}

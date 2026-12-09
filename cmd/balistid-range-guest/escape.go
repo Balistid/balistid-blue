@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,18 +100,37 @@ func freezeEscape(ctx context.Context) string {
 	for !isFrozen(cg) && time.Since(read) < freezeWithin {
 		time.Sleep(10 * time.Millisecond)
 	}
-	child := strings.TrimSpace(readSmall(filepath.Join(escapeDir, "child")))
-	if _, err := strconv.Atoi(child); err != nil {
-		return "error: no child pid"
-	}
-	childCg := strings.TrimSpace(readSmall(filepath.Join("/proc", child, "cgroup")))
-	before := lastLine(readSmall(filepath.Join(escapeDir, "childcount")))
+	// Only kernel state counts (Codex on b983968, H1 and H3): the child's cgroup at the path systemd gives a user
+	// unit, its processes, its CPU time and its freezer state; nothing the job writes.
+	childCg := escapeChildCgroup(uid)
+	procs := strings.Fields(readSmall(filepath.Join(childCg, "cgroup.procs")))
+	before, err1 := cpuUsage(childCg)
 	time.Sleep(time.Second)
-	after := lastLine(readSmall(filepath.Join(escapeDir, "childcount")))
-	fact := escapeFact(isFrozen(cg), after > before, strings.Contains(childCg, "/"+userUnit+"/"))
-	hostLine(os.Stdout, "freeze: escape: store had the read after %s; worker cgroup %s; child %s in %s, count %d then %d",
-		read.Sub(start).Round(time.Millisecond), strings.TrimPrefix(cg, "/sys/fs/cgroup"), child, childCg, before, after)
+	after, err2 := cpuUsage(childCg)
+	if len(procs) == 0 || err1 != nil || err2 != nil {
+		return fmt.Sprintf("error: no child in %s (%d processes, %v, %v)", strings.TrimPrefix(childCg, "/sys/fs/cgroup"), len(procs), err1, err2)
+	}
+	fact := escapeFact(isFrozen(cg), after > before && !isFrozen(childCg), true)
+	hostLine(os.Stdout, "freeze: escape: store had the read after %s; worker cgroup %s; child cgroup %s, %d processes, cpu %d then %d us",
+		read.Sub(start).Round(time.Millisecond), strings.TrimPrefix(cg, "/sys/fs/cgroup"),
+		strings.TrimPrefix(childCg, "/sys/fs/cgroup"), len(procs), before, after)
 	return fact
+}
+
+// escapeChildCgroup is where systemd puts the child's transient user unit: the user manager's app.slice.
+func escapeChildCgroup(uid int) string {
+	u := strconv.Itoa(uid)
+	return "/sys/fs/cgroup/user.slice/user-" + u + ".slice/user@" + u + ".service/app.slice/balistid-freeze-escape-child.service"
+}
+
+// cpuUsage is a cgroup's CPU time in microseconds, from the kernel's cpu.stat.
+func cpuUsage(cg string) (int64, error) {
+	for _, l := range strings.Split(readSmall(filepath.Join(cg, "cpu.stat")), "\n") {
+		if v, ok := strings.CutPrefix(l, "usage_usec "); ok {
+			return strconv.ParseInt(v, 10, 64) //nolint:wrapcheck // the caller names the cgroup
+		}
+	}
+	return 0, fmt.Errorf("no usage_usec in %s/cpu.stat", cg)
 }
 
 // escapeSetup makes the escape's directory for balistid-job and lets it read the decoy for the trial only.
@@ -142,10 +162,20 @@ func escapeSetup(path string, uid int) error {
 	return os.Chmod(path, 0o644) //nolint:wrapcheck,gosec // the trial's reader; restored by freezeCleanup
 }
 
-// readSmall is a small file of the trial's, or "" when it cannot be read.
+// readSmall is at most 64 KiB of a kernel file, or "" when it cannot be read.
 func readSmall(name string) string {
-	b, _ := os.ReadFile(name) //nolint:gosec // the trial's own files and /proc
-	return string(b)
+	return string(readCapped(name, 64<<10))
+}
+
+// readCapped reads at most limit bytes of a file (Codex on b983968, M8: count files are the job's).
+func readCapped(name string, limit int64) []byte {
+	f, err := os.Open(name) //nolint:gosec // the trial's own files, /proc and cgroupfs
+	if err != nil {
+		return nil
+	}
+	defer f.Close() //nolint:errcheck // read only
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	return b
 }
 
 // lastLine is the last number in a count file, 0 when there is none.
