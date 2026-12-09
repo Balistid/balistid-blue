@@ -22,7 +22,8 @@ removed a lock from an ioctl record that carries no file; the R9 audits of 7 and
    first write. No directory is locked.
 2. tmpfiles drops a failed attribute change with exit code 0, so the installer checks each lock with statx after it
    and stops on one not held; the state lists the locked files, and the daily test fails "lock <n> not held" (or
-   "unreachable (acl)") for each that is not immutable. No audit rule, no reboot.
+   "unreachable (acl)") for each that is not immutable. A held lock is a regular file with one link (a directory or
+   second link at the path never is, 2026-12-09 review); the daily test rereads the list. No audit rule, no reboot.
 3. The maintainer's own edit: `chattr -i` as root, edit; the next boot or install locks it again.
 
 ## Alternatives considered
