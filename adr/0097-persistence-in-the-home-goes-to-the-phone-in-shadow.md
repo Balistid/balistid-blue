@@ -24,8 +24,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
    marker passes them and their gaps. A FIFO, link or over-long listing at `~/.ssh` refuses the install before a write.
 2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": Laurel's `exe` and
    `SPAWNED_BY.exe`, printable ASCII without `:`, at most 80 bytes. One fixed ten-minute window per technique, counted
-   and resumed like a decoy's; its first message names the program, and each other program inside it gets its own
-   message, up to three, then is counted (gate 2026-12-09); the names stay in memory, never in a label or the cursor.
+   and resumed like a decoy's; its first message names the program, and each other program and parent inside it get
+   their own, up to three a window, then are counted (maintainer, gate 2026-12-09), kept in memory, not the cursor.
    A `CONFIG_CHANGE` removing a persistence rule is "shadow: persistence rule removed <technique>", a fixed window per
    technique of its own (Laurel writes it as a list, and the kernel's text glues `op=` into `ses`, pilot run 6).
 3. Nothing passes by program, a key read by ssh or git neither: a process chooses its exe and its parent (ADR 0090).
