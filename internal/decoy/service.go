@@ -117,6 +117,7 @@ type service struct {
 	readerWins []watched        // one per labelled reader, in readers' order, shared by its reads of every decoy
 	removed    []watched        // one per technique, for a removal of its rule
 	sizes      map[string]int64 // per target: its size when the service last saw it, the explanation's base
+	names      []queuedName     // names inside persistence windows, sent at the next tick
 	home       string           // where the decoys lie, shown as ~
 	keyOnly    detect.Rule
 	own        detect.Rule // a record of the decoy rules made by the service's uid
@@ -475,17 +476,16 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	w, now := techniqueWindow(s.persist, technique), s.c.Now()
 	by, base := " by "+exe+" (from "+parent+")", maps.Clone(s.sizes) // only a named message moves the size base
 	if now.Sub(w.last) < spacing {
-		if slices.Contains(w.named, by) || w.tries >= maxNamed {
+		if slices.Contains(w.named, by) || w.tries >= maxNamed || len(s.names) >= namesMax {
 			w.suppressed++
 			return
 		}
+		// A name inside a window waits for the tick: the batch's other records, a decoy's read among them, are not
+		// held back by its send (Codex on #374, H1).
 		w.tries++
-		if !s.send(ctx, w.message(by+s.explain(ev, technique))) {
-			w.suppressed++ // counted for the window's end; its next write may try again, within maxNamed
-			s.sizes = base
-			return
-		}
 		w.named = append(w.named, by)
+		text := w.message(by + s.explain(ev, technique))
+		s.names = append(s.names, queuedName{w: w, by: by, text: text, base: base, after: maps.Clone(s.sizes)})
 		return
 	}
 	if s.touched(ctx, w, by+s.explain(ev, technique)) {
@@ -559,6 +559,41 @@ func (s *service) tilde(name string) string {
 
 // techniqueWindow is a technique's window: newService makes one per technique in PersistTechniques' order, then the
 // unknown technique's last.
+// queuedName is a name inside a persistence window that waits for the tick, with the size base before and after its
+// note, so a failed send gives back only the base it moved.
+type queuedName struct {
+	w           *watched
+	by, text    string
+	base, after map[string]int64
+}
+
+// namesMax bounds the names one tick sends: at 4 s a send, a batch of names holds the next batch's first alert back
+// by at most 32 s, within the 60 s of acceptance/5.toml.
+const namesMax = 8
+
+// sendNames sends the queued names. One not sent counts for its window's end, its pair may try again within maxNamed,
+// and the size base it moved goes back where no later note moved it since (Codex on #374, MED 3).
+func (s *service) sendNames(ctx context.Context) {
+	names := s.names
+	s.names = nil
+	for _, n := range names {
+		if s.send(ctx, n.text) {
+			continue
+		}
+		n.w.suppressed++
+		n.w.named = slices.DeleteFunc(n.w.named, func(b string) bool { return b == n.by })
+		for k, v := range n.after {
+			if b, ok := n.base[k]; s.sizes[k] == v && b != v {
+				if ok {
+					s.sizes[k] = b
+				} else {
+					delete(s.sizes, k)
+				}
+			}
+		}
+	}
+}
+
 func techniqueWindow(ws []watched, technique string) *watched {
 	i := slices.Index(PersistTechniques, technique)
 	if i < 0 {
@@ -742,6 +777,7 @@ func (s *service) tick(ctx context.Context) {
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
 	}
+	s.sendNames(ctx)
 	s.flush(ctx, now)
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
