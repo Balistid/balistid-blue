@@ -159,9 +159,9 @@ func Run(ctx context.Context, c Config) error {
 	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	if c.Cursor == "" {
-		s.send(ctx, "started, no cursor") // a restart of this run will not read back what it missed
+		s.send(ctx, "started, no cursor", PriorityLow) // a restart of this run will not read back what it missed
 	} else {
-		s.send(ctx, "started")
+		s.send(ctx, "started", PriorityLow)
 	}
 	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
@@ -485,7 +485,7 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 			return
 		}
 		w.tries++
-		if !s.send(ctx, w.message(by+s.explain(ev, technique))) {
+		if !s.send(ctx, w.message(by+s.explain(ev, technique)), priorityOf(w, 0, by)) {
 			w.suppressed++ // counted for the window's end; its next write may try again, within maxNamed
 			s.sizes = base
 			return
@@ -635,6 +635,18 @@ func (d *watched) message(note string) string {
 	return d.label + note
 }
 
+// priorityOf is how a message of d sounds: a read of a decoy or of a key high, a count of more times low, the rest
+// (a persistence write, a labelled reader, a gap) the default. Nothing is dropped for its priority.
+func priorityOf(d *watched, n int, note string) Priority {
+	switch {
+	case n > 0 && note == "":
+		return PriorityLow
+	case strings.HasPrefix(d.label, "decoy ") || d.label == persistLabel+"key-read":
+		return PriorityHigh
+	}
+	return PriorityDefault
+}
+
 // notify sends d's message, note and then n more reads when n is not 0, and opens its window.
 func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
 	text := d.message(note)
@@ -646,7 +658,7 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 		text += fmt.Sprintf(" %d more times", n)
 	}
 	d.last, d.suppressed, d.unsent, d.named, d.tries = now, 0, "", nil, 0
-	if !s.send(ctx, text) { // sent again at the window's end, by flush
+	if !s.send(ctx, text, priorityOf(d, n, note)) { // sent again at the window's end, by flush
 		d.suppressed = max(n, 1)
 		if note != "" {
 			d.suppressed, d.unsent = n+1, note
@@ -974,24 +986,24 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.failed = !s.post(ctx, "test passed "+t.nonce+suffix)
+		s.failed = !s.post(ctx, "test passed "+t.nonce+suffix, PriorityLow)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.failed = !s.post(ctx, "test failed "+t.nonce+" "+cause+suffix)
+	s.failed = !s.post(ctx, "test failed "+t.nonce+" "+cause+suffix, PriorityDefault)
 }
 
-// send sends text; a failure fails the next test, whose own accepted message alone clears it.
-func (s *service) send(ctx context.Context, text string) bool {
-	ok := s.post(ctx, text)
+// send sends text at p; a failure fails the next test, whose own accepted message alone clears it.
+func (s *service) send(ctx context.Context, text string, p Priority) bool {
+	ok := s.post(ctx, text, p)
 	s.failed = s.failed || !ok
 	return ok
 }
 
-// post sends text and reports whether ntfy took it.
-func (s *service) post(ctx context.Context, text string) bool {
-	if err := s.c.Send.Send(ctx, text); err != nil {
+// post sends text at p and reports whether ntfy took it.
+func (s *service) post(ctx context.Context, text string, p Priority) bool {
+	if err := s.c.Send.Send(ctx, text, p); err != nil {
 		slog.ErrorContext(ctx, "decoy: message not sent", "rule_version", ruleVersion, "text", text, "err", err)
 		return false
 	}

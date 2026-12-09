@@ -58,11 +58,12 @@ func (c *clock) add(d time.Duration) {
 // outbox keeps what was sent; while fail is set, every send fails as after the sender's last try.
 type outbox struct {
 	texts []string
+	prios []Priority
 	fail  bool
 	tries int
 }
 
-func (o *outbox) Send(ctx context.Context, text string) error {
+func (o *outbox) Send(ctx context.Context, text string, p Priority) error {
 	if ctx == nil {
 		lostCtx.Store(true)
 	}
@@ -70,7 +71,7 @@ func (o *outbox) Send(ctx context.Context, text string) error {
 	if o.fail {
 		return errors.New("no answer")
 	}
-	o.texts = append(o.texts, text)
+	o.texts, o.prios = append(o.texts, text), append(o.prios, p)
 	return nil
 }
 

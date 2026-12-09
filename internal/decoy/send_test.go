@@ -98,7 +98,7 @@ func TestNtfySendsAndTriesTransientFailuresThreeTimes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPhone(t, c.plan...)
-			err := p.sender(t).Send(t.Context(), "started")
+			err := p.sender(t).Send(t.Context(), "started", PriorityLow)
 			if (err == nil) != c.ok {
 				t.Fatalf("err %v, want ok %v", err, c.ok)
 			}
@@ -124,7 +124,7 @@ func TestNtfyStopsWithItsContext(t *testing.T) {
 	n.Backoff = []time.Duration{time.Hour, time.Hour}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if err := n.Send(ctx, "x"); !errors.Is(err, context.DeadlineExceeded) || len(p.posts()) != 1 {
+	if err := n.Send(ctx, "x", PriorityDefault); !errors.Is(err, context.DeadlineExceeded) || len(p.posts()) != 1 {
 		t.Fatalf("err %v after %d tries", err, len(p.posts()))
 	}
 }
@@ -205,7 +205,7 @@ func TestNtfyJudgesEachStatus(t *testing.T) {
 		ok          bool
 	}{{199, 1, false}, {200, 1, true}, {299, 1, true}, {300, 1, false}, {429, 3, false}, {499, 1, false}, {500, 3, false}} {
 		n, tries := answered(t, status(c.code, nil)) //nolint:bodyclose // Send closes every reply
-		if err := n.Send(t.Context(), "x"); (err == nil) != c.ok || *tries != c.tries {
+		if err := n.Send(t.Context(), "x", PriorityDefault); (err == nil) != c.ok || *tries != c.tries {
 			t.Errorf("status %d: err %v after %d tries", c.code, err, *tries)
 		}
 	}
@@ -213,16 +213,22 @@ func TestNtfyJudgesEachStatus(t *testing.T) {
 
 func TestNtfyPostsPlainTextAndReadsAReplyUpTo4KiB(t *testing.T) {
 	b := &replyBody{r: strings.NewReader(strings.Repeat("r", 8<<10))}
-	var typ string
+	var typ, prio string
 	n, _ := answered(t, func(r *http.Request) (*http.Response, error) {
-		typ = r.Header.Get("Content-Type")
+		typ, prio = r.Header.Get("Content-Type"), r.Header.Get("Priority")
 		return status(http.StatusOK, b)(r)
 	})
-	if err := n.Send(t.Context(), "x"); err != nil {
+	if err := n.Send(t.Context(), "x", PriorityHigh); err != nil {
 		t.Fatal(err)
 	}
-	if typ != "text/plain; charset=utf-8" || b.read != 4<<10 || !b.closed {
-		t.Fatalf("content type %q, %d bytes of the reply read, closed %v", typ, b.read, b.closed)
+	if typ != "text/plain; charset=utf-8" || prio != "4" || b.read != 4<<10 || !b.closed {
+		t.Fatalf("content type %q, priority %q, %d bytes of the reply read, closed %v", typ, prio, b.read, b.closed)
+	}
+	for p, want := range map[Priority]string{PriorityLow: "2", 0: "3", 9: "3"} { // out of range is the default
+		b.r, b.read = strings.NewReader("r"), 0
+		if err := n.Send(t.Context(), "x", p); err != nil || prio != want {
+			t.Fatalf("priority %d sent as %q, %v", p, prio, err)
+		}
 	}
 }
 
@@ -232,12 +238,12 @@ func TestNtfyKeepsTheCauseAndLogsEachFailedTry(t *testing.T) {
 	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
 	defer slog.SetDefault(prev)
 	n, _ := answered(t, status(http.StatusOK, nil)) //nolint:bodyclose // Send closes every reply
-	if err := n.Send(t.Context(), "x"); err != nil || logs.String() != "" {
+	if err := n.Send(t.Context(), "x", PriorityDefault); err != nil || logs.String() != "" {
 		t.Fatalf("an accepted post: %v, log %s", err, logs.String())
 	}
 	cause := errors.New("no route")
 	n, tries := answered(t, func(*http.Request) (*http.Response, error) { return nil, cause })
-	if err := n.Send(t.Context(), "x"); !errors.Is(err, cause) || *tries != 3 {
+	if err := n.Send(t.Context(), "x", PriorityDefault); !errors.Is(err, cause) || *tries != 3 {
 		t.Fatalf("a transport failure: %v after %d tries", err, *tries)
 	}
 	if got := strings.Count(logs.String(), `"msg":"decoy: post failed"`); got != 3 {
@@ -245,7 +251,7 @@ func TestNtfyKeepsTheCauseAndLogsEachFailedTry(t *testing.T) {
 	}
 	n.url = "https://a b/"
 	var host url.InvalidHostError
-	if err := n.Send(t.Context(), "x"); !errors.As(err, &host) || *tries != 3 {
+	if err := n.Send(t.Context(), "x", PriorityDefault); !errors.As(err, &host) || *tries != 3 {
 		t.Fatalf("a request that cannot be made: %v after %d tries", err, *tries)
 	}
 }
@@ -260,7 +266,7 @@ func TestNtfyWaitsItsBackoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := n.Send(t.Context(), "x"); err == nil || !slices.Equal(at, []time.Duration{0, 2 * time.Second, 12 * time.Second}) {
+		if err := n.Send(t.Context(), "x", PriorityDefault); err == nil || !slices.Equal(at, []time.Duration{0, 2 * time.Second, 12 * time.Second}) {
 			t.Fatalf("tries at %v: %v", at, err)
 		}
 	})

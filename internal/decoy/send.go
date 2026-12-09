@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,9 +17,20 @@ const NtfyURL = "https://ntfy.sh/"
 
 const maxResponse = 4 << 10
 
-// Sender posts one message to the phone.
+// Priority is ntfy's: how the phone sounds a message, never whether it is shown (Alex 2026-12-09: a phone that rings
+// for every summary gets read last).
+type Priority int
+
+// ntfy's priorities: low shows the message without a sound, high sounds it.
+const (
+	PriorityLow     Priority = 2
+	PriorityDefault Priority = 3
+	PriorityHigh    Priority = 4
+)
+
+// Sender posts one message to the phone at a priority.
 type Sender interface {
-	Send(ctx context.Context, text string) error
+	Send(ctx context.Context, text string, p Priority) error
 }
 
 // Ntfy posts to one ntfy topic over HTTPS, itself: the topic is in no process's argv or environment (ADR 0085
@@ -40,10 +52,10 @@ func NewNtfy(base, topic string, c *http.Client) (*Ntfy, error) {
 	return &Ntfy{url: base + topic, http: c, Backoff: []time.Duration{2 * time.Second, 10 * time.Second}}, nil
 }
 
-// Send posts text; every failed try is logged, and the last one's error returned.
-func (n *Ntfy) Send(ctx context.Context, text string) error {
+// Send posts text at p; every failed try is logged, and the last one's error returned.
+func (n *Ntfy) Send(ctx context.Context, text string, p Priority) error {
 	for try := 0; ; try++ {
-		transient, err := n.post(ctx, text)
+		transient, err := n.post(ctx, text, p)
 		if err == nil {
 			return nil
 		}
@@ -60,12 +72,16 @@ func (n *Ntfy) Send(ctx context.Context, text string) error {
 }
 
 // post sends text once and reports whether a failure is worth another try: no answer, 429 or 5xx.
-func (n *Ntfy) post(ctx context.Context, text string) (bool, error) {
+func (n *Ntfy) post(ctx context.Context, text string, p Priority) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, strings.NewReader(text))
 	if err != nil {
 		return false, fmt.Errorf("decoy: post request: %w", bare(err))
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	if p < PriorityLow || p > PriorityHigh {
+		p = PriorityDefault
+	}
+	req.Header.Set("Priority", strconv.Itoa(int(p)))
 	resp, err := n.http.Do(req)
 	if err != nil {
 		return ctx.Err() == nil, fmt.Errorf("decoy: post: %w", bare(err))
