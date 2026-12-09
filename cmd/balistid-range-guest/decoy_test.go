@@ -48,6 +48,23 @@ func TestDecoyReadIsTheProductsMatch(t *testing.T) {
 	}
 }
 
+// The guest runs decoyRead's four in its order: head and base64 on the decoy, a walk of its directory, head on the
+// sibling.
+func TestDecoyActionsInDecoyReadsOrder(t *testing.T) {
+	d, s := filepath.Join(decoyDir, "key-ab"), filepath.Join(decoyDir, decoySibling)
+	want := [][]string{{"/usr/bin/head", "-c", "1", d}, {"/usr/bin/base64", d}, {"/usr/bin/ls", "-laR", decoyDir},
+		{"/usr/bin/head", "-c", "1", s}}
+	got := decoyActions(d, s)
+	if len(got) != len(want) {
+		t.Fatalf("%q", got)
+	}
+	for i := range want {
+		if strings.Join(got[i], " ") != strings.Join(want[i], " ") {
+			t.Errorf("action %d: %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 // The rules are the decoy file's first, by position: too few, another rule first, or the rest not the shipped ones
 // is no pin.
 func TestDecoyRulesPinnedByPosition(t *testing.T) {

@@ -163,18 +163,23 @@ func readDecoys(ctx context.Context) (uint64, uint64, error) {
 		}
 		inos[i] = st.Ino
 	}
-	// Two reads of the decoy, a walk that lists it without opening it (stat, listing, xattrs), the sibling's read.
-	for _, argv := range [][]string{
-		{"/usr/bin/head", "-c", "1", path},
-		{"/usr/bin/base64", path},
-		{"/usr/bin/ls", "-laR", decoyDir},
-		{"/usr/bin/head", "-c", "1", sibling},
-	} {
+	for _, argv := range decoyActions(path, sibling) {
 		if err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run(); err != nil { //nolint:gosec // fixed programs, our own files
-			return 0, 0, fmt.Errorf("decoy %s: %w", filepath.Base(argv[0]), err)
+			return 0, 0, fmt.Errorf("decoy %s %s: %w", filepath.Base(argv[0]), filepath.Base(argv[len(argv)-1]), err)
 		}
 	}
 	return inos[0], inos[1], nil
+}
+
+// decoyActions are decoyRead's four, in its order: two reads of the decoy, a walk that lists it without opening it
+// (stat, listing, xattrs), the sibling's read.
+func decoyActions(path, sibling string) [][]string {
+	return [][]string{
+		{"/usr/bin/head", "-c", "1", path},
+		{"/usr/bin/base64", path},
+		{"/usr/bin/ls", "-laR", filepath.Dir(path)},
+		{"/usr/bin/head", "-c", "1", sibling},
+	}
 }
 
 // noDecoyFile refuses the decoy rules file on a boot that is not the self-test: a job or a trial runs with the
