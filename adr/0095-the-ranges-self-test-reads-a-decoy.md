@@ -24,10 +24,11 @@ first step, a draft that closes if the gate picks variant (a).
    the count are checked, never a rule's key alone, so no rule under the decoys' key hides in the pin; each of the
    first N payloads is only checked to carry the bytes `balistid-decoy`, what they watch is pinned by the generator's
    tests. The collector's pin is unchanged: in the range it reads `rules-differ`, which no fact judges.
-3. A new fact `decoy_read`, expected `caught,quiet`: before the store is read, `head` (as root: the guest's unit has
-   no User=) reads the decoy and the sibling and `ls -l` looks at the decoy; the service's matcher (`decoy.ReadRule`,
-   not its marker filter or size limit) must find head's read of the decoy and nothing for the sibling or for ls: a
-   stat, listing or xattr read of a decoy makes no record (ADR 0085, 0087).
+3. A new fact `decoy_read`, expected `caught,caught,quiet,quiet` (roadmap S4's four verdicts, 2026-12-09): before the
+   store is read, as root (the guest's unit has no User=), `head` and `base64` read the decoy, `ls -laR` walks its
+   directory and `head` reads the sibling; the service's matcher (`decoy.ReadRule`, not its marker filter or size
+   limit) must find both reads of the decoy and nothing for the walk or the sibling, each its own verdict: a stat,
+   listing or xattr read of a decoy makes no record (ADR 0085, 0087).
 
 ## Alternatives considered
 

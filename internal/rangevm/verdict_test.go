@@ -58,6 +58,9 @@ func TestSelftest(t *testing.T) {
 			"ledger_sock": "mode=0666,owner=balistid-ledger,group=balistid-ledger,job=open"}), Fail},
 		{"the job's uid in the link group", passing(map[string]string{
 			"ledger_sock": "mode=0660,owner=balistid-ledger,group=balistid-ledgerlink,job=open"}), Fail},
+		{"the decoy's second read missed", passing(map[string]string{"decoy_read": "caught,missed,quiet,quiet"}), Fail},
+		{"the walk of the decoy alarmed", passing(map[string]string{"decoy_read": "caught,caught,alarmed,quiet"}), Fail},
+		{"one read and the twins merged", passing(map[string]string{"decoy_read": "caught,quiet"}), Fail},
 		{"other kernel", passing(map[string]string{FactKernel: "7.2.8-hardened1-2-hardened"}), Unknown},
 		{"sensor wrong on another kernel", passing(map[string]string{FactKernel: "6.1.0", "canary": "missing"}), Fail},
 		{"missing kernel", passing(map[string]string{FactKernel: "-"}), Invalid},

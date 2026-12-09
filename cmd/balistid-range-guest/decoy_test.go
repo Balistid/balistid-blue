@@ -21,24 +21,28 @@ func recBy(argv0, key string, ino uint64) string {
 		`{"item":1,"name":"x","inode":%d,"dev":"00:1f","nametype":"NORMAL"}],"PROCTITLE":{"ARGV":[%q,"x"]}}`, key, ino, argv0)
 }
 
-// The decoy's read is caught by the product's match and the sibling's is quiet; a missing record, a sibling under the
-// decoy key, or an unread store says so.
+// Each of the four is its own verdict: head's and base64's reads of the decoy caught by the product's match, a walk of
+// its directory and the sibling's read quiet; a missing record, another key, another program, a walk or a sibling
+// under the decoy key, or an unread store says which.
 func TestDecoyReadIsTheProductsMatch(t *testing.T) {
-	both := rec("balistid-decoy", 11) + "\n" + rec("balistid-state", 12) + "\n"
+	head, b64 := rec("balistid-decoy", 11)+"\n", recBy("/usr/bin/base64", "balistid-decoy", 11)+"\n"
+	sibling := rec("balistid-state", 12) + "\n"
 	for label, c := range map[string]struct {
 		lines string
 		err   error
 		want  string
 	}{
-		"caught, quiet":        {both, nil, "caught,quiet"},
-		"no record":            {rec("balistid-state", 12) + "\n", nil, "missed,quiet"},
-		"another key's record": {rec("balistid-state", 11) + "\n", nil, "missed,quiet"},
-		"the sibling alarmed":  {both + rec("balistid-decoy", 12) + "\n", nil, "caught,alarmed"},
-		"ls -l alarmed":        {both + recBy("/usr/bin/ls", "balistid-decoy", 11) + "\n", nil, "caught,alarmed"},
-		"another program only": {recBy("/usr/bin/cat", "balistid-decoy", 11) + "\n", nil, "missed,quiet"},
-		"unread":               {"", errors.New("x"), "unread: "},
+		"caught, caught, quiet, quiet": {head + b64 + sibling, nil, "caught,caught,quiet,quiet"},
+		"base64's read missed":         {head + sibling, nil, "caught,missed,quiet,quiet"},
+		"head's read missed":           {b64 + sibling, nil, "missed,caught,quiet,quiet"},
+		"another key's record":         {rec("balistid-state", 11) + "\n", nil, "missed,missed,quiet,quiet"},
+		"the walk alarmed":             {head + b64 + recBy("/usr/bin/ls", "balistid-decoy", 11) + "\n", nil, "caught,caught,alarmed,quiet"},
+		"the sibling alarmed":          {head + b64 + rec("balistid-decoy", 12) + "\n", nil, "caught,caught,quiet,alarmed"},
+		"another program only":         {recBy("/usr/bin/cat", "balistid-decoy", 11) + "\n", nil, "missed,missed,quiet,quiet"},
+		"unread":                       {"", errors.New("x"), "unread: "},
 	} {
-		if got := decoyRead([]byte(c.lines), 11, 12, c.err); !strings.HasPrefix(got, c.want) {
+		got := decoyRead([]byte(c.lines), 11, 12, c.err)
+		if c.err == nil && got != c.want || c.err != nil && !strings.HasPrefix(got, c.want) {
 			t.Errorf("%s: %q, want %q", label, got, c.want)
 		}
 	}

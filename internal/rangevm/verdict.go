@@ -91,8 +91,9 @@ var expected = map[string]string{
 	"auditstat_cap_amb":   capsAuditControl,
 	"auditstat_report":    "yes",
 	"audit_rules":         "pinned",
-	// The self-test's decoy (range variant b): its read is the product's match, its sibling's is not.
-	"decoy_read":        "caught,quiet",
+	// The self-test's decoy (range variant b): head's and base64's reads are the product's match, a walk of its
+	// directory and the sibling's read are not.
+	"decoy_read":        "caught,caught,quiet,quiet",
 	"collector_canary":  "yes",
 	"ledger_anchored":   "yes",
 	"ledger_cosigned":   "yes",

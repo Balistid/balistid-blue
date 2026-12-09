@@ -102,14 +102,14 @@ func decoyRulesPinned(payloads [][]byte, n int) string {
 	return "pinned"
 }
 
-// decoyRead is "caught,quiet" when the store holds the decoy rules' match (decoy.ReadRule, the service's matcher) for
-// head's read of the decoy, and none for the sibling's read or for ls -l of the decoy: a stat, listing or xattr read
-// of a decoy must make no record (ADR 0085, 0087), or every look at the home would alarm.
+// decoyRead is "caught,caught,quiet,quiet" when the store holds the decoy rules' match (decoy.ReadRule, the service's
+// matcher) for head's and base64's reads of the decoy, none for ls -laR of its directory and none for the sibling's
+// read: a stat, listing or xattr read of a decoy must make no record (ADR 0085, 0087), or every look at the home alarms.
 func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string {
 	if readErr != nil {
 		return "unread: " + readStatus(readErr)
 	}
-	caught, quiet := "missed", "quiet"
+	head, b64, walk, sibling := "missed", "missed", "quiet", "quiet"
 	sc := bufio.NewScanner(bytes.NewReader(lines))
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for sc.Scan() {
@@ -119,15 +119,17 @@ func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string 
 		}
 		switch {
 		case decoy.ReadRule(siblingIno).Holds(ev):
-			quiet = "alarmed"
+			sibling = "alarmed"
 		case !decoy.ReadRule(decoyIno).Holds(ev):
 		case program(ev) == "ls":
-			quiet = "alarmed"
+			walk = "alarmed"
 		case program(ev) == "head":
-			caught = "caught"
+			head = "caught"
+		case program(ev) == "base64":
+			b64 = "caught"
 		}
 	}
-	return caught + "," + quiet
+	return strings.Join([]string{head, b64, walk, sibling}, ",")
 }
 
 // program is the base name of the record's process title's first argument.
@@ -141,15 +143,16 @@ func program(ev map[string]any) string {
 	return filepath.Base(a)
 }
 
-// readDecoys reads the decoy and its sibling with head (as root: the guest's unit has no User=), lists the decoy
-// with ls -l, and returns their inodes.
+// readDecoys reads the decoy with head and with base64, walks its directory with ls -laR, reads the sibling with head
+// (as root: the guest's unit has no User=), and returns the decoy's and the sibling's inodes.
 func readDecoys(ctx context.Context) (uint64, uint64, error) {
 	_, path, err := decoyRules()
 	if err != nil {
 		return 0, 0, err
 	}
+	sibling := filepath.Join(decoyDir, decoySibling)
 	var inos [2]uint64
-	for i, p := range []string{path, filepath.Join(decoyDir, decoySibling)} {
+	for i, p := range []string{path, sibling} {
 		fi, err := os.Stat(p)
 		if err != nil {
 			return 0, 0, fmt.Errorf("decoy: %w", err)
@@ -159,13 +162,17 @@ func readDecoys(ctx context.Context) (uint64, uint64, error) {
 			return 0, 0, errors.New("decoy: no inode")
 		}
 		inos[i] = st.Ino
-		if err := exec.CommandContext(ctx, "/usr/bin/head", "-c", "1", p).Run(); err != nil { //nolint:gosec // our own files
-			return 0, 0, fmt.Errorf("decoy read: %w", err)
-		}
 	}
-	// A look at the decoy that is no read: stat, the listing and its xattrs.
-	if err := exec.CommandContext(ctx, "/usr/bin/ls", "-l", path).Run(); err != nil { //nolint:gosec // our own file
-		return 0, 0, fmt.Errorf("decoy ls: %w", err)
+	// Two reads of the decoy, a walk that lists it without opening it (stat, listing, xattrs), the sibling's read.
+	for _, argv := range [][]string{
+		{"/usr/bin/head", "-c", "1", path},
+		{"/usr/bin/base64", path},
+		{"/usr/bin/ls", "-laR", decoyDir},
+		{"/usr/bin/head", "-c", "1", sibling},
+	} {
+		if err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run(); err != nil { //nolint:gosec // fixed programs, our own files
+			return 0, 0, fmt.Errorf("decoy %s: %w", filepath.Base(argv[0]), err)
+		}
 	}
 	return inos[0], inos[1], nil
 }
