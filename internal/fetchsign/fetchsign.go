@@ -124,7 +124,8 @@ func (c Config) FetchSign(ctx context.Context, runID, jobID, commit string) erro
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(strings.Split(strings.TrimSuffix(string(text), "\n"), "\n"), printed) {
+	// Bytes, not lines: the signer gets exactly the canonical MANIFEST, its final newline included.
+	if string(text) != strings.Join(printed, "\n")+"\n" {
 		return fmt.Errorf("the bundle's MANIFEST differs from the one run %s printed; not signed. Printed:\n%s", runID,
 			strings.Join(printed, "\n"))
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -298,6 +299,7 @@ func TestFetchSignRefusesBeforeSigning(t *testing.T) {
 		"a file dropped": {edit: func(f *fake) {
 			f.bundle = bundleOf(t, strings.TrimSuffix(manifest(commit), sha+"  balistid-install\n"))
 		}, want: "differs"},
+		"no final newline":               {edit: func(f *fake) { f.bundle = bundleOf(t, strings.TrimSuffix(manifest(commit), "\n")) }, want: "differs"},
 		"only the loose MANIFEST equals": {edit: func(f *fake) { f.bundle = bundleOf(t, changed); f.loose = manifest(commit) }, want: "differs"},
 		"no bundle":                      {edit: func(f *fake) { f.bundle = nil }, want: "balistid-decoy-bundle.tar: missing"},
 		"the directory is gone":          {edit: func(f *fake) { f.gone = true }, want: "open "},
@@ -330,6 +332,26 @@ func TestFetchSignRefusesBeforeSigning(t *testing.T) {
 			(label == "no bundle" || label == "not a tar") && errors.Unwrap(err) == nil {
 			t.Errorf("%s: the cause is not wrapped: %v", label, err)
 		}
+	}
+}
+
+// A short write of the signature (here the file size limit, EFBIG) is an error, not a signature.
+func TestWriteNewReportsAShortWrite(t *testing.T) {
+	signal.Ignore(syscall.SIGXFSZ)
+	t.Cleanup(func() { signal.Reset(syscall.SIGXFSZ) })
+	var old syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 1, Max: old.Max}); err != nil {
+		t.Fatal(err)
+	}
+	err := writeNew(filepath.Join(t.TempDir(), "MANIFEST.sig"), []byte("-----BEGIN SSH SIGNATURE-----\n"))
+	if rerr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); rerr != nil {
+		t.Fatal(rerr)
+	}
+	if !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("a 1-byte write passed as %v", err)
 	}
 }
 
