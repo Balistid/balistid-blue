@@ -72,6 +72,9 @@ type Config struct {
 	Cursor string
 	// Immutable reports whether a locked file has the immutable attribute: Immutable on the host.
 	Immutable func(path string) (bool, error)
+	// Locks rereads the state's locked files at each daily test, so a reinstall that left the service running is
+	// checked by its own list (Codex on #368, MED); nil keeps the list loaded at the start.
+	Locks func() ([]string, error)
 }
 
 // watched is what one message names: a decoy, a record of the decoy rules that matches none, or a gap's cause; only
@@ -854,6 +857,13 @@ func errnoName(err error) string {
 // code 0 and acts only on --create, so only this check tells a lock that never held, or was taken off, from one held.
 func (s *service) locksNotHeld() []string {
 	var causes []string
+	if s.c.Locks != nil {
+		locks, err := s.c.Locks()
+		if err != nil {
+			return []string{"locks not reread from the state"}
+		}
+		s.c.State.Locks = locks
+	}
 	for i, l := range s.c.State.Locks {
 		if s.c.Immutable == nil {
 			causes = append(causes, fmt.Sprintf("lock %d not checked", i+1))
@@ -870,14 +880,26 @@ func (s *service) locksNotHeld() []string {
 	return causes
 }
 
-// Immutable reports whether path, a link not followed, has the immutable attribute, by statx; a filesystem that does
-// not report the attribute is an error, never "not immutable".
+// Immutable reports whether path, a link not followed, is a held lock by statx: a regular file with one link and the
+// immutable attribute; a filesystem that does not report the attribute is an error, never "not immutable".
 func Immutable(path string) (bool, error) {
 	var st unix.Statx_t
 	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &st); err != nil {
 		return false, fmt.Errorf("decoy: statx: %w", err)
 	}
-	return immutableIn(st.Attributes_mask, st.Attributes)
+	return lockedIn(st.Mode, st.Nlink, st.Attributes_mask, st.Attributes)
+}
+
+// lockedIn is a held lock: a regular file with one link and the immutable bit (Codex on #368, H1). tmpfiles sets the
+// bit on whatever the path names at boot; a directory or a second link the user put there is no locked startup file.
+func lockedIn(mode uint16, nlink uint32, mask, attributes uint64) (bool, error) {
+	if mode&unix.S_IFMT != unix.S_IFREG {
+		return false, fmt.Errorf("decoy: not a regular file (mode %#o)", mode&unix.S_IFMT)
+	}
+	if nlink != 1 {
+		return false, fmt.Errorf("decoy: %d links", nlink)
+	}
+	return immutableIn(mask, attributes)
 }
 
 // immutableIn reads the immutable bit of statx's attributes, an error when the mask says it is not reported.
