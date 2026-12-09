@@ -155,12 +155,8 @@ func newUnit(t *testing.T) *unit {
 	return u
 }
 
-// record is one record and then the names it queued, as if a tick followed each record; a batch calls u.s.record.
-func (u *unit) record(t *testing.T, line string) {
-	u.s.record(t.Context(), []byte(line))
-	u.s.sendNames(t.Context())
-}
-func (u *unit) tick(t *testing.T) { u.s.tick(t.Context()) }
+func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)) }
+func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
 
 // proofs records the probe's attempt on each decoy but those numbered in skip.
 func (u *unit) proofs(t *testing.T, nonce string, skip ...int) {
