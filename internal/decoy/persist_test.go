@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The pilot's records (Balistid/balistid-blue#360, run 4) of each technique done by a script, then by the user's own
@@ -868,5 +869,26 @@ func TestPersistencePairsAreTheRecordedFields(t *testing.T) {
 	}
 	if w := techniqueWindow(u.s.persist, "rc"); w.suppressed != 0 {
 		t.Fatalf("%d counted as repeats", w.suppressed)
+	}
+}
+
+// Each message sounds by what it says (Alex 2026-12-09): a decoy's or a key's read high, a persistence write the
+// default, a count of more times and a passed test low. Every one is sent.
+func TestMessagesSoundByWhatTheySay(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat key"))
+	u.record(t, persistRec("rc", "/usr/bin/vim", "/usr/bin/zsh"))
+	u.record(t, persistRec("key-read", "/usr/bin/cat", "/usr/bin/bash"))
+	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat key")) // inside the window: counted
+	u.clock.t = u.clock.t.Add(11 * time.Minute)
+	u.tick(t) // the window's end sends its count
+	want := []Priority{PriorityHigh, PriorityDefault, PriorityHigh, PriorityLow}
+	if !slices.Equal(u.out.prios, want) {
+		t.Fatalf("priorities %v for %q, want %v", u.out.prios, u.out.texts, want)
+	}
+	u.startTest(t)
+	u.tick(t)
+	if p := u.out.prios[len(u.out.prios)-1]; p != PriorityLow || !strings.Contains(u.out.texts[len(u.out.texts)-1], "test passed") {
+		t.Fatalf("the passed test sounds %d: %q", p, u.out.texts)
 	}
 }

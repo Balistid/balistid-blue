@@ -18,7 +18,7 @@ import (
 // chanSender hands each message to a channel: Run sends from its own goroutine.
 type chanSender chan string
 
-func (c chanSender) Send(_ context.Context, text string) error {
+func (c chanSender) Send(_ context.Context, text string, _ Priority) error {
 	c <- text
 	return nil
 }
@@ -341,7 +341,7 @@ func TestRunUnreadableAtTheStartReadsBackLater(t *testing.T) {
 // failing is a Sender that ntfy never answers; it hands each try to tries.
 type failing chan string
 
-func (c failing) Send(_ context.Context, text string) error {
+func (c failing) Send(_ context.Context, text string, _ Priority) error {
 	c <- text
 	return errors.New("no answer")
 }
