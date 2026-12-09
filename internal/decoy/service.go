@@ -43,8 +43,8 @@ const (
 const (
 	// spacing is the least time between two messages for one decoy; the next carries the reads held back.
 	spacing = 10 * time.Minute
-	// maxNamed is how many programs a persistence window names after its first: the writer chooses its exe, so a
-	// flood of programs past it is counted, not sent.
+	// maxNamed is how many program and parent pairs a persistence window names after its first: the writer chooses
+	// both, so a flood past it is counted, not sent.
 	maxNamed = 3
 	// testHour is the daily test's hour, UTC, on the wall clock, so a suspend over it is caught up on resume.
 	testHour = 11
@@ -83,7 +83,7 @@ type watched struct {
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
 	unsent     string   // the note of a message ntfy did not accept, which its retry carries
-	named      []string // a persistence window's programs named since it opened; never in a label or the cursor
+	named      []string // a persistence window's program and parent pairs sent since it opened; never in a label or the cursor
 }
 
 type pending struct {
@@ -456,8 +456,8 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 
 // persisted counts a persistence record in its technique's window. Nothing passes by exe: a user's own edit alarms
 // like a planted one and is told apart only by the program and its parent the window's first message names, since a
-// process can choose both (dialogRule). A program the open window has not named gets its own message, up to maxNamed;
-// the window and its count go on.
+// process can choose both (dialogRule). A program and parent the open window has not named get their own message, up
+// to maxNamed; the window and its count go on.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	sc, _ := ev["SYSCALL"].(map[string]any)
 	exe := recordExe(ev)
@@ -469,19 +469,21 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	}
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
 	w, now := techniqueWindow(s.persist, technique), s.c.Now()
+	by := " by " + exe + " (from " + parent + ")"
 	if now.Sub(w.last) < spacing {
-		if slices.Contains(w.named, exe) || len(w.named) > maxNamed {
+		if slices.Contains(w.named, by) || len(w.named) > maxNamed {
 			w.suppressed++
 			return
 		}
-		w.named = append(w.named, exe) // only a named message moves explain's size baseline
-		if !s.send(ctx, w.message(" by "+exe+" (from "+parent+")"+s.explain(ev, technique))) {
-			w.suppressed++ // counted for the window's end
+		if !s.send(ctx, w.message(by+s.explain(ev, technique))) { // only a named message moves explain's size baseline
+			w.suppressed++ // counted for the window's end; its next write is named again
+			return
 		}
+		w.named = append(w.named, by)
 		return
 	}
-	s.touched(ctx, w, " by "+exe+" (from "+parent+")"+s.explain(ev, technique))
-	w.named = []string{exe}
+	s.touched(ctx, w, by+s.explain(ev, technique))
+	w.named = []string{by}
 }
 
 // checks is the command per technique that shows a hit on the host; a key read has none to show.

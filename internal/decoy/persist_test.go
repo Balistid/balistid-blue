@@ -128,10 +128,29 @@ func TestPersistenceAnotherProgramInsideTheWindowIsNamed(t *testing.T) {
 	u.record(t, persistRec("rc", "/tmp/e", ""))
 	u.out.fail = false
 	u.out.take()
+	u.record(t, persistRec("rc", "/tmp/e", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/e (from ?)"}) {
+		t.Fatalf("a name ntfy did not take: the next write inside the window is named: %q", got)
+	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
 	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
-		t.Fatalf("a name ntfy did not take is counted: %q", got)
+		t.Fatalf("and the write it did not take is counted: %q", got)
+	}
+}
+
+// The user's own bash opens the window; a bash a dropper spawned is another pair and is named, not counted.
+func TestPersistenceSameProgramAnotherParentIsNamed(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
+	u.record(t, persistRec("rc", "/usr/bin/bash", "/tmp/x"))
+	u.record(t, persistRec("rc", "/usr/bin/bash", "/tmp/x"))
+	want := []string{
+		"shadow: persistence rc by /usr/bin/bash (from /usr/bin/zsh)",
+		"shadow: persistence rc by /usr/bin/bash (from /tmp/x)",
+	}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
 
