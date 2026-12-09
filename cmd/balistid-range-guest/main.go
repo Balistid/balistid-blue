@@ -136,6 +136,7 @@ func run() error {
 	add("audit_rules", auditRulesWithDecoy())
 	// The S5 measurement (draft, ADR 0095): its store reads come before the canary, whose read is the one below.
 	add("freeze", freezeTrial(ctx))
+	add("freeze_escape", freezeEscape(ctx))
 
 	// The canary and the disable come back in one read of the store: each read restarts the collector.
 	canaryToken, err := token("balistid-canary-")

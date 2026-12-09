@@ -30,16 +30,16 @@ first step, a draft that closes if the gate picks variant (a).
    limit) must find both reads of the decoy and nothing for the walk or the sibling, each its own verdict: a stat,
    listing or xattr read of a decoy makes no record (ADR 0085, 0087).
 4. Draft until the S2 gate's question 7 (roadmap S5's measurement, not a mechanism): a fact `freeze`, expected
-   `frozen=5/5,thawed=5/5,refused=3/3`, run before the canary so its store reads touch no other fact. A worker as
-   balistid-job in a unit the system manager holds reads the decoy; once `decoy.ReadRule` finds it in the store,
-   `systemctl freeze` holds within 10 s (the store's delay, the range's path, is logged); the same user's three tries
-   (write cgroup.freeze, move the worker into its delegated cgroup, `systemctl thaw`) fail with the permission's
-   message; a root thaw keeps the pid and a gapless count. Not measured: leaving the unit through the user manager
-   before the touch, an agent's own uid with a session and polkit agent, the host's latency. v1 (18c0dba, 10 s from
-   the touch): `frozen=3/5`, two rounds over 10 s with the store's wait; the 10 s then moved to the store (written
-   2026-12-09 while ec400b8 ran, before its result). Result v2 (cbf99a1, read from the log by the maintainer): from
-   the touch 9.6, 8.7, 8.8, 7.8, 8.8 s, so 5/5 under 10 s, margin 0.36 s in round 1; the freeze 3-6 ms after the read
-   reached the store, the rest the store's wait; the same user refused 3/3 with the messages.
+   `frozen=5/5,thawed=5/5,refused=3/3`, run before the canary. A worker as balistid-job in a unit the system manager
+   holds reads the decoy; once `decoy.ReadRule` finds it in the store, `systemctl freeze` holds within 10 s; the same
+   user's three tries (write cgroup.freeze, move the worker into its delegated cgroup, `systemctl thaw`) fail with
+   the permission's message; a root thaw keeps the pid and a gapless count. A fact `freeze_escape`, expected (before
+   its first run) `worker=frozen,child=running,child_in=user-manager`: a child the worker starts with `systemd-run
+   --user` before its read lives in user@.service and runs on. Not measured: an agent's own uid with a session and
+   polkit agent, the host's latency. v1 (18c0dba, 10 s from the touch): `frozen=3/5`, two rounds over 10 s with the
+   store's wait; the 10 s then moved to the store (written 2026-12-09 while ec400b8 ran, before its result). v2
+   (cbf99a1): from the touch 9.6, 8.7, 8.8, 7.8, 8.8 s, so 5/5 under 10 s, margin 0.36 s in round 1; the freeze 3-6
+   ms after the read reached the store, the rest the store's wait; the same user refused 3/3 with the messages.
 
 ## Alternatives considered
 

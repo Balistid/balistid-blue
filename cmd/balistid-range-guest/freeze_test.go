@@ -82,3 +82,24 @@ func TestGaplessCount(t *testing.T) {
 		}
 	}
 }
+
+// The escape fact names each of its three observations, so a child that froze or stayed in the unit reads apart
+// from one that kept running in the user manager.
+func TestEscapeFact(t *testing.T) {
+	for _, c := range []struct {
+		w, c, in bool
+		want     string
+	}{
+		{true, true, true, "worker=frozen,child=running,child_in=user-manager"},
+		{true, false, false, "worker=frozen,child=frozen,child_in=unit"},
+		{false, true, false, "worker=running,child=running,child_in=unit"},
+		{true, false, true, "worker=frozen,child=frozen,child_in=user-manager"},
+	} {
+		if got := escapeFact(c.w, c.c, c.in); got != c.want {
+			t.Errorf("escapeFact(%v, %v, %v) = %q", c.w, c.c, c.in, got)
+		}
+	}
+	if lastLine("1\n2\n3\n") != 3 || lastLine("") != 0 {
+		t.Error("lastLine")
+	}
+}
