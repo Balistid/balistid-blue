@@ -118,6 +118,10 @@ func freezeTrial(ctx context.Context) string {
 		n, err := freezeWaitRead(ctx, ino, uid, seenN, start)
 		if err != nil {
 			hostLine(os.Stdout, "freeze: round %d: %v after %s", round, err, time.Since(start).Round(time.Millisecond))
+			if errors.Is(err, rangeguest.ErrBarrierMissing) {
+				// Another store read would stop the collector again and lose what nobody read (T25): no more reads.
+				return "error: " + err.Error()
+			}
 			continue
 		}
 		seenN = n

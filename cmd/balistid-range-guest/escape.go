@@ -21,13 +21,19 @@ const (
 	escapeDir  = "/run/balistid-freeze-escape"
 )
 
-// escapeWorker starts a counting child as a unit of the user manager, waits for its pid, reads the decoy once with
-// tail and idles. Both count and wait with shell builtins only, so no exec record keeps the store's barrier busy.
-const escapeWorker = `systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash -c ` +
-	`'exec 9<>"$1/childfifo" || exit 3; echo $$ > "$1/child"; i=0; ` +
-	`while :; do i=$((i+1)); echo "$i" >> "$1/childcount"; read -r -t 0.05 -u 9 _ || :; done' child "$1" || exit 4
-exec 9<>"$1/fifo" || exit 3; while [ ! -s "$1/child" ]; do read -r -t 0.05 -u 9 _ || :; done
+// escapeWorker starts a counting child as a unit of the user manager (retrying for 5 s while the manager's bus
+// comes up), waits for its pid, reads the decoy once with tail and idles. Both count and wait with shell builtins only, so no exec record keeps the store's barrier busy.
+const escapeWorker = `exec 9<>"$1/fifo" || exit 3; n=0
+until systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash "$1/child.sh" "$1"; do
+n=$((n+1)); [ "$n" -lt 50 ] || exit 4; read -r -t 0.1 -u 9 _ || :; done
+while [ ! -s "$1/child" ]; do read -r -t 0.05 -u 9 _ || :; done
 tail -c 1 "$2" > /dev/null; while :; do read -r -t 1 -u 9 _ || :; done`
+
+// escapeChild is the child's script, in a file: systemd-run turns "$$" on a command line into "$" (run 48374417385
+// wrote "$" as the child's pid), and a file is never expanded.
+const escapeChild = `exec 9<>"$1/childfifo" || exit 3; echo "$$" > "$1/child"; i=0
+while :; do i=$((i+1)); echo "$i" >> "$1/childcount"; read -r -t 0.05 -u 9 _ || :; done
+`
 
 // escapeFact is the fact's value: whether the worker's unit froze, whether the child kept counting, and where its
 // cgroup is.
@@ -94,6 +100,9 @@ func freezeEscape(ctx context.Context) string {
 		time.Sleep(10 * time.Millisecond)
 	}
 	child := strings.TrimSpace(readSmall(filepath.Join(escapeDir, "child")))
+	if _, err := strconv.Atoi(child); err != nil {
+		return "error: no child pid"
+	}
 	childCg := strings.TrimSpace(readSmall(filepath.Join("/proc", child, "cgroup")))
 	before := lastLine(readSmall(filepath.Join(escapeDir, "childcount")))
 	time.Sleep(time.Second)
@@ -123,6 +132,9 @@ func escapeSetup(path string, uid int) error {
 		if err != nil {
 			return fmt.Errorf("escape %s: %w", f, err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(escapeDir, "child.sh"), []byte(escapeChild), 0o644); err != nil { //nolint:gosec // the child runs it
+		return fmt.Errorf("escape child script: %w", err)
 	}
 	if err := os.Chmod(decoyDir, 0o711); err != nil { //nolint:gosec // the worker traverses it, for the trial only
 		return fmt.Errorf("decoy dir: %w", err)

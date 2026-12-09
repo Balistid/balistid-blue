@@ -62,6 +62,8 @@ func TestSelftest(t *testing.T) {
 		{"the walk of the decoy alarmed", passing(map[string]string{"decoy_read": "caught,caught,alarmed,quiet"}), Fail},
 		{"the same user undid a freeze", passing(map[string]string{"freeze": "frozen=5/5,thawed=5/5,refused=2/3"}), Fail},
 		{"a freeze slower than 10 s", passing(map[string]string{"freeze": "frozen=4/5,thawed=5/5,refused=3/3"}), Fail},
+		{"a child frozen with its worker", passing(map[string]string{"freeze_escape": "worker=frozen,child=frozen,child_in=unit"}), Fail},
+		{"an escape that did not run", passing(map[string]string{"freeze_escape": "error: no child pid"}), Fail},
 		{"the old two-verdict form", passing(map[string]string{"decoy_read": "caught,quiet"}), Fail},
 		{"a fifth verdict", passing(map[string]string{"decoy_read": "caught,caught,quiet,quiet,quiet"}), Fail},
 		{"other kernel", passing(map[string]string{FactKernel: "7.2.8-hardened1-2-hardened"}), Unknown},

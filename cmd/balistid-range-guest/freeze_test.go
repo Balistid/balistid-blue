@@ -99,6 +99,10 @@ func TestEscapeFact(t *testing.T) {
 			t.Errorf("escapeFact(%v, %v, %v) = %q", c.w, c.c, c.in, got)
 		}
 	}
+	// A command line goes through systemd's expansion, which turns "$$" into "$": the pid comes from a file.
+	if strings.Contains(escapeWorker, "$$") || !strings.Contains(escapeChild, `echo "$$" > "$1/child"`) {
+		t.Error("the child's pid must be written by its own script file")
+	}
 	if lastLine("1\n2\n3\n") != 3 || lastLine("") != 0 {
 		t.Error("lastLine")
 	}
