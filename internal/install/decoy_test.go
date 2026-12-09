@@ -195,7 +195,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	want[filepath.Join(h.cfg.Root, decoyDir)] = entryOf(fs.ModeDir|0o750, s.uid, s.gid, nil)
 	files := decoyFiles(h.key.signers)
-	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-decoy.service": 0o644, "sysusers.conf": 0o644,
+	modes := map[string]fs.FileMode{"balistid-decoy": 0o755, "balistid-fetch-sign": 0o755, "balistid-decoy.service": 0o644, "sysusers.conf": 0o644,
 		"tmpfiles.conf": 0o644, signersName: 0o644, "balistid-install": 0o755}
 	for _, f := range decoyTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(modes[f.name], s.uid, s.gid, files[f.name])

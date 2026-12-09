@@ -28,7 +28,7 @@ from pathlib import Path
 R9_FROM = 88
 LEGACY_MAX = 32
 EXISTING_TOOL = re.compile(rb"^- Existing tool: (none found \(searched: [^)]+\)|\S.* https?://\S+: \S.*)$", re.M)
-NEW_PACKAGES: dict[str, int] = {}
+NEW_PACKAGES: dict[str, int] = {"cmd/balistid-fetch-sign": 100, "internal/fetchsign": 100}
 LEGACY_PACKAGES: dict[str, int] = {
     "cmd/balistid": 48, "cmd/balistid-auditstat": 38, "cmd/balistid-collector": 16, "cmd/balistid-decoy": 85,
     "cmd/balistid-install": 53, "cmd/balistid-lab": 77, "cmd/balistid-ledger": 27,

@@ -28,9 +28,11 @@ import (
 	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
-// decoyTable is the decoy component (ADR 0085, 0087) in the order it is written; the installer goes last.
+// decoyTable is the decoy component (ADR 0085, 0087; balistid-fetch-sign is the maintainer's, ADR 0100) in the order it
+// is written; the installer goes last.
 var decoyTable = []target{
 	{"balistid-decoy", "usr/local/lib/balistid/balistid-decoy", 0o755},
+	{"balistid-fetch-sign", "usr/local/lib/balistid/balistid-fetch-sign", 0o755},
 	{"balistid-decoy.service", "etc/systemd/system/balistid-decoy.service", 0o644},
 	{"sysusers.conf", "etc/sysusers.d/balistid-decoy.conf", 0o644},
 	{"tmpfiles.conf", "etc/tmpfiles.d/balistid-decoy.conf", 0o644},
