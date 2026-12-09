@@ -908,3 +908,19 @@ func TestNamesInAWindowDoNotDelayAnAlert(t *testing.T) {
 	}
 	t.Fatalf("no alert for the decoy's read: %q", slow.texts)
 }
+
+// Two programs whose shown paths are cut alike are two pairs (Codex on #374, MED 4): both are named, none is counted
+// as a repeat of the other.
+func TestPersistencePairsAreTheRecordedFields(t *testing.T) {
+	u := newUnit(t)
+	long := "/opt/" + strings.Repeat("x", maxShown)
+	u.record(t, persistRec("rc", "/usr/bin/vim", "/usr/bin/zsh"))
+	u.record(t, persistRec("rc", long+"/a", "/usr/bin/zsh"))
+	u.record(t, persistRec("rc", long+"/b", "/usr/bin/zsh"))
+	if got := u.out.take(); len(got) != 3 {
+		t.Fatalf("got %q, want the first and both programs named", got)
+	}
+	if w := techniqueWindow(u.s.persist, "rc"); w.suppressed != 0 {
+		t.Fatalf("%d counted as repeats", w.suppressed)
+	}
+}
