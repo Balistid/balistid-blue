@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The pilot's records (Balistid/balistid-blue#360, run 4) of each technique done by a script, then by the user's own
@@ -853,4 +855,56 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+}
+
+// slowSender takes 4 s of the unit's clock per message, as a slow ntfy does, and keeps when each text went out.
+type slowSender struct {
+	c     *clock
+	texts []string
+	at    []time.Time
+}
+
+func (s *slowSender) Send(_ context.Context, text string) error {
+	s.c.mu.Lock()
+	s.c.t = s.c.t.Add(4 * time.Second)
+	now := s.c.t
+	s.c.mu.Unlock()
+	s.texts, s.at = append(s.texts, text), append(s.at, now)
+	return nil
+}
+
+// A burst of persistence writes by several programs never holds back an unrelated alert past the 60 s of
+// acceptance/5.toml (Codex on #374, H1): the names inside a window wait for the tick, the read of a decoy in the same
+// batch goes out first.
+func TestNamesInAWindowDoNotDelayAnAlert(t *testing.T) {
+	u := newUnit(t)
+	slow := &slowSender{c: u.clock}
+	u.s.c.Send = slow
+	start := u.clock.Now()
+	for _, technique := range []string{"rc", "unit", "autostart", "authorized-keys"} {
+		for i := range 4 {
+			u.s.record(t.Context(), []byte(persistRec(technique, fmt.Sprintf("/usr/bin/w%d", i), "/usr/bin/bash")))
+		}
+	}
+	u.s.record(t.Context(), []byte(opened(t, u.f.st.Decoys[0].Path, "cat key")))
+	u.tick(t)
+	if n := len(slow.texts); n != 4+1+namesMax {
+		t.Fatalf("%d messages, want 4 first, the read, %d names after it: %q", n, namesMax, slow.texts)
+	}
+	held := 0
+	for _, w := range u.s.persist {
+		held += w.suppressed
+	}
+	if held != 12-namesMax { // the names over the queue's cap count for their windows' ends
+		t.Fatalf("%d names held for the windows' ends, want %d", held, 12-namesMax)
+	}
+	for i, text := range slow.texts {
+		if !strings.HasPrefix(text, "shadow: ") {
+			if d := slow.at[i].Sub(start); d > 60*time.Second {
+				t.Fatalf("the decoy's read went out %s after the batch: %q", d, text)
+			}
+			return
+		}
+	}
+	t.Fatalf("no alert for the decoy's read: %q", slow.texts)
 }
