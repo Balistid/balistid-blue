@@ -29,6 +29,11 @@ first step, a draft that closes if the gate picks variant (a).
    directory and `head` reads the sibling; the service's matcher (`decoy.ReadRule`, not its marker filter or size
    limit) must find both reads of the decoy and nothing for the walk or the sibling, each its own verdict: a stat,
    listing or xattr read of a decoy makes no record (ADR 0085, 0087).
+4. Draft until the S2 gate's question 7 (roadmap S5's measurement, not a mechanism): a fact `freeze`, expected
+   `frozen=5/5,thawed=5/5,refused=3/3`. A worker as balistid-job in a unit the system manager holds reads the decoy;
+   the guest finds the read with `decoy.ReadRule` in the store, runs `systemctl freeze` within 10 s, the same user's
+   three attempts (write cgroup.freeze, leave through cgroup.procs, `systemctl thaw`) fail, and a root thaw keeps the
+   pid and a gapless count. The time includes the range's collector path, not the host service's.
 
 ## Alternatives considered
 

@@ -93,7 +93,10 @@ var expected = map[string]string{
 	"audit_rules":         "pinned",
 	// The self-test's decoy (range variant b): head's and base64's reads are the product's match, a walk of its
 	// directory and the sibling's read are not.
-	"decoy_read":        "caught,caught,quiet,quiet",
+	"decoy_read": "caught,caught,quiet,quiet",
+	// The S5 measurement (draft): a worker's unit frozen within 10 s of its decoy read in 5 of 5 rounds, thawed by root
+	// with the same pid and a gapless count, and the same user's three attempts to undo the freeze refused.
+	"freeze":            "frozen=5/5,thawed=5/5,refused=3/3",
 	"collector_canary":  "yes",
 	"ledger_anchored":   "yes",
 	"ledger_cosigned":   "yes",
