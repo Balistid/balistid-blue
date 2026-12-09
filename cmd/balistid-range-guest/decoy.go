@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/Balistid/balistid-blue/internal/auditstat"
 	"github.com/Balistid/balistid-blue/internal/decoy"
@@ -153,15 +152,9 @@ func readDecoys(ctx context.Context) (uint64, uint64, error) {
 	sibling := filepath.Join(decoyDir, decoySibling)
 	var inos [2]uint64
 	for i, p := range []string{path, sibling} {
-		fi, err := os.Stat(p)
-		if err != nil {
-			return 0, 0, fmt.Errorf("decoy: %w", err)
+		if inos[i], err = inode(p); err != nil {
+			return 0, 0, err
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok {
-			return 0, 0, errors.New("decoy: no inode")
-		}
-		inos[i] = st.Ino
 	}
 	for _, argv := range decoyActions(path, sibling) {
 		if err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run(); err != nil { //nolint:gosec // fixed programs, our own files

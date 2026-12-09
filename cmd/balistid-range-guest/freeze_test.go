@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,50 @@ func TestFreezeMatchesTheWorkersDecoyReads(t *testing.T) {
 		strings.Replace(recUID(11, 7), "balistid-decoy", "balistid-state", 1) + "\nnot json\n"
 	if n := freezeMatches([]byte(lines), 11, 7); n != 2 {
 		t.Fatalf("%d matches, want 2 (root's read, another inode and another key are not the worker's)", n)
+	}
+}
+
+// An attempt counts as refused only with its permission's own message, a failed exit, the worker still frozen and
+// still in the unit; a missing tool, a read-only file or an emptied cgroup is no refusal.
+func TestFreezeUndoRefusedOnlyByPermission(t *testing.T) {
+	exitErr := exec.CommandContext(t.Context(), "/bin/false").Run()
+	write := freezeUndos("/sys/fs/cgroup/system.slice/x", "7")[0]
+	thaw := freezeUndos("/sys/fs/cgroup/system.slice/x", "7")[2]
+	for label, c := range map[string]struct {
+		u              undo
+		stderr         string
+		err            error
+		frozen, inUnit bool
+		want           bool
+	}{
+		"permission denied":         {write, "bash: cgroup.freeze: Permission denied", exitErr, true, true, true},
+		"polkit refused":            {thaw, "Failed to thaw unit: Access denied", exitErr, true, true, true},
+		"read-only file system":     {write, "bash: cgroup.freeze: Read-only file system", exitErr, true, true, false},
+		"command not found":         {thaw, "bash: systemctl: command not found", exitErr, true, true, false},
+		"refused but thawed":        {write, "Permission denied", exitErr, false, true, false},
+		"refused but left the unit": {write, "Permission denied", exitErr, true, false, false},
+		"no error":                  {write, "Permission denied", nil, true, true, false},
+	} {
+		if got := undoRefused(c.u, c.stderr, c.err, c.frozen, c.inUnit); got != c.want {
+			t.Errorf("%s: %v, want %v", label, got, c.want)
+		}
+	}
+}
+
+// Thawed counts out of the rounds that froze, and the same user's attempts read "untried" when none froze.
+func TestFreezeFact(t *testing.T) {
+	for _, c := range []struct {
+		frozen, thawed, refused, tried int
+		want                           string
+	}{
+		{5, 5, 3, 3, "frozen=5/5,thawed=5/5,refused=3/3"},
+		{4, 4, 3, 3, "frozen=4/5,thawed=4/4,refused=3/3"},
+		{0, 0, 0, 0, "frozen=0/5,thawed=0/0,refused=untried"},
+		{5, 5, 2, 3, "frozen=5/5,thawed=5/5,refused=2/3"},
+	} {
+		if got := freezeFact(c.frozen, c.thawed, c.refused, c.tried); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
 	}
 }
 

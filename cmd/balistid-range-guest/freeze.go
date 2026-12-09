@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,20 +18,21 @@ import (
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
 	"github.com/Balistid/balistid-blue/internal/detect"
+	"github.com/Balistid/balistid-blue/internal/rangeguest"
 	"github.com/Balistid/balistid-blue/internal/unixsock"
 )
 
 // The S5 measurement (roadmap S5, a draft until the S2 gate's question 7): a stand-in worker as the unprivileged
-// balistid-job user, in a unit the system manager holds, touches the self-test's decoy; the guest finds the read in
-// the store with the decoy service's matcher and freezes the unit with systemctl. It measures whether that freeze
-// holds against other processes of the same user and whether a root thaw loses no work. The time includes the
-// range's collector path, not the host service's.
+// balistid-job user, in a unit the system manager holds, reads the self-test's decoy; the guest finds the read in the
+// store with the decoy service's matcher and freezes the unit with systemctl. It measures whether that freeze holds
+// against other processes of the same user and whether a root thaw loses no work. The 10 s run from the read's arrival
+// in the store; the store's own delay is the range's collector path, not the host service's, and is only logged.
 const (
 	freezeUnit   = "balistid-freeze-trial.service"
 	freezeDir    = "/run/balistid-freeze-trial"
 	freezeRounds = 5
 	freezeWithin = 10 * time.Second
-	freezeTries  = 3 // the same user's attempts to undo it
+	freezeSeen   = 30 * time.Second // how long a round waits for the worker's read in the store
 )
 
 // freezeWorker counts into count with shell builtins only, so it adds no exec record and the store's barrier sees
@@ -39,8 +41,42 @@ const freezeWorker = `exec 9<>"$1/fifo" || exit 3; i=0; r=0
 while :; do i=$((i+1)); echo "$i" >> "$1/count"; read -r n < "$1/round"
 if [ "$n" != "$r" ]; then r=$n; tail -c 1 "$2" > /dev/null; fi; read -r -t 0.05 -u 9 _ || :; done`
 
-// freezeTrial runs the rounds and returns the fact `freeze`: rounds frozen within freezeWithin of the touch, rounds
-// thawed by root with the same pid and a gapless count, and the same user's refused attempts.
+// undo is one attempt by the same user, from a process outside the unit, to end the freeze, and the refusal that
+// counts: the permission's own message, so a missing tool or file is no refusal.
+type undo struct {
+	shell   string
+	refusal []string
+}
+
+// freezeUndos are the same user's attempts: write the unit's cgroup.freeze; move the worker into the attempt's own
+// delegated cgroup, which only the common ancestor's cgroup.procs can refuse; and systemctl thaw.
+func freezeUndos(cg, pid string) []undo {
+	return []undo{
+		{"echo 0 > " + filepath.Join(cg, "cgroup.freeze"), []string{"Permission denied"}},
+		{`read -r l < /proc/self/cgroup; echo ` + pid + ` > "/sys/fs/cgroup${l#0::}/cgroup.procs"`, []string{"Permission denied"}},
+		{"systemctl thaw " + freezeUnit, []string{"Access denied", "Interactive authentication required"}},
+	}
+}
+
+// undoRefused reports whether an attempt failed with its permission refusal and left the worker frozen in the unit.
+func undoRefused(u undo, stderr string, err error, frozen, inUnit bool) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && frozen && inUnit && slices.ContainsFunc(u.refusal, func(r string) bool {
+		return strings.Contains(stderr, r)
+	})
+}
+
+// freezeFact is the fact's value: rounds frozen within freezeWithin, rounds thawed out of those frozen, and the
+// same user's refused attempts out of those tried, "untried" when no round froze.
+func freezeFact(frozen, thawed, refusedN, tried int) string {
+	r := "untried"
+	if tried > 0 {
+		r = fmt.Sprintf("%d/%d", refusedN, tried)
+	}
+	return fmt.Sprintf("frozen=%d/%d,thawed=%d/%d,refused=%s", frozen, freezeRounds, thawed, frozen, r)
+}
+
+// freezeTrial runs the rounds and returns the fact `freeze`.
 func freezeTrial(ctx context.Context) string {
 	_, path, err := decoyRules()
 	if err != nil {
@@ -58,6 +94,7 @@ func freezeTrial(ctx context.Context) string {
 	if err := freezeSetup(path, uid); err != nil {
 		return "error: " + err.Error()
 	}
+	began := time.Now()
 	hostLine(os.Stdout, "freeze: %s; kernel %s", firstLine(output(ctx, "/usr/bin/systemctl", "--version")),
 		strings.TrimSpace(output(ctx, "/usr/bin/uname", "-r")))
 	if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--unit="+freezeUnit, //nolint:gosec // fixed argv
@@ -66,46 +103,50 @@ func freezeTrial(ctx context.Context) string {
 		return "error: worker: " + err.Error()
 	}
 	defer exec.CommandContext(context.WithoutCancel(ctx), "/usr/bin/systemctl", "stop", freezeUnit).Run() //nolint:errcheck // best effort
+	time.Sleep(500 * time.Millisecond)
 	pid := unitValue(ctx, "MainPID")
+	if pid == "" || pid == "0" || unitValue(ctx, "ActiveState") != "active" {
+		return "error: worker not running"
+	}
 	cg := filepath.Join("/sys/fs/cgroup", unitValue(ctx, "ControlGroup"))
-	frozen, thawed, refused := 0, 0, 0
+	frozen, thawed, refusedN, tried, seenN := 0, 0, 0, 0, 0
 	for round := 1; round <= freezeRounds; round++ {
-		base := -1
-		if lines, err := laurelLines(ctx, selfTestLines); err == nil {
-			base = freezeMatches(lines, ino, uid)
-		}
 		start := time.Now()
 		if err := os.WriteFile(filepath.Join(freezeDir, "round"), []byte(strconv.Itoa(round)+"\n"), 0o644); err != nil { //nolint:gosec // the worker reads it
 			return "error: round: " + err.Error()
 		}
-		seen := false
-		for !seen && base >= 0 && ctx.Err() == nil && time.Since(start) < 2*freezeWithin {
-			lines, err := laurelLines(ctx, selfTestLines)
-			if seen = err == nil && freezeMatches(lines, ino, uid) > base; !seen {
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
-		if !seen {
-			hostLine(os.Stdout, "freeze: round %d: no read of the decoy by uid %d in the store", round, uid)
+		n, err := freezeWaitRead(ctx, ino, uid, seenN, start)
+		if err != nil {
+			hostLine(os.Stdout, "freeze: round %d: %v after %s", round, err, time.Since(start).Round(time.Millisecond))
 			continue
 		}
+		seenN = n
+		seen := time.Now()
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "freeze", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl freeze: %v", round, err)
 			continue
 		}
-		for !isFrozen(cg) && time.Since(start) < 2*freezeWithin {
+		for !isFrozen(cg) && time.Since(seen) < freezeWithin {
 			time.Sleep(10 * time.Millisecond)
 		}
-		took := time.Since(start)
+		took := time.Since(seen)
 		before := lastCount()
 		time.Sleep(time.Second)
-		still := isFrozen(cg) && lastCount() == before
-		hostLine(os.Stdout, "freeze: round %d: frozen %v after %s", round, still, took.Round(time.Millisecond))
-		if still && took <= freezeWithin {
-			frozen++
+		held := isFrozen(cg) && lastCount() == before
+		hostLine(os.Stdout, "freeze: round %d: store had the read after %s, frozen %v %s later", round,
+			seen.Sub(start).Round(time.Millisecond), held, took.Round(time.Millisecond))
+		if !held || took > freezeWithin {
+			_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "thaw", freezeUnit).Run()
+			continue
 		}
-		if round == 1 {
-			refused = sameUserUndo(ctx, cg, pid)
+		frozen++
+		if tried == 0 {
+			for _, u := range freezeUndos(cg, pid) {
+				tried++
+				if freezeUndo(ctx, u, cg, pid) {
+					refusedN++
+				}
+			}
 		}
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "thaw", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl thaw: %v", round, err)
@@ -116,30 +157,37 @@ func freezeTrial(ctx context.Context) string {
 			thawed++
 		}
 	}
-	return fmt.Sprintf("frozen=%d/%d,thawed=%d/%d,refused=%d/%d", frozen, freezeRounds, thawed, freezeRounds, refused, freezeTries)
+	hostLine(os.Stdout, "freeze: trial took %s", time.Since(began).Round(time.Second))
+	return freezeFact(frozen, thawed, refusedN, tried)
 }
 
-// sameUserUndo is how many of the same user's attempts to undo the freeze fail and leave the unit frozen: write its
-// cgroup.freeze, move the worker out through the root cgroup's procs, and systemctl thaw, each from a process of
-// balistid-job outside the unit. Only the attempt's own failure (exit 42) counts, not a failed start of its unit.
-func sameUserUndo(ctx context.Context, cg, pid string) int {
-	attempts := []string{
-		"echo 0 > " + filepath.Join(cg, "cgroup.freeze"),
-		"echo " + pid + " > /sys/fs/cgroup/cgroup.procs",
-		"systemctl thaw " + freezeUnit,
-	}
-	refused := 0
-	for _, a := range attempts {
-		err := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", //nolint:gosec // fixed argv
-			"-p", "User=balistid-job", "--", "/usr/bin/bash", "-c", a+" || exit 42").Run()
-		var exit *exec.ExitError
-		ok := errors.As(err, &exit) && exit.ExitCode() == 42 && isFrozen(cg)
-		hostLine(os.Stdout, "freeze: same user %q: refused %v (%v)", a, ok, err)
-		if ok {
-			refused++
+// freezeWaitRead waits for more than seen reads of the decoy by uid in the store. A missing barrier ends the wait:
+// a second collector stop after one loses what Laurel sent and nobody read (rangeguest's barrier, T25).
+func freezeWaitRead(ctx context.Context, ino uint64, uid, seen int, start time.Time) (int, error) {
+	for time.Since(start) < freezeSeen {
+		lines, err := laurelLines(ctx, selfTestLines)
+		if errors.Is(err, rangeguest.ErrBarrierMissing) {
+			return 0, fmt.Errorf("store read: %w", err)
 		}
+		if n := freezeMatches(lines, ino, uid); err == nil && n > seen {
+			return n, nil
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return refused
+	return 0, fmt.Errorf("no read of the decoy by uid %d in the store", uid)
+}
+
+// freezeUndo runs one attempt as balistid-job in its own delegated unit and reports whether it was refused.
+func freezeUndo(ctx context.Context, u undo, cg, pid string) bool {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", //nolint:gosec // fixed argv
+		"-p", "User=balistid-job", "-p", "Delegate=yes", "--", "/usr/bin/bash", "-c", u.shell)
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	procs, _ := os.ReadFile(filepath.Join(cg, "cgroup.procs")) //nolint:gosec // the unit's own cgroup
+	ok := undoRefused(u, stderr.String(), err, isFrozen(cg), slices.Contains(strings.Fields(string(procs)), pid))
+	hostLine(os.Stdout, "freeze: same user %q: refused %v (%v: %s)", u.shell, ok, err, strings.TrimSpace(stderr.String()))
+	return ok
 }
 
 // freezeMatches counts the store's records the decoy service's matcher holds for the decoy by uid.
@@ -179,17 +227,20 @@ func freezeSetup(path string, uid int) error {
 	if err := os.WriteFile(filepath.Join(freezeDir, "round"), []byte("0\n"), 0o644); err != nil { //nolint:gosec // the worker reads it
 		return fmt.Errorf("freeze round: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(freezeDir, "count"), nil, 0o644); err != nil { //nolint:gosec // the worker appends to it
-		return fmt.Errorf("freeze count: %w", err)
-	}
-	if err := os.Chown(filepath.Join(freezeDir, "count"), uid, -1); err != nil {
-		return fmt.Errorf("freeze count: %w", err)
-	}
-	if err := syscall.Mkfifo(filepath.Join(freezeDir, "fifo"), 0o600); err != nil {
-		return fmt.Errorf("freeze fifo: %w", err)
-	}
-	if err := os.Chown(filepath.Join(freezeDir, "fifo"), uid, -1); err != nil {
-		return fmt.Errorf("freeze fifo: %w", err)
+	for _, f := range []string{"count", "fifo"} {
+		name := filepath.Join(freezeDir, f)
+		var err error
+		if f == "fifo" {
+			err = syscall.Mkfifo(name, 0o600)
+		} else {
+			err = os.WriteFile(name, nil, 0o600)
+		}
+		if err == nil {
+			err = os.Chown(name, uid, -1)
+		}
+		if err != nil {
+			return fmt.Errorf("freeze %s: %w", f, err)
+		}
 	}
 	if err := os.Chmod(decoyDir, 0o711); err != nil { //nolint:gosec // the worker traverses it, for the trial only
 		return fmt.Errorf("decoy dir: %w", err)
@@ -222,6 +273,7 @@ func lastCount() int {
 	return n
 }
 
+// inode is the file's inode number.
 func inode(path string) (uint64, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -229,7 +281,7 @@ func inode(path string) (uint64, error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, fmt.Errorf("decoy: no inode")
+		return 0, errors.New("decoy: no inode")
 	}
 	return st.Ino, nil
 }

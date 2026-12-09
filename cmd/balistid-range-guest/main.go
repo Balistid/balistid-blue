@@ -134,6 +134,8 @@ func run() error {
 	add("auditstat_cap_amb", amb)
 	add("auditstat_report", auditstatReport(ctx))
 	add("audit_rules", auditRulesWithDecoy())
+	// The S5 measurement (draft, ADR 0095): its store reads come before the canary, whose read is the one below.
+	add("freeze", freezeTrial(ctx))
 
 	// The canary and the disable come back in one read of the store: each read restarts the collector.
 	canaryToken, err := token("balistid-canary-")
@@ -141,8 +143,6 @@ func run() error {
 		return fmt.Errorf("canary: %w", err)
 	}
 	canaryErr := exec.CommandContext(ctx, "/usr/bin/true", canaryToken).Run() //nolint:gosec // our own random token
-	// The S5 measurement: a worker's decoy read found in the store, its unit frozen and thawed (draft, ADR 0095).
-	add("freeze", freezeTrial(ctx))
 	// Root covering its tracks (ADR 0061), before the read.
 	tracks := coverTracks(ctx)
 	// The decoy and its sibling read by a plain process before the store's one read (range variant b).

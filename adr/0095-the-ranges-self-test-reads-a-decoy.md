@@ -30,10 +30,12 @@ first step, a draft that closes if the gate picks variant (a).
    limit) must find both reads of the decoy and nothing for the walk or the sibling, each its own verdict: a stat,
    listing or xattr read of a decoy makes no record (ADR 0085, 0087).
 4. Draft until the S2 gate's question 7 (roadmap S5's measurement, not a mechanism): a fact `freeze`, expected
-   `frozen=5/5,thawed=5/5,refused=3/3`. A worker as balistid-job in a unit the system manager holds reads the decoy;
-   the guest finds the read with `decoy.ReadRule` in the store, runs `systemctl freeze` within 10 s, the same user's
-   three attempts (write cgroup.freeze, leave through cgroup.procs, `systemctl thaw`) fail, and a root thaw keeps the
-   pid and a gapless count. The time includes the range's collector path, not the host service's.
+   `frozen=5/5,thawed=5/5,refused=3/3`, run before the canary so its store reads touch no other fact. A worker as
+   balistid-job in a unit the system manager holds reads the decoy; once `decoy.ReadRule` finds the read in the store,
+   `systemctl freeze` holds within 10 s (the store's own delay is logged, it is the range's path, not the host's); the
+   same user's three attempts (write cgroup.freeze, move the worker into its own delegated cgroup, `systemctl thaw`)
+   fail with the permission's message; a root thaw keeps the pid and a gapless count. Not measured: an agent that
+   leaves its unit through the user manager before the touch, and an agent's own uid with a session and polkit agent.
 
 ## Alternatives considered
 
