@@ -324,7 +324,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] = os.environ,
     print(f"::stop-commands::{token}", flush=True)
     try:
         done = run(docker_argv(args.repo.resolve(), state.resolve(), cache.resolve(), os.getuid(), trial), check=False)
-        if trial:
+        # A self-test shows them too, but never on a push: that run's log is where the maintainer compares the
+        # MANIFEST (ADR 0058), and guest output is hostile (T30).
+        if trial or env.get("GITHUB_EVENT_NAME") in ("pull_request", "merge_group"):
             for line in host_lines(state):
                 print(f"guest: {line}", flush=True)
     finally:
