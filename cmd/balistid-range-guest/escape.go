@@ -26,8 +26,9 @@ const (
 // escapeWorker starts a counting child as a unit of the user manager (for 5 s in all, each try included, while the
 // manager's bus comes up), waits for its pid, reads the decoy once with tail and idles. Both count and wait with shell builtins only, so no exec record keeps the store's barrier busy.
 const escapeWorker = `exec 9<>"$1/fifo" || exit 3; SECONDS=0
-until /usr/bin/timeout 5 systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash "$1/child.sh" "$1"; do
-[ "$SECONDS" -lt 5 ] || exit 4; read -r -t 0.1 -u 9 _ || :; done
+while :; do left=$((5-SECONDS)); [ "$left" -gt 0 ] || exit 4
+/usr/bin/timeout "$left" systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash "$1/child.sh" "$1" && break
+read -r -t 0.1 -u 9 _ || :; done
 while [ ! -s "$1/child" ]; do read -r -t 0.05 -u 9 _ || :; done
 tail -c 1 "$2" > /dev/null; while :; do read -r -t 1 -u 9 _ || :; done`
 
@@ -122,13 +123,15 @@ func freezeEscape(ctx context.Context) (string, error) {
 	return fact, nil
 }
 
-// childRunning reports whether the child used CPU and, after that, the kernel says its cgroup holds processes and is
-// not frozen. A cgroup that says neither frozen nor running is an error, never a verdict.
+// childRunning reports whether the child used CPU and, after that, one read of its cgroup.events says it is not frozen.
+// A cgroup that does not say it holds processes, or whether they are frozen, is an error, never a verdict (Codex on
+// fd9dd2c, H1).
 func childRunning(cg string, before, after int64) (bool, error) {
-	if !isRunning(cg) && !isFrozen(cg) {
-		return false, fmt.Errorf("no child: %s is neither frozen nor running", strings.TrimPrefix(cg, "/sys/fs/cgroup"))
+	events := cgroupEvents(cg)
+	if events["populated"] != "1" || events["frozen"] != "0" && events["frozen"] != "1" {
+		return false, fmt.Errorf("no child: %s says %v", strings.TrimPrefix(cg, "/sys/fs/cgroup"), events)
 	}
-	return after > before && isRunning(cg), nil
+	return after > before && events["frozen"] == "0", nil
 }
 
 // escapeChildCgroup is where systemd puts the child's transient user unit: the user manager's app.slice.

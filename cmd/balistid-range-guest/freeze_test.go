@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestGaplessCount(t *testing.T) {
 		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := gapless(name); got != want {
+		if got := gapless(name, countMax); got != want {
 			t.Errorf("%q: %v, want %v", body, got, want)
 		}
 	}
@@ -127,15 +128,12 @@ func TestEscapeReadsKernelStateAndCapsCounts(t *testing.T) {
 		t.Fatal("no cpu.stat read as usage")
 	}
 	big := filepath.Join(d, "count")
-	var b strings.Builder // 1, 2, 3, … past the cap: only its size refuses it
-	for i := 1; b.Len() <= countMax; i++ {
-		b.WriteString(strconv.Itoa(i) + "\n")
-	}
-	if err := os.WriteFile(big, []byte(b.String()), 0o600); err != nil {
+	if err := os.WriteFile(big, []byte("1\n2\n3\n4\n5\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(readCapped(big, 10)) != 10 || gapless(big) {
-		t.Fatal("an oversized count file passed")
+	// Cut at 6 bytes the file reads 1, 2, 3 without a gap: only the cut itself refuses it.
+	if len(readCapped(big, 6)) != 6 || gapless(big, 6) || !gapless(big, 11) {
+		t.Fatal("an oversized count file passed, or one under the cap did not")
 	}
 	if got := escapeChildCgroup(962); got != "/sys/fs/cgroup/user.slice/user-962.slice/user@962.service/app.slice/balistid-freeze-escape-child.service" {
 		t.Fatalf("child cgroup %s", got)
@@ -146,7 +144,7 @@ func TestEscapeReadsKernelStateAndCapsCounts(t *testing.T) {
 // there and an empty cgroup are an error, never "running" (Codex on fd9dd2c, H1).
 func TestChildRunningNeedsEvidence(t *testing.T) {
 	for events, want := range map[string]string{
-		"populated 1\nfrozen 0\n": "true", "populated 1\nfrozen 1\n": "false", "populated 0\nfrozen 1\n": "false",
+		"populated 1\nfrozen 0\n": "true", "populated 1\nfrozen 1\n": "false", "populated 0\nfrozen 1\n": "error",
 		"populated 0\nfrozen 0\n": "error", "populated 1\n": "error", "frozen 0\n": "error", "": "error", "gone": "error",
 	} {
 		cg := t.TempDir()
@@ -186,6 +184,7 @@ func TestFreezeWaitReadStaysWithinItsTime(t *testing.T) {
 		"a read past the time": {31 * time.Second, hit, nil, 0, 1, false},
 		"a failed read":        {8 * time.Second, hit, errors.New("x"), 0, 3, false},
 		"the barrier lost":     {8 * time.Second, hit, rangeguest.ErrBarrierMissing, 0, 1, true},
+		"the barrier unseen":   {8 * time.Second, hit, fmt.Errorf("%w: x", rangeguest.ErrBarrierUnverified), 0, 1, true},
 	} {
 		now, reads := time.Unix(0, 0), 0
 		end := now.Add(freezeSeen)
@@ -199,7 +198,7 @@ func TestFreezeWaitReadStaysWithinItsTime(t *testing.T) {
 				return c.lines, c.err
 			}}
 		n, err := freezeWaitRead(t.Context(), w, 11, 7, 0)
-		if n != c.n || (err == nil) != (c.n > 0) || reads != c.reads || errors.Is(err, rangeguest.ErrBarrierMissing) != c.lost {
+		if n != c.n || (err == nil) != (c.n > 0) || reads != c.reads || barrierLost(err) != c.lost {
 			t.Errorf("%s: %d after %d reads, %v", label, n, reads, err)
 		}
 	}
@@ -216,6 +215,24 @@ func TestAFailedRoundEndsTheTrial(t *testing.T) {
 	})
 	if ran != 2 || !errors.Is(err, rangeguest.ErrBarrierMissing) || !strings.HasPrefix(err.Error(), "round 2: ") {
 		t.Fatalf("%d rounds, %v", ran, err)
+	}
+	ran = 0 // the trial's own step: a round whose read never came, and a late one that must not count for the next
+	seen, reads := 0, 0
+	now := time.Unix(0, 0)
+	w := storeWaiter{now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) },
+		read: func(context.Context, time.Duration, time.Duration) ([]byte, error) {
+			now = now.Add(9 * time.Second)
+			if reads++; reads > 3 {
+				return []byte(recUID(11, 7) + "\n"), nil
+			}
+			return nil, nil
+		}}
+	err = eachRound(func(int) error { ran++; return creditRead(t.Context(), w, 11, 7, &seen) })
+	if ran != 1 || seen != 0 || err == nil || barrierLost(err) {
+		t.Fatalf("%d rounds, %d seen, %v", ran, seen, err)
+	}
+	if err := creditRead(t.Context(), w, 11, 7, &seen); err != nil || seen != 1 {
+		t.Fatalf("a read that came: %d seen, %v", seen, err)
 	}
 	ran = 0
 	if err := eachRound(func(int) error { ran++; return nil }); err != nil || ran != freezeRounds {
@@ -250,8 +267,34 @@ func TestALostBarrierStopsTheStoreReads(t *testing.T) {
 		if !f || e != c.escapeRuns || (lost == nil) != c.again {
 			t.Errorf("%s: escape ran %v, lost %v", label, e, lost)
 		}
+		read := false
+		if _, err := finalRead(lost, func() ([]byte, error) { read = true; return nil, nil }); read != c.again || (err == nil) != c.again {
+			t.Errorf("%s: the final read ran %v, %v", label, read, err)
+		}
 		if (c.freeze == nil) != (frozen == "ok") || (c.escape == nil && c.escapeRuns) != (escaped == "ok") {
 			t.Errorf("%s: facts %q, %q", label, frozen, escaped)
 		}
+	}
+}
+
+// The worker gives up on the user manager within five seconds in all, its last try included (Codex on bb6cb4f, F6).
+func TestEscapeWorkerGivesUpInTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes five seconds")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/bash\nsleep 3; exit 1\n"), 0o755); err != nil { //nolint:gosec // a stub to run
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/bash", "-c", escapeWorker, "worker", dir, "/dev/null") //nolint:gosec // fixed argv and the test's directory
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin"}
+	start := time.Now()
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if took := time.Since(start); !errors.As(err, &exit) || exit.ExitCode() != 4 || took > 6*time.Second {
+		t.Fatalf("%v after %s", err, took)
 	}
 }

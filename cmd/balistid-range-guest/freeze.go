@@ -86,10 +86,23 @@ func freezeFact(frozen, thawed, refusedN, tried int) string {
 // failed is a trial's fact for an error, and the error itself when the store lost its barrier: another store read on
 // this boot would stop the collector again and lose what nobody read (T25).
 func failed(err error) (string, error) {
-	if errors.Is(err, rangeguest.ErrBarrierMissing) {
+	if barrierLost(err) {
 		return "error: " + err.Error(), err
 	}
 	return "error: " + err.Error(), nil
+}
+
+// barrierLost reports whether a store read stopped the collector and did not see its barrier in what it read.
+func barrierLost(err error) bool {
+	return errors.Is(err, rangeguest.ErrBarrierMissing) || errors.Is(err, rangeguest.ErrBarrierUnverified)
+}
+
+// finalRead is the self-test's own read of the store, which a lost barrier forbids: lost is then its error.
+func finalRead(lost error, read func() ([]byte, error)) ([]byte, error) {
+	if lost != nil {
+		return nil, lost
+	}
+	return read()
 }
 
 // s5Facts runs the two trials and returns their facts. Once one loses the store's barrier the other does not run, and
@@ -138,17 +151,15 @@ func freezeTrial(ctx context.Context) (string, error) {
 	frozen, thawed, refusedN, tried, seenN := 0, 0, 0, 0, 0
 	err = eachRound(func(round int) error {
 		start := time.Now()
-		if time.Since(began) > freezeBudget {
+		if time.Since(began) > freezeBudget-freezeSeen { // a round's wait ends within the budget, or it does not begin
 			return fmt.Errorf("over the trial's budget of %s", freezeBudget)
 		}
 		if err := publishRound(round); err != nil {
 			return fmt.Errorf("publish: %w", err)
 		}
-		n, err := freezeWaitRead(ctx, storeWait, ino, uid, seenN)
-		if err != nil {
+		if err := creditRead(ctx, storeWait, ino, uid, &seenN); err != nil {
 			return fmt.Errorf("%w after %s", err, time.Since(start).Round(time.Millisecond))
 		}
-		seenN = n
 		seen := time.Now()
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "freeze", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl freeze: %v", round, err)
@@ -181,7 +192,7 @@ func freezeTrial(ctx context.Context) (string, error) {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
-		if unitValue(ctx, "MainPID") == pid && lastCount() > before && gapless(filepath.Join(freezeDir, "count")) {
+		if unitValue(ctx, "MainPID") == pid && lastCount() > before && gapless(filepath.Join(freezeDir, "count"), countMax) {
 			thawed++
 		}
 		return nil
@@ -215,6 +226,16 @@ func publishRound(round int) error {
 	return os.Rename(tmp, filepath.Join(freezeDir, "round")) //nolint:wrapcheck // the caller says round
 }
 
+// creditRead waits for the round's read and counts it in seen; without one seen stays and the round is an error.
+func creditRead(ctx context.Context, w storeWaiter, ino uint64, uid int, seen *int) error {
+	n, err := freezeWaitRead(ctx, w, ino, uid, *seen)
+	if err != nil {
+		return err
+	}
+	*seen = n
+	return nil
+}
+
 // storeWaiter is a wait's store read and clock; tests replace them.
 type storeWaiter struct {
 	read  func(ctx context.Context, idle, wait time.Duration) ([]byte, error)
@@ -237,7 +258,7 @@ func freezeWaitRead(ctx context.Context, w storeWaiter, ino uint64, uid, seen in
 			return 0, fmt.Errorf("no read of the decoy by uid %d in the store", uid)
 		}
 		lines, err := w.read(ctx, idle, freezeBarrier)
-		if errors.Is(err, rangeguest.ErrBarrierMissing) {
+		if barrierLost(err) {
 			return 0, fmt.Errorf("store read: %w", err)
 		}
 		if n := freezeMatches(lines, ino, uid); err == nil && n > seen && w.now().Before(deadline) {
@@ -276,9 +297,9 @@ func freezeMatches(lines []byte, ino uint64, uid int) int {
 }
 
 // gapless reports whether the worker's count file holds 1, 2, 3, … with no number missing or repeated.
-func gapless(name string) bool {
-	b := readCapped(name, countMax)
-	if b == nil || int64(len(b)) == countMax {
+func gapless(name string, limit int64) bool {
+	b := readCapped(name, limit)
+	if b == nil || int64(len(b)) == limit { // cut, even when the cut ends a whole line
 		return false
 	}
 	for i, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
@@ -340,13 +361,6 @@ func cgroupEvents(cg string) map[string]string {
 }
 
 func isFrozen(cg string) bool { return cgroupEvents(cg)["frozen"] == "1" }
-
-// isRunning reports whether the kernel says cg holds processes and is not frozen: a cgroup that is gone, or a field
-// that is not there, is no evidence of either (Codex on fd9dd2c, H1).
-func isRunning(cg string) bool {
-	events := cgroupEvents(cg)
-	return events["populated"] == "1" && events["frozen"] == "0"
-}
 
 func lastCount() int {
 	f := strings.Fields(string(readCapped(filepath.Join(freezeDir, "count"), countMax)))

@@ -135,7 +135,7 @@ func run() error {
 	add("auditstat_report", auditstatReport(ctx))
 	add("audit_rules", auditRulesWithDecoy())
 	// The S5 measurement (draft, ADR 0095): its store reads come before the canary, whose read is the one below.
-	frozen, escaped, barrierLost := s5Facts(ctx, freezeTrial, freezeEscape)
+	frozen, escaped, lostBarrier := s5Facts(ctx, freezeTrial, freezeEscape)
 	add("freeze", frozen)
 	add("freeze_escape", escaped)
 
@@ -151,10 +151,7 @@ func run() error {
 	decoyIno, siblingIno, decoyErr := readDecoys(ctx)
 	disableAudit(ctx)
 	add("audit_enabled_after_e0", valueOr(rangeguest.AuditStatus(output(ctx, "/usr/bin/auditctl", "-s"))["enabled"]))
-	lines, readErr := []byte(nil), barrierLost
-	if barrierLost == nil {
-		lines, readErr = laurelLines(ctx, selfTestLines)
-	}
+	lines, readErr := finalRead(lostBarrier, func() ([]byte, error) { return laurelLines(ctx, selfTestLines) })
 	if readErr == nil {
 		printSerials(ctx, "self-test", scanLines(lines))
 	}
