@@ -545,13 +545,18 @@ func (d *watched) owedBy(n int, a *said, again bool) func(ok bool) {
 		if ok {
 			return
 		}
-		d.suppressed += n
 		if a != nil && d.opened == window && (again || d.unsent != nil) {
 			d.named = slices.DeleteFunc(d.named, func(pair string) bool { return pair == a.pair() })
 		}
-		if d.unsent == nil {
-			d.unsent = a
-		}
+		d.owe(n, a)
+	}
+}
+
+// owe adds n occurrences to what d owes, the first of them that is named, a, by name.
+func (d *watched) owe(n int, a *said) {
+	d.suppressed += n
+	if d.unsent == nil {
+		d.unsent = a
 	}
 }
 
@@ -652,8 +657,12 @@ func (s *service) held(d *watched, now time.Time) {
 		m.prio = PriorityLow
 	}
 	d.owedAt, d.suppressed, d.unsent, d.owedLoud = now, 0, nil, false
-	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) {
-		if !ok && m.unsent {
+	m.done = []func(bool){func(ok bool) { // its window ended, so no name of it is freed
+		if ok {
+			return
+		}
+		d.owe(all, a)
+		if m.unsent {
 			d.owedLoud = true
 		}
 	}}
@@ -693,7 +702,9 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		}
 	}
 	for _, m := range s.waiting() {
-		c.Failed = c.Failed || m.verdict // the next test says it was not sent; a start not told is told by the next one
+		if m.verdict { // the next test says it was not sent; a start not told is told by the next one
+			c.Failed = true
+		}
 		for _, o := range m.owes {
 			owe(o.label, o.n, !m.count || m.unsent)
 		}
@@ -992,27 +1003,26 @@ func (s *service) finish(ctx context.Context) {
 	if before > 0 {
 		causes = append(causes, "unsent message")
 	}
-	told := func(ok bool) { // the test's own accepted message alone clears the failures it named
-		if ok {
-			s.fails -= before
-		}
-	}
 	s.gaps = nil
 	// Nothing before the start was read: the first test after it says so.
 	suffix := ""
 	if s.restarted {
 		suffix, s.restarted = " (restarted)", false
 	}
+	m := &outgoing{event: "test passed " + t.nonce + suffix, text: testText(t.nonce, suffix != "", causes), prio: PriorityLow, verdict: true}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.enqueue(&outgoing{event: "test passed " + t.nonce + suffix, text: testText(t.nonce, suffix != "", nil), prio: PriorityLow,
-			verdict: true, done: []func(bool){told}})
-		return
+	} else {
+		cause := strings.Join(causes, ", ")
+		slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
+		m.event, m.prio = "test failed "+t.nonce+" "+cause+suffix, PriorityDefault
+		m.done = []func(bool){func(ok bool) { // its own accepted message alone clears the failures it named
+			if ok {
+				s.fails -= before
+			}
+		}}
 	}
-	cause := strings.Join(causes, ", ")
-	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause + suffix, text: testText(t.nonce, suffix != "", causes),
-		prio: PriorityDefault, verdict: true, done: []func(bool){told}})
+	s.enqueue(m)
 }
 
 // say queues a message of the service itself, which no window owes.
