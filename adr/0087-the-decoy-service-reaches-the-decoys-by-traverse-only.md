@@ -34,7 +34,7 @@ record. And a read rule alone misses a decoy deleted, renamed over or changed in
    after a rotation, and send what it owed. A gone generation or unreadable cursor is the gap "unread while stopped";
    3 starts in 10 min resume nothing and are the gap "restart storm", so a crashing line is not read on every start.
 5. A gap fails the next test and is sent at once: a cut, overlong, skipped or undecodable stretch of Laurel's file,
-   the file unreadable, no new byte for 60 s (auditd or Laurel stopped), and a message that could not be sent.
+   the file unreadable (at a start read on from where it stood then, 2026-12-11), no new byte for 60 s (auditd or Laurel stopped), and a message that could not be sent.
 
 ## Alternatives considered
 

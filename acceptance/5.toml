@@ -36,10 +36,10 @@ method = "internal/decoy TestPersistenceOneWindowPerTechnique, TestPersistenceAn
 [[metric]]
 id = "targets_proven_daily"
 min = 1
-unit = "daily test a day that proves every persistence target present at its start attached by its refused attempt, and fails naming one that is not; a target absent at the start is skipped, which an actor can arrange (ADR 0097, open)"
+unit = "daily test a day that proves every persistence target present at its start attached by its refused attempt, and fails naming one that is not; a target once there and now gone fails it too, one never there is skipped (ADR 0097)"
 rows = ["T43"]
 adr = "0097"
-method = "internal/decoy TestDailyTestProvesEachPersistenceTarget and TestPersistenceProofIsExact check the matching; that the kernel records a refused attempt on an attached rule and none after a renamed ancestor rests on pilot #360 runs 6 and 7 (PR body), not on a repository test."
+method = "internal/decoy TestDailyTestProvesEachPersistenceTarget, TestPersistenceProofIsExact and TestAGoneTargetFailsTheDailyTest check the matching; that the kernel records a refused attempt on an attached rule and none after a renamed ancestor rests on pilot #360 runs 6 and 7 (PR body), not on a repository test."
 
 [[metric]]
 id = "record_to_message_s"

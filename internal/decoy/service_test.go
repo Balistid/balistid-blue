@@ -1036,17 +1036,8 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 	if m := next(); m != startedSays {
 		t.Fatalf("then %q", m)
 	}
-	writeFile(t, f.log, "", 0o640)
-	got := ""
-	for range 200 { // a record written before the service opens the file is not read: from its end, as at a start
-		appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
-		select {
-		case got = <-p.ch:
-		case <-time.After(25 * time.Millisecond):
-			continue
-		}
-		break
-	}
+	writeFile(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n", 0o640) // all of it came after the start
+	got := next()
 	if got != decoySays("falešný klíč č. 1") {
 		t.Fatalf("once the file appeared: %q", got)
 	}

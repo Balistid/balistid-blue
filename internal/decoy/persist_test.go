@@ -639,7 +639,7 @@ func TestPersistenceNamesNoOtherFile(t *testing.T) {
 
 // placeholderRec is a persistence record of a refused or done write, as Laurel writes the SYSCALL's outcome.
 func placeholderRec(exe, parent, success string, exit int) string {
-	return fmt.Sprintf(`{"ID":"1796555312.136:433","SYSCALL":{"syscall":257,"success":%q,"exit":%d,"key":%q,"exe":%q,`+
+	return fmt.Sprintf(`{"ID":"1796555312.136:433","SYSCALL":{"arch":"0xc000003e","syscall":257,"success":%q,"exit":%d,"key":%q,"exe":%q,`+
 		`"SPAWNED_BY":{"pid":7,"exe":%q}},"PATH":[{"item":0,"name":"x","nametype":"NORMAL"}]}`,
 		success, exit, PersistPrefix+"rc", exe, parent)
 }
@@ -669,7 +669,10 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 		t.Fatalf("the refused write after them: %q", got)
 	}
 	v := newUnit(t)
-	v.record(t, placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17)) // another sandbox: not counted either
+	for _, n := range []int{2, 257, 437, 85, 83, 258, 133, 259, 86, 265, 88, 266} { // each call that makes a name
+		v.record(t, strings.Replace(placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17), `"syscall":257`, fmt.Sprintf(`"syscall":%d`, n), 1))
+	}
+	v.record(t, strings.Replace(placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17), `"arch":"0xc000003e",`, "", 1))
 	if got := v.out.take(); len(got) != 0 {
 		t.Fatalf("another program's EEXIST sent %q", got)
 	}
@@ -678,6 +681,12 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 		"bwrap refused (lock)": placeholderRec("/usr/bin/bwrap", "/usr/bin/bwrap", "no", -1),
 		"refused, not found":   placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -2),
 		"done, exit 17":        placeholderRec("/usr/bin/cp", "/usr/bin/bash", "yes", 17),
+		"a refused setxattr": strings.Replace(placeholderRec("/usr/bin/setfattr", "/usr/bin/bash", "no", -17),
+			`"syscall":257`, `"syscall":188`, 1), // Codex on #373: XATTR_CREATE over one that is there
+		"a refused rename": strings.Replace(placeholderRec("/usr/bin/mv", "/usr/bin/bash", "no", -17),
+			`"syscall":257`, `"syscall":316`, 1),
+		"a 32-bit call of the same number": strings.Replace(placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -17),
+			`"0xc000003e"`, `"0x40000003"`, 1),
 	} {
 		v := newUnit(t)
 		v.record(t, rec)

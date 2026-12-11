@@ -29,6 +29,9 @@ var marker = []byte(`"key":"` + auditKey)
 // afterSeek is a test's hook between openFollower's seek to the end and its read of the last byte; nil on the host.
 var afterSeek func()
 
+// afterFirstOpen is a test's hook between Run's first open and its retry; nil on the host.
+var afterFirstOpen func()
+
 // Causes of a gap: a stretch of Laurel's file the service could not read for decoys.
 const (
 	gapOverlong = "overlong line"
@@ -108,6 +111,16 @@ func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error
 		return nil, "", err // unreadable: the caller's gap, and the cursor kept for the next try
 	}
 	return fl, gapOutage, nil
+}
+
+// placeNow is the cursor for a file that cannot be opened at a start with none: where it ends now, or no place when it
+// is not there or cannot be seen, so all of it came after the start.
+func placeNow(path string) *cursor {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return &cursor{}
+	}
+	return &cursor{Ino: inode(fi), Offset: fi.Size()}
 }
 
 func openFollower(path string) (*follower, error) {

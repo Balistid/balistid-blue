@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -138,6 +139,7 @@ type service struct {
 	flight     *outgoing  // the one message under way
 	sent       chan error // its result
 	pumped     time.Time  // when pump last ran
+	present    []string   // the persistence targets seen there, by targetID: one gone since fails the daily test
 	lastByte   time.Time  // when Laurel's file last gave a byte, or the start
 	saved      time.Time  // when the cursor was last written
 }
@@ -168,7 +170,14 @@ func Run(ctx context.Context, c Config) error {
 	if storm {
 		resume = nil
 	}
-	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
+	fl, cause, err := openFollowerAt(c.Log, resume)
+	if err != nil && resume == nil { // the retry reads on from where the file stands now
+		resume = placeNow(c.Log)
+		keep.Ino, keep.Offset = resume.Ino, resume.Offset
+	}
+	if afterFirstOpen != nil {
+		afterFirstOpen()
+	}
 	if c.Cursor == "" {
 		s.say("started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
 	} else {
@@ -185,6 +194,9 @@ func Run(ctx context.Context, c Config) error {
 		s.gap(ctx, cause)
 	}
 	s.keep(ctx, fl, keep)
+	if err != nil { // a gap even when the first retry succeeds
+		s.gap(ctx, gapUnread)
+	}
 	defer func() {
 		s.stop(ctx)
 		s.keep(ctx, fl, keep)
@@ -252,6 +264,7 @@ func newService(c Config) *service {
 		s.persist = append(s.persist, watched{label: persistLabel + t, about: said{kind: k, technique: t}})
 		s.removed = append(s.removed, watched{label: persistLabel + "rule removed " + t, about: said{kind: kindRemoved, technique: t}})
 	}
+	s.see()
 	for i, r := range readers {
 		for _, d := range c.State.Decoys {
 			s.readerWins = append(s.readerWins, watched{label: fmt.Sprintf("%s decoy %d", r.label, d.Number),
@@ -273,15 +286,37 @@ func nameLeaf(path string) detect.Leaf {
 	return detect.Leaf{Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}
 }
 
-// placeholderRule holds on a call that failed with EEXIST: an exclusive create (O_CREAT|O_EXCL), a mkdir or a link
+// placeholder reports a call that failed with EEXIST: an exclusive create (O_CREAT|O_EXCL), a mkdir or a link
 // onto a name that is there changes nothing. Claude Code's sandbox makes its placeholder mount points over the
 // shell's startup files that way on every sandboxed command (bwrap, openat a2=0xa01c1, exit -17: Lab's records of
 // 2026-12-08), 140 records in 15 minutes whose window then counted the maintainer's own write unnamed. It holds
 // for any program, as another sandbox does the same; a write that succeeds and any other refusal (the lock's EPERM)
-// still count. The daily test's own proofs are matched before it, so a probe that meets a planted name still proves.
-var placeholderRule = detect.Rule{Leaves: []detect.Leaf{
-	{Field: []string{"SYSCALL", "exit"}, Op: detect.OpEq, Value: json.Number("-17")}, // EEXIST: a failed call
-}}
+// still count, and so does another call's EEXIST: a refused setxattr would have changed the file (Codex on #373). The
+// daily test's own proofs are matched before it, so a probe that meets a planted name still proves.
+func placeholder(ev map[string]any) bool {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	if arch, ok := sc["arch"].(string); ok && arch != archX8664 { // other numbers: no call this knows
+		return false
+	}
+	return existsRule.Holds(ev) && createRule.Holds(ev)
+}
+
+const archX8664 = "0xc000003e"
+
+var existsRule = detect.Rule{Leaves: []detect.Leaf{{Field: []string{"SYSCALL", "exit"}, Op: detect.OpEq, Value: json.Number("-17")}}}
+
+// createRule holds on an x86_64 call that makes a name, by the kernel's number: the host's Laurel translates none
+// (deploy/laurel/host.toml).
+var createRule = func() detect.Rule {
+	r := detect.Rule{All: false}
+	for _, n := range []int{
+		unix.SYS_OPEN, unix.SYS_OPENAT, unix.SYS_OPENAT2, unix.SYS_CREAT, unix.SYS_MKDIR, unix.SYS_MKDIRAT, unix.SYS_MKNOD,
+		unix.SYS_MKNODAT, unix.SYS_LINK, unix.SYS_LINKAT, unix.SYS_SYMLINK, unix.SYS_SYMLINKAT,
+	} {
+		r.Leaves = append(r.Leaves, detect.Leaf{Field: []string{"SYSCALL", "syscall"}, Op: detect.OpEq, Value: json.Number(strconv.Itoa(n))})
+	}
+	return r
+}()
 
 // dialogRule holds on a record of a desktop's file dialog: the portal that lists and reads files for a dialog runs as
 // one of these, so a dialog over the home reads the decoys. Its read alarms in the reader's window with a label: any
@@ -392,7 +427,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		return
 	}
 	if technique, ok := persistKey(ev); ok {
-		if placeholderRule.Holds(ev) {
+		if placeholder(ev) {
 			slog.InfoContext(ctx, "decoy: a create that found the file, not counted", "rule_version", ruleVersion, "technique", technique,
 				"exe", shown(saidBy(ev).exe))
 			return
@@ -599,6 +634,20 @@ func (s *service) tilde(name string) string {
 	return name
 }
 
+// targetID names a persistence target in the cursor without its path.
+func targetID(t PersistTarget) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(t.Technique+"\x00"+t.Path)))[:12]
+}
+
+// see remembers the persistence targets that are there now.
+func (s *service) see() {
+	for _, t := range s.c.State.Persist {
+		if _, err := os.Lstat(t.Path); err == nil && !slices.Contains(s.present, targetID(t)) {
+			s.present = append(s.present, targetID(t))
+		}
+	}
+}
+
 // techniqueWindow is a technique's window: newService makes one per technique in PersistTechniques' order, then the
 // unknown technique's last.
 func techniqueWindow(ws []watched, technique string) *watched {
@@ -689,6 +738,8 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
+	s.see()
+	c.Present = s.present
 	c.Held, c.Unsent, c.Failed = nil, nil, s.fails > 0
 	owe := func(label string, n int, loud bool) {
 		if c.Held == nil {
@@ -743,6 +794,11 @@ func (s *service) watchedAll() []*watched {
 // stays failed for the next test. A label this run does not know (the state changed) is kept as its own
 // message.
 func (s *service) owe(c *cursor) {
+	for _, t := range s.c.State.Persist { // only this state's targets: a reinstall may watch others
+		if id := targetID(t); slices.Contains(c.Present, id) && !slices.Contains(s.present, id) {
+			s.present = append(s.present, id)
+		}
+	}
 	if c.Failed { // a fresh service has sent nothing yet
 		s.fails = 1
 	}
@@ -827,7 +883,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 		t.proofs = append(t.proofs, r)
 	}
 	var unreachable []string
-	t.persist, unreachable = persistProofs(s.c.State.Persist, nonce, s.c.UID)
+	t.persist, unreachable = s.persistProofs(nonce)
 	t.causes = append(t.causes, unreachable...)
 	t.causes = append(t.causes, s.locksNotHeld(ctx)...)
 	s.test = t
@@ -860,15 +916,19 @@ func (s *service) start(ctx context.Context, now time.Time) {
 
 // persistProofs are the proofs the probe's attempts on the present targets make: the target's key, the attempt's
 // name, the nonce in the title, the service's uid and a refusal. An absent target makes no record, so none is expected.
-// An absent target is skipped (its creation is recorded); any other failure to stat it is a cause: the test cannot
-// tell its rule is attached (Codex F3 on #361).
-func persistProofs(targets []PersistTarget, nonce string, uid int) ([]persistProof, []string) {
+// A target never there is skipped (its creation is recorded); one that was there and is gone is a cause, as a moved
+// tree takes its rule along (ADR 0097). Any other failure to stat it is a cause too: the test cannot tell its rule is
+// attached (Codex F3 on #361).
+func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 	var proofs []persistProof
 	var causes []string
-	for i, t := range targets {
+	for i, t := range s.c.State.Persist {
 		_, err := os.Lstat(t.Path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			if slices.Contains(s.present, targetID(t)) {
+				causes = append(causes, fmt.Sprintf("persistence %s %d gone", t.Technique, i+1))
+			}
 			continue
 		case errors.Is(err, syscall.EACCES):
 			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (acl)", t.Technique, i+1))
@@ -884,7 +944,7 @@ func persistProofs(targets []PersistTarget, nonce string, uid int) ([]persistPro
 		proofs = append(proofs, persistProof{label: fmt.Sprintf("persistence %s %d", t.Technique, i+1), rule: detect.Rule{
 			All: true, Leaves: []detect.Leaf{
 				{Field: []string{"SYSCALL", "key"}, Op: detect.OpEq, Value: PersistPrefix + t.Technique}, nameLeaf(name),
-				{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}, uidLeaf(uid),
+				{Field: []string{"PROCTITLE", "ARGV"}, Op: detect.OpContains, Value: nonce}, uidLeaf(s.c.UID),
 				{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"}}}})
 	}
 	return proofs, causes
