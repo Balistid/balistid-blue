@@ -346,11 +346,33 @@ func TestAnUnknownLabelIsOwedInWords(t *testing.T) {
 			t.Errorf("%q at %d in %v", want, got[want], got)
 		}
 	}
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	loud := []string{gapLabel + gapCut, gapLabel + "x"}
+	kept := func(why string) {
+		t.Helper()
+		u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+		c := cursorNow(t, dir)
+		slices.Sort(c.Unsent)
+		if !slices.Equal(c.Unsent, loud) || c.Held["file dialog read"] != 3 || c.Held[gapLabel+gapCut] != 2 {
+			t.Errorf("%s: kept %+v", why, c)
+		}
+	}
+	kept("waiting")
 	u.out.fail = true // not sent again: still as loud
 	u.deliver(t)
+	kept("not sent")
 	for _, w := range u.s.gapWins {
 		if w.owedLoud != (w.label != "file dialog read") {
 			t.Errorf("a count not sent changed its loudness: %+v", w)
+		}
+	}
+	u.out.fail = false
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	for _, w := range u.s.gapWins {
+		if w.owedLoud || w.suppressed != 0 {
+			t.Errorf("sent and still owed: %+v", w)
 		}
 	}
 }
@@ -377,6 +399,15 @@ func TestTheCursorCountsWhatWaits(t *testing.T) {
 	if c := cursorNow(t, dir); c.Held["decoy 2 touched"] != 1 || !slices.Equal(c.Unsent, []string{"decoy 2 touched"}) || !c.Failed {
 		t.Fatalf("kept %+v", c)
 	}
+	w := newUnit(t) // one read of the key not sent, another's message waiting: one label, named once
+	w.s.c.Cursor = dir
+	w.out.fail = true
+	w.record(t, persistRec("key-read", "/tmp/a", ""))
+	w.s.record(ctx, []byte(persistRec("key-read", "/tmp/b", "")))
+	w.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
+	if c := cursorNow(t, dir); c.Held["persistence key-read"] != 2 || !slices.Equal(c.Unsent, []string{"persistence key-read"}) {
+		t.Fatalf("kept %+v", c)
+	}
 	u.s.say("started", startedText, PriorityLow)
 	u.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
 	if c := cursorNow(t, dir); !c.Failed {
@@ -401,9 +432,10 @@ func TestAFullQueueGivesUpTheQuietest(t *testing.T) {
 			}
 		})
 	}
-	u.s.trim(t.Context())
-	if len(u.s.queue) != most || u.s.queue[0].event != "loud" || lost != most-1 || u.s.fails != 1 {
-		t.Fatalf("%d waiting, first %q, lost %d, %d fails", len(u.s.queue), u.s.queue[0].event, lost, u.s.fails)
+	u.s.say("the newest is loud", "", PriorityDefault)
+	u.s.pump(t.Context())
+	if len(u.s.queue) != most-1 || u.s.flight.event != "loud" || u.s.queue[most-2].event != "the newest is loud" || lost != most-2 || u.s.fails != 2 {
+		t.Fatalf("%d waiting behind %q, the oldest lost %d, %d fails", len(u.s.queue), u.s.flight.event, lost, u.s.fails)
 	}
 	if !strings.Contains(logs.String(), `"msg":"decoy: message not sent"`) || !strings.Contains(logs.String(), "the queue is full") {
 		t.Fatalf("not in the journal: %s", logs.String())

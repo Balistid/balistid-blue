@@ -42,7 +42,7 @@ func TestSentences(t *testing.T) {
 			"Zkouška: systém přestal hlídat seznam klíčů, které se smí přihlásit k tvému účtu. Pokud jsi nic nepřesouval ty: řekni to Claudovi."},
 		{said{kind: kindGap, cause: gapSilent},
 			"Hlídání mělo výpadek: záznamy systému přestaly přicházet. Co se v té době stalo, jsem nemusel vidět."},
-		{said{kind: kindOther}, "Z doby před restartem zbývá událost, kterou neumím pojmenovat. Řekni to Claudovi."},
+		{said{}, "Z doby před restartem zbývá událost, kterou neumím pojmenovat. Řekni to Claudovi."},
 	} {
 		if got := c.a.sentence(); got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)
@@ -66,7 +66,7 @@ func TestCounts(t *testing.T) {
 		{said{kind: kindKeyRead}, false, false, "Tvůj SSH klíč: od minulé zprávy ještě 9krát."},
 		{said{kind: kindKeyRead, tool: true}, false, false, "Tvůj SSH klíč a programy SSH: od minulé zprávy ještě 9krát."},
 		{said{kind: kindGap, cause: gapCut}, false, false, "Výpadek hlídání, jeden záznam byl useknutý: od minulé zprávy ještě 9krát."},
-		{said{kind: kindOther}, false, false, "Nepojmenovaná událost z doby před restartem: od minulé zprávy ještě 9krát."},
+		{said{}, false, false, "Nepojmenovaná událost z doby před restartem: od minulé zprávy ještě 9krát."},
 	} {
 		if got := c.a.count(9, c.recent, c.unsent); got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)
@@ -82,7 +82,7 @@ func TestCounts(t *testing.T) {
 
 func TestPriorities(t *testing.T) {
 	for k, want := range map[kind]Priority{kindDecoy: 4, kindUnmatched: 4, kindKeyRead: 4, kindReader: 3, kindGap: 3,
-		kindPersist: 2, kindRemoved: 2, kindOther: 3} {
+		kindPersist: 2, kindRemoved: 2, 0: 3} {
 		if got := (said{kind: k}).priority(); got != want {
 			t.Errorf("kind %d: %d, want %d", k, got, want)
 		}
@@ -190,7 +190,7 @@ func TestAProgramCannotWriteItsOwnMessage(t *testing.T) {
 func TestNoInternalWords(t *testing.T) {
 	internal := regexp.MustCompile(`(?i)shadow|persist|window|decoy|laurel|\brc\b|unit|autostart|key-read|cursor`)
 	var all []string
-	for k := kindDecoy; k <= kindOther; k++ {
+	for k := kind(0); k <= kindGap; k++ {
 		for _, technique := range append([]string{"unknown"}, PersistTechniques...) {
 			for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
 				if gapReasons[cause] == "" {
