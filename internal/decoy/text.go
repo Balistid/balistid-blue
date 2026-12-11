@@ -12,14 +12,14 @@ import (
 type kind int
 
 const (
-	kindDecoy     kind = iota // a program at a decoy
-	kindReader                // the desktop's own file dialog or file manager at a decoy
-	kindUnmatched             // a record of the decoy rules that names no decoy
-	kindPersist               // a write to a place programs start from
-	kindKeyRead               // a read of the maintainer's own SSH key
-	kindRemoved               // a persistence rule the kernel removed
-	kindGap                   // records the service could not read
-	kindOther                 // a label only an older cursor knows
+	kindDecoy     kind = iota + 1 // a program at a decoy
+	kindReader                    // the desktop's own file dialog or file manager at a decoy
+	kindUnmatched                 // a record of the decoy rules that names no decoy
+	kindPersist                   // a write to a place programs start from
+	kindKeyRead                   // a read of the maintainer's own SSH key
+	kindRemoved                   // a persistence rule the kernel removed
+	kindGap                       // records the service could not read
+	kindOther                     // a label only an older cursor knows
 )
 
 // said is what one message tells the maintainer. exe, comm, parent and file are the record's, so a process chose
@@ -63,7 +63,7 @@ const (
 	notYou   = ". Pokud jsi to nebyl ty: "
 )
 
-// plain is s as one word of a sentence: letters, digits and ._/~+@- only, at most limit bytes, and no dot at its end.
+// plain is s as one word of a sentence: letters, digits and ._/~+@- only, no dot at its end, cut at limit bytes with "…".
 // A process chooses its program's path, its name and a file's, so nothing that ends the sentence may pass.
 func plain(s string, limit int) string {
 	b := []byte(s)
@@ -82,8 +82,12 @@ func plain(s string, limit int) string {
 	return string(b)
 }
 
+// deleted is the kernel's suffix for a program whose file is gone, as an upgrade leaves one that still runs.
+const deleted = " (deleted)"
+
 // name is a program in a sentence: its short name from the system's own directories, its whole path from any other.
 func name(exe string) string {
+	exe = strings.TrimSuffix(exe, deleted)
 	switch path.Dir(exe) {
 	case "/usr/bin", "/usr/lib", "/usr/lib/systemd":
 		return plain(path.Base(exe), maxName)
@@ -188,7 +192,7 @@ func (a said) sentence() string {
 			did, end = " zkusil změnit ", ", ale neprošlo to"
 		}
 		who := a.who()
-		if a.parent != "" {
+		if a.exe != "" && a.parent != "" {
 			who += "," // it closes "spustil ho"
 		}
 		return "Zkouška: " + who + did + what + end + notYou + p.advice + "."

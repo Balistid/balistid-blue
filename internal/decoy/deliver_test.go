@@ -110,11 +110,20 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 	if got := u.out.take(); len(got) != 1+wantMaxNamed || slices.Max(u.out.prios) != PriorityLow {
 		t.Fatalf("ssh: %q at %v", got, u.out.prios)
 	}
+	u.record(t, persistRec("rc", "/usr/bin/ssh", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /usr/bin/ssh (from ?)"}) {
+		t.Fatalf("ssh writing a startup file: %q", got)
+	}
+	w := newUnit(t) // an agent that runs on after its package was upgraded
+	w.record(t, persistRec("key-read", "/usr/bin/ssh-agent (deleted)", ""))
+	if w.out.last.Priority != PriorityLow || !strings.Contains(w.out.last.Text, " program ssh-agent.") {
+		t.Fatalf("an upgraded ssh-agent: %+v", w.out.last)
+	}
 	u.record(t, persistRec("key-read", "/usr/bin/cat", "/usr/bin/bash"))
 	if got := u.out.take(); len(got) != 1 || u.out.last.Priority != PriorityHigh {
 		t.Fatalf("cat after ssh: %q at %d", got, u.out.last.Priority)
 	}
-	for _, exe := range []string{"/tmp/ssh", "/home/u/usr/bin/ssh", "/usr/bin/ssh2", "/usr/bin/ssh (deleted)", "ssh", ""} {
+	for _, exe := range []string{"/tmp/ssh", "/home/u/usr/bin/ssh", "/usr/bin/ssh2", "/usr/bin/ssh (deleted)x", "ssh", ""} {
 		v := newUnit(t) // only the packaged path is SSH's
 		v.record(t, persistRec("key-read", exe, ""))
 		if v.out.last.Priority != PriorityHigh {
@@ -239,6 +248,10 @@ func TestJoins(t *testing.T) {
 	if reader.joins(with(reader, func(m *outgoing) { m.about.reader = 0 })) {
 		t.Error("two readers joined")
 	}
+	first, nobody := outgoing{about: said{kind: kindReader}}, outgoing{about: said{kind: kindDecoy}}
+	if first.joins(&nobody) || nobody.joins(&first) {
+		t.Error("a reader joined a program without a name")
+	}
 	key := outgoing{about: said{kind: kindKeyRead, exe: "/e"}}
 	if key.joins(with(key, func(*outgoing) {})) {
 		t.Error("two key reads joined")
@@ -253,7 +266,7 @@ func TestTheLoudestThenTheOldestLeaves(t *testing.T) {
 		event string
 		p     Priority
 	}{{"low 1", 2}, {"default 1", 3}, {"high 1", 4}, {"low 2", 2}, {"default 2", 3}, {"high 2", 4}} {
-		u.s.say(ctx, m.event, "", m.p)
+		u.s.say(m.event, "", m.p)
 	}
 	u.deliver(t)
 	if got := u.out.take(); !same(got, []string{"high 1", "high 2", "default 1", "default 2", "low 1", "low 2"}) {
@@ -261,15 +274,15 @@ func TestTheLoudestThenTheOldestLeaves(t *testing.T) {
 	}
 	s := stuck{make(chan Message, 8), make(chan Message, 8)}
 	u.s.c.Send = s
-	u.s.say(ctx, "low 3", "", PriorityLow)
-	u.s.say(ctx, "low 4", "", PriorityLow)
+	u.s.say("low 3", "", PriorityLow)
+	u.s.say("low 4", "", PriorityLow)
 	u.s.pump(ctx)
 	recv(t, s.tried, "low 3")
 	u.s.pump(ctx) // nothing louder waits: it stays under way
 	if u.s.flight.preempted || len(u.s.waiting()) != 2 || u.s.waiting()[0].event != "low 3" {
 		t.Fatalf("stopped for an equal: %+v", u.s.flight)
 	}
-	u.s.say(ctx, "high 3", "", PriorityHigh)
+	u.s.say("high 3", "", PriorityHigh)
 	u.s.pump(ctx)
 	u.s.landed(ctx, <-u.s.sent)
 	if u.s.fails != 0 || u.s.flight != nil || len(u.s.queue) != 3 || u.s.queue[0].event != "low 3" {
@@ -296,7 +309,7 @@ func TestAWindowsCountSaysWhatItCounts(t *testing.T) {
 		u.deliver(t)
 	}
 	u.clock.add(wantSpacing)
-	u.s.flush(t.Context(), u.clock.Now())
+	u.s.flush(u.clock.Now())
 	got := map[string]bool{}
 	for _, m := range u.s.queue {
 		got[m.message().Text] = true
@@ -319,7 +332,7 @@ func TestAnUnknownLabelIsOwedInWords(t *testing.T) {
 	u := newUnit(t)
 	u.s.owe(&cursor{Held: map[string]int{gapLabel + gapCut: 2, "file dialog read": 3, gapLabel + "x": 1},
 		Unsent: []string{gapLabel + gapCut, gapLabel + "x"}})
-	u.s.flush(t.Context(), u.clock.Now())
+	u.s.flush(u.clock.Now())
 	got := map[string]Priority{}
 	for _, m := range u.s.queue {
 		got[m.message().Text] = m.prio
@@ -335,8 +348,10 @@ func TestAnUnknownLabelIsOwedInWords(t *testing.T) {
 	}
 	u.out.fail = true // not sent again: still as loud
 	u.deliver(t)
-	if w := u.s.gapWins[1]; !w.owedLoud && !u.s.gapWins[0].owedLoud {
-		t.Errorf("a loud count not sent turned quiet: %+v", w)
+	for _, w := range u.s.gapWins {
+		if w.owedLoud != (w.label != "file dialog read") {
+			t.Errorf("a count not sent changed its loudness: %+v", w)
+		}
 	}
 }
 
@@ -354,7 +369,15 @@ func TestTheCursorCountsWhatWaits(t *testing.T) {
 	if c := cursorNow(t, dir); c.Held["decoy 1 touched"] != 3 || !slices.Equal(c.Unsent, []string{"decoy 1 touched"}) || c.Failed {
 		t.Fatalf("kept %+v", c)
 	}
-	u.s.say(ctx, "started", startedText, PriorityLow)
+	v := newUnit(t) // not sent: no longer waiting, still owed as loud
+	v.s.c.Cursor = dir
+	v.out.fail = true
+	v.record(t, opened(t, v.f.st.Decoys[1].Path, "cat"))
+	v.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
+	if c := cursorNow(t, dir); c.Held["decoy 2 touched"] != 1 || !slices.Equal(c.Unsent, []string{"decoy 2 touched"}) || !c.Failed {
+		t.Fatalf("kept %+v", c)
+	}
+	u.s.say("started", startedText, PriorityLow)
 	u.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
 	if c := cursorNow(t, dir); !c.Failed {
 		t.Fatalf("a waiting start is no failed send: %+v", c)
@@ -369,15 +392,17 @@ func TestAFullQueueGivesUpTheQuietest(t *testing.T) {
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	lost := 0
-	u.s.say(t.Context(), "loud", "", PriorityHigh)
-	for i := range queueMax {
-		u.s.say(t.Context(), fmt.Sprintf("quiet %d", i), "", PriorityLow, func(ok bool) {
+	u.s.say("loud", "", PriorityHigh)
+	const most = 64
+	for i := range most {
+		u.s.say(fmt.Sprintf("quiet %d", i), "", PriorityLow, func(ok bool) {
 			if !ok {
 				lost = i
 			}
 		})
 	}
-	if len(u.s.queue) != queueMax || u.s.queue[0].event != "loud" || lost != queueMax-1 || u.s.fails != 1 {
+	u.s.trim(t.Context())
+	if len(u.s.queue) != most || u.s.queue[0].event != "loud" || lost != most-1 || u.s.fails != 1 {
 		t.Fatalf("%d waiting, first %q, lost %d, %d fails", len(u.s.queue), u.s.queue[0].event, lost, u.s.fails)
 	}
 	if !strings.Contains(logs.String(), `"msg":"decoy: message not sent"`) || !strings.Contains(logs.String(), "the queue is full") {
@@ -412,7 +437,8 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 	}
 	stop()
 	c := cursorNow(t, dir)
-	for _, want := range []string{`"msg":"decoy: message waits again","rule_version":"decoy/2","event":"started"`,
+	for _, want := range []string{`"msg":"decoy: message not sent before the stop","rule_version":"decoy/2","event":"started"`,
+		`"msg":"decoy: message waits again","rule_version":"decoy/2","event":"started"`,
 		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"decoy 1 touched"`,
 		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"shadow: persistence rc by /usr/bin/vim (from ?)"`} {
 		if !strings.Contains(logs.String(), want) {
@@ -470,5 +496,95 @@ func TestATouchIsLoggedWithItsReader(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `"event":"file manager read decoy 1","priority":3,"waited_ms":0`) {
 		t.Errorf("no priority in %s", logs.String())
+	}
+}
+
+// holder keeps the context of each send and answers as told.
+type holder struct {
+	ctx chan context.Context
+	err chan error
+}
+
+func (h holder) Send(ctx context.Context, _ Message) error {
+	h.ctx <- ctx
+	return <-h.err
+}
+
+// What becomes of a message under way: one that arrived is done even when it was stopped, one stopped by a louder
+// message or by the service's end waits again, any other failure is owed. Its context ends with it.
+func TestLanded(t *testing.T) {
+	for label, c := range map[string]struct {
+		err                error
+		preempted, stopped bool
+		waits, fails       int
+	}{
+		"arrived":                  {nil, false, false, 0, 0},
+		"arrived though stopped":   {nil, true, true, 0, 0},
+		"stopped for a louder":     {context.Canceled, true, false, 1, 0},
+		"stopped with the service": {context.Canceled, false, true, 1, 0},
+		"refused":                  {errors.New("x"), false, false, 0, 1},
+	} {
+		u := newUnit(t)
+		h := holder{make(chan context.Context, 1), make(chan error, 1)}
+		u.s.c.Send = h
+		u.s.say("x", "", PriorityLow)
+		u.s.pump(t.Context())
+		sctx := <-h.ctx
+		u.s.flight.preempted = c.preempted
+		ctx, cancel := context.WithCancel(t.Context())
+		if c.stopped {
+			cancel()
+		}
+		h.err <- c.err
+		u.s.landed(ctx, <-u.s.sent)
+		cancel()
+		if len(u.s.queue) != c.waits || u.s.fails != c.fails || u.s.flight != nil || sctx.Err() == nil {
+			t.Errorf("%s: %d waiting, %d fails, send's context %v", label, len(u.s.queue), u.s.fails, sctx.Err())
+		}
+	}
+}
+
+// Run can end with its context alive, on a file it cannot follow: the message under way is stopped and waits.
+func TestStopEndsTheSendUnderWay(t *testing.T) {
+	u := newUnit(t)
+	d := make(deaf, 1)
+	u.s.c.Send = d
+	u.s.say("x", "", PriorityLow)
+	u.s.pump(t.Context())
+	recv(t, d, "x")
+	u.s.stop(t.Context())
+	if u.s.flight != nil || len(u.s.queue) != 1 || u.s.fails != 0 {
+		t.Fatalf("%d waiting, %d fails", len(u.s.queue), u.s.fails)
+	}
+}
+
+// A window's count says ten minutes only when its window ended within the next ten; another program inside a window
+// sounds as it would alone, and the journal says which writes were counted.
+func TestAWindowInside(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	for late, want := range map[time.Duration]string{0: "za posledních 10 minut", wantSpacing - 1: "za posledních 10 minut", wantSpacing: "od minulé zprávy"} {
+		u := newUnit(t)
+		for _, exe := range []string{"/tmp/a", "/tmp/a", "/tmp/b"} {
+			u.record(t, persistRec("key-read", exe, ""))
+		}
+		if got := u.out.take(); len(got) != 2 || u.out.last.Priority != PriorityHigh {
+			t.Fatalf("%q, the last at %d", got, u.out.last.Priority)
+		}
+		u.clock.add(wantSpacing + late)
+		u.tick(t)
+		if got := u.out.last.Text; got != "Tvůj SSH klíč: "+want+" ještě 1krát." {
+			t.Errorf("%s late: %s", late, got)
+		}
+	}
+	for _, counted := range []string{`"counted":false,"exe":"/tmp/a"`, `"counted":true,"exe":"/tmp/a"`, `"counted":false,"exe":"/tmp/b"`} {
+		if !strings.Contains(logs.String(), counted) {
+			t.Errorf("no %s in the journal", counted)
+		}
+	}
+	if strings.Contains(logs.String(), `"counted":true,"exe":"/tmp/b"`) {
+		t.Error("a named write logged as counted")
 	}
 }

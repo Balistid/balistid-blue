@@ -29,8 +29,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
    A `CONFIG_CHANGE` removing a persistence rule is "shadow: persistence rule removed <technique>", a fixed window per
    technique of its own (Laurel writes it as a list, and the kernel's text glues `op=` into `ses`, pilot run 6).
 3. Nothing passes by program, a key read by ssh or git neither: a process chooses its exe and its parent (ADR 0090).
-   A message explains without content (the channel is a third party's server, startup files hold tokens): the watched
-   file the record names, its size change since the service last saw it, and a command that shows it on the host.
+   A message explains without content (the channel is a third party's server, startup files hold tokens): it names the
+   watched file. The size change and the command it first carried are gone (ADR 0100 point 5).
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the

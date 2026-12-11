@@ -165,11 +165,11 @@ func Run(ctx context.Context, c Config) error {
 	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	if c.Cursor == "" {
-		s.say(ctx, "started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
+		s.say("started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
 	} else {
-		s.say(ctx, "started", startedText, PriorityLow)
+		s.say("started", startedText, PriorityLow)
 	}
-	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
+	s.flush(c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
 	case storm:
 		cause = gapStorm
@@ -230,7 +230,7 @@ func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
-		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, technique: "key-read", tool: true}}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
+		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
@@ -249,7 +249,7 @@ func newService(c Config) *service {
 	}
 	for i, r := range readers {
 		for _, d := range c.State.Decoys {
-			s.readerWins = append(s.readerWins, watched{number: d.Number, label: fmt.Sprintf("%s decoy %d", r.label, d.Number),
+			s.readerWins = append(s.readerWins, watched{label: fmt.Sprintf("%s decoy %d", r.label, d.Number),
 				about: said{kind: kindReader, reader: i, decoys: []int{d.Number}}})
 		}
 	}
@@ -321,6 +321,7 @@ var readers = []labelled{
 // sshTools are SSH's own programs at their packaged paths, which read the key in the maintainer's ordinary work: their
 // reads are told without a sound. The path is the kernel's, never the name a process gives itself. What stays open: a
 // process that uses the key through ssh itself, and a bind mount over such a path in a user namespace.
+// An agent that still runs after an upgrade replaced its file is one of them too.
 var sshTools = []string{"/usr/bin/ssh", "/usr/bin/ssh-add", "/usr/bin/ssh-agent", "/usr/bin/ssh-keygen", "/usr/lib/gcr-ssh-agent"}
 
 // decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
@@ -381,7 +382,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		for _, technique := range removed {
 			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
 			w := techniqueWindow(s.removed, technique)
-			s.touched(ctx, w, w.about)
+			s.touched(w, w.about)
 		}
 		return
 	}
@@ -405,7 +406,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 			}
 			a := w.about
 			a.exe, a.comm, a.parent, a.refused = by.exe, by.comm, by.parent, by.refused
-			counted := !s.touched(ctx, w, a)
+			counted := !s.touched(w, a)
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number, "reader", class,
 				"counted", counted, "exe", shown(by.exe), "comm", shown(by.comm), "parent", shown(by.parent), "refused", by.refused, "ids", recordIDs(ev))
 		}
@@ -417,7 +418,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
 		by.kind = kindUnmatched
-		s.touched(ctx, &s.unmatched, by)
+		s.touched(&s.unmatched, by)
 	}
 }
 
@@ -507,7 +508,7 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 // to maxNamed; the window and its count go on.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
 	w, a := techniqueWindow(s.persist, technique), saidBy(ev)
-	if technique == "key-read" && slices.Contains(sshTools, a.exe) {
+	if technique == "key-read" && slices.Contains(sshTools, strings.TrimSuffix(a.exe, deleted)) {
 		w = &s.keyTools
 	}
 	by := a
@@ -519,7 +520,7 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	counted := false
 	switch {
 	case s.c.Now().Sub(w.last) >= spacing:
-		s.touched(ctx, w, a)
+		s.touched(w, a)
 		w.named = []string{pair}
 	case slices.Contains(w.named, pair) || w.tries >= maxNamed:
 		w.suppressed++
@@ -527,7 +528,7 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	default:
 		w.tries++
 		w.named = append(w.named, pair)
-		s.enqueue(ctx, &outgoing{about: a, prio: a.priority(), owes: []owed{{w.label, 1}},
+		s.enqueue(&outgoing{about: a, prio: a.priority(), owes: []owed{{w.label, 1}},
 			done: []func(bool){w.owedBy(1, &a, true)}})
 	}
 	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "counted", counted,
@@ -616,35 +617,35 @@ func shown(p string) string {
 
 // touched takes one occurrence a of d: its message goes to the queue, or within d's window it is counted for the
 // window's end. It reports whether a has a message of its own.
-func (s *service) touched(ctx context.Context, d *watched, a said) bool {
+func (s *service) touched(d *watched, a said) bool {
 	now := s.c.Now()
 	if now.Sub(d.last) < spacing {
 		d.suppressed++
 		return false
 	}
 	if d.suppressed > 0 { // a window that ended before a tick sent it: its count first, then this occurrence
-		s.held(ctx, d, now)
+		s.held(d, now)
 	}
-	s.notify(ctx, d, now, 0, &a)
+	s.notify(d, now, 0, &a)
 	return true
 }
 
 // held sends what d's ended window still owes: its unsent occurrence with the ones after it, or their count.
-func (s *service) held(ctx context.Context, d *watched, now time.Time) {
+func (s *service) held(d *watched, now time.Time) {
 	if d.unsent != nil {
-		s.notify(ctx, d, now, d.suppressed-1, d.unsent)
+		s.notify(d, now, d.suppressed-1, d.unsent)
 		return
 	}
-	s.notify(ctx, d, now, d.suppressed, nil)
+	s.notify(d, now, d.suppressed, nil)
 }
 
 // notify queues d's message, occurrence a and then n more when n is not 0, or the count n alone when a is nil, and
 // opens its window. One not sent is owed again: the window's end sends it, by flush.
-func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, a *said) {
+func (s *service) notify(d *watched, now time.Time, n int, a *said) {
 	m := &outgoing{about: d.about, n: n, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud}
 	all := n
 	if a != nil {
-		m.about, m.unsent, all = *a, false, n+1
+		m.about, all = *a, n+1
 	}
 	m.owes, m.prio = []owed{{d.label, all}}, m.about.priority()
 	if m.count && !m.unsent { // each was told once already; a count of ones never told sounds as they would have
@@ -653,14 +654,14 @@ func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, 
 	d.last, d.suppressed, d.unsent, d.owedLoud, d.named, d.tries = now, 0, nil, false, nil, 0
 	d.opened++
 	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) { d.owedLoud = d.owedLoud || !ok && m.unsent }}
-	s.enqueue(ctx, m)
+	s.enqueue(m)
 }
 
 // flush sends the reads held back in each window that has ended.
-func (s *service) flush(ctx context.Context, now time.Time) {
+func (s *service) flush(now time.Time) {
 	for _, d := range s.watchedAll() {
 		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
-			s.held(ctx, d, now)
+			s.held(d, now)
 		}
 	}
 }
@@ -761,7 +762,7 @@ func (s *service) gap(ctx context.Context, cause string) {
 		s.gapWins = append(s.gapWins, &watched{label: gapLabel + cause, about: said{kind: kindGap, cause: cause}})
 		i = len(s.gapWins) - 1
 	}
-	s.touched(ctx, s.gapWins[i], s.gapWins[i].about)
+	s.touched(s.gapWins[i], s.gapWins[i].about)
 }
 
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
@@ -771,7 +772,7 @@ func (s *service) tick(ctx context.Context) {
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
 	}
-	s.flush(ctx, now)
+	s.flush(now)
 	if s.test != nil {
 		if s.test.seen && !slices.Contains(s.test.proven, false) && s.test.persistProven() || now.Sub(s.test.start) >= testWait {
 			s.finish(ctx)
@@ -1004,17 +1005,17 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.say(ctx, "test passed "+t.nonce+suffix, healthyText, PriorityLow, told)
+		s.say("test passed "+t.nonce+suffix, healthyText, PriorityLow, told)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.say(ctx, "test failed "+t.nonce+" "+cause+suffix, testFailed(causes), PriorityDefault, told)
+	s.say("test failed "+t.nonce+" "+cause+suffix, testFailed(causes), PriorityDefault, told)
 }
 
 // say queues a message of the service itself, which no window owes.
-func (s *service) say(ctx context.Context, event, text string, p Priority, done ...func(bool)) {
-	s.enqueue(ctx, &outgoing{event: event, text: text, prio: p, done: done})
+func (s *service) say(event, text string, p Priority, done ...func(bool)) {
+	s.enqueue(&outgoing{event: event, text: text, prio: p, done: done})
 }
 
 // heard resets the silence: Laurel's file gave a byte.

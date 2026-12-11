@@ -23,7 +23,7 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
    key; default (a sound) a labelled reader at a decoy, a gap, a failed daily test; low (no sound) persistence until
    its gate, SSH's own programs at the key, every count, the start and a passed test.
 3. SSH's own programs are `/usr/bin/ssh`, `ssh-add`, `ssh-agent`, `ssh-keygen` and `/usr/lib/gcr-ssh-agent`, by the
-   record's exact `exe`, never the name a process gives itself. Their reads have a window of their own, so they use up
+   record's exact `exe` (with the kernel's " (deleted)" after an upgrade too), never the name a process gives itself. Their reads have a window of their own, so they use up
    none of the names another program's read of the key needs.
 4. A labelled reader has a window per decoy. One walk over several decoys that still waits is one message.
 5. The text is one Czech sentence: what, who, where, and what to do if it was not the maintainer. Persistence says

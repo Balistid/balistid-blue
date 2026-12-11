@@ -469,7 +469,7 @@ func TestPersistenceHeldAcrossARestart(t *testing.T) {
 	}
 	v := newUnit(t)
 	v.s.owe(c)
-	v.s.flush(t.Context(), v.clock.Now())
+	v.s.flush(v.clock.Now())
 	v.deliver(t)
 	if got := v.out.take(); !same(got, []string{"shadow: persistence rc 2 more times"}) {
 		t.Fatalf("after the restart: %q", got)
