@@ -869,13 +869,9 @@ func (s *service) locksNotHeld(ctx context.Context) []string {
 			slog.WarnContext(ctx, "decoy: locks not reread", "rule_version", ruleVersion, "err", err)
 			return []string{"locks not reread from the state"}
 		}
-		// The start's list and the state's now, both: a state that names fewer locks hides none (code review).
-		locks = slices.Clone(locks)
-		for _, l := range reread {
-			if !slices.Contains(locks, l) {
-				locks = append(locks, l)
-			}
-		}
+		// The state's list now, in its order: LoadState takes only root's file of the service's group, so a lock it no
+		// longer names was taken out by root (Codex on #378, LOW 3 and 4).
+		locks = reread
 	}
 	for i, l := range locks {
 		if s.c.Immutable == nil {
