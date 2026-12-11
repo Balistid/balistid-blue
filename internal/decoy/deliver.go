@@ -29,6 +29,7 @@ type outgoing struct {
 	recent, unsent bool
 	owes           []owed
 	event, text    string // a message of the service itself, which no window owes
+	verdict        bool   // the daily test's, which the cursor keeps while it waits
 	prio           Priority
 	queued         time.Time
 	done           []func(ok bool)
@@ -106,19 +107,14 @@ func (s *service) trim(ctx context.Context) {
 	}
 }
 
-// joins reports whether m names another decoy of the same walk as q, which has not left yet.
+// joins reports whether m and o name two decoys one process read: the same program in the same process, by its
+// record. A record without a process joins nothing.
 func (m *outgoing) joins(o *outgoing) bool {
-	single := func(x *outgoing) bool { return x.event == "" && !x.count && x.n == 0 }
-	if !single(m) || !single(o) || m.about.kind != o.about.kind {
-		return false
+	single := func(x *outgoing) bool {
+		return x.event == "" && !x.count && x.n == 0 && (x.about.kind == kindDecoy || x.about.kind == kindReader)
 	}
-	switch m.about.kind { //nolint:exhaustive // only a read of a decoy has another decoy to join
-	case kindReader:
-		return m.about.reader == o.about.reader
-	case kindDecoy:
-		return m.about.exe == o.about.exe && m.about.comm == o.about.comm && m.about.parent == o.about.parent
-	}
-	return false
+	a, b := m.about, o.about
+	return single(m) && single(o) && a.kind == b.kind && a.process != "" && a.process == b.process && a.pair() == b.pair()
 }
 
 // pump sends the loudest waiting message, the oldest of its priority, when none is under way. Only the send runs
@@ -126,6 +122,7 @@ func (m *outgoing) joins(o *outgoing) bool {
 // under way, which waits again: ntfy may then show that one twice, never lose it. So a read of a decoy waits for no
 // quieter message, however slowly ntfy answers (Codex on #374 and #378: 63 to 72 s behind a burst).
 func (s *service) pump(ctx context.Context) {
+	s.pumped = s.c.Now()
 	s.trim(ctx)
 	if len(s.queue) == 0 {
 		return
@@ -159,8 +156,9 @@ func (s *service) landed(ctx context.Context, err error) {
 	s.flight = nil
 	m.cancel()
 	if err != nil && (m.preempted || ctx.Err() != nil) {
-		slog.InfoContext(ctx, "decoy: message waits again", "rule_version", ruleVersion, "event", m.message().Event)
+		slog.InfoContext(ctx, "decoy: message waits again", s.attrs(m)...)
 		s.queue = slices.Insert(s.queue, 0, m)
+		s.trim(ctx)
 		return
 	}
 	s.settled(ctx, m, err)
@@ -168,18 +166,22 @@ func (s *service) landed(ctx context.Context, err error) {
 
 // settled logs m's outcome and gives it to the windows m spoke for. A failure fails the next test.
 func (s *service) settled(ctx context.Context, m *outgoing, err error) {
-	msg := m.message()
-	attrs := []any{"rule_version", ruleVersion, "event", msg.Event, "priority", int(msg.Priority),
-		"waited_ms", s.c.Now().Sub(m.queued).Milliseconds()}
 	if err != nil {
 		s.fails++
-		slog.ErrorContext(ctx, "decoy: message not sent", append(attrs, "err", err)...)
+		slog.ErrorContext(ctx, "decoy: message not sent", append(s.attrs(m), "err", err)...)
 	} else {
-		slog.InfoContext(ctx, "decoy: message sent", attrs...)
+		slog.InfoContext(ctx, "decoy: message sent", s.attrs(m)...)
 	}
 	for _, f := range m.done {
 		f(err == nil)
 	}
+}
+
+// attrs are what the journal says of m at each step.
+func (s *service) attrs(m *outgoing) []any {
+	msg := m.message()
+	return []any{"rule_version", ruleVersion, "event", msg.Event, "priority", int(msg.Priority),
+		"waited_ms", s.c.Now().Sub(m.queued).Milliseconds()}
 }
 
 // waiting are the messages that have not gone out, the one under way included.
@@ -190,18 +192,21 @@ func (s *service) waiting() []*outgoing {
 	return append([]*outgoing{s.flight}, s.queue...)
 }
 
-// stop ends the send under way and takes its result, so the cursor written after it says all that is owed.
+// stop ends the send under way and takes its result, sends what waits for Drain more, the loudest first, and says what
+// is left to the cursor written after it.
 func (s *service) stop(ctx context.Context) {
 	if s.flight != nil {
 		s.flight.preempted = true
 		s.flight.cancel()
 		s.landed(ctx, <-s.sent)
 	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.c.Drain)
+	defer cancel()
+	for dctx.Err() == nil && len(s.queue) > 0 {
+		s.pump(dctx)
+		s.landed(dctx, <-s.sent)
+	}
 	for _, m := range s.queue {
-		msg := "decoy: message waits for the next start"
-		if m.event != "" { // no window owes it: the cursor keeps only that a send failed
-			msg = "decoy: message not sent before the stop"
-		}
-		slog.WarnContext(ctx, msg, "rule_version", ruleVersion, "event", m.message().Event)
+		slog.WarnContext(ctx, "decoy: message waits for the next start", s.attrs(m)...)
 	}
 }

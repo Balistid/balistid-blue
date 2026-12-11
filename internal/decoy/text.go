@@ -1,6 +1,7 @@
 package decoy
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path"
 	"slices"
@@ -33,18 +34,26 @@ type said struct {
 	refused           bool // the call failed: nothing was read or changed
 	tool              bool // a key read by one of SSH's own programs
 	cause             string
+	process           string // the record's pid, "" when it has none
+}
+
+// pair is a program and its parent as a window remembers them: the recorded fields, not their display, so two programs
+// whose shown paths are cut alike stay two (Codex on #374, MED 4), and bounded, as the writer chose both.
+func (a said) pair() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(a.exe+"\x00"+a.parent)))
 }
 
 // priority is how a message of one occurrence sounds. A program at a decoy or at the SSH key rings high, unless it is
-// one of the desktop's readers (default) or of SSH's own programs (low). A gap sounds; persistence, on trial until its
-// gate, is low, and so is a count of more times (notify). Nothing is dropped for its priority.
+// one of the desktop's readers or of SSH's own programs, told by a path a process can forge: those sound too, so no
+// path makes a read silent. A gap sounds; persistence, on trial until its gate, is low, and so is a count of more times
+// (held). Nothing is dropped for its priority.
 func (a said) priority() Priority {
 	switch a.kind {
 	case kindDecoy, kindUnmatched:
 		return PriorityHigh
 	case kindKeyRead:
 		if a.tool {
-			return PriorityLow
+			return PriorityDefault
 		}
 		return PriorityHigh
 	case kindPersist, kindRemoved:
@@ -171,7 +180,7 @@ func (a said) sentence() string {
 	case kindUnmatched:
 		return "Na místo, kde leží falešné klíče, sáhl " + a.who() + ", ale nepoznám, na který" + notYou + stopIt + "."
 	case kindKeyRead:
-		key, did := "Tvůj SSH klíč", " četl "
+		key, did := "Zkouška: tvůj SSH klíč", " četl "
 		if a.file != "" {
 			key += " " + plain(a.file, maxPlace)
 		}
@@ -214,9 +223,9 @@ func (a said) subject() string {
 		return "Místo, kde leží falešné klíče"
 	case kindKeyRead:
 		if a.tool {
-			return "Tvůj SSH klíč a programy SSH"
+			return "Zkouška, tvůj SSH klíč a programy SSH"
 		}
-		return "Tvůj SSH klíč"
+		return "Zkouška, tvůj SSH klíč"
 	case kindPersist:
 		return "Zkouška, změny: " + placeOf(a.technique).thing
 	case kindRemoved:
@@ -254,8 +263,16 @@ var testParts = []struct{ prefix, part string }{
 	{"", "samotná zkouška"},
 }
 
-// testFailed is the failed daily test's message: which part, never a code.
-func testFailed(causes []string) string {
+// testText is the daily test's message: its number, the first eight digits of the journal's nonce, whether it is the
+// first since a start, and on a failure which part, never a code.
+func testText(nonce string, restarted bool, causes []string) string {
+	s := "Denní kontrola č. " + cutTo(nonce, 8)
+	if restarted {
+		s += " (první po restartu)"
+	}
+	if len(causes) == 0 {
+		return s + " prošla, hlídání funguje."
+	}
 	var parts []string
 	for _, c := range causes {
 		for _, p := range testParts {
@@ -267,5 +284,5 @@ func testFailed(causes []string) string {
 			}
 		}
 	}
-	return "Denní kontrola selhala, nefunguje: " + strings.Join(parts, ", ") + ". Řekni to Claudovi."
+	return s + " selhala, nefunguje: " + strings.Join(parts, ", ") + ". Řekni to Claudovi."
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -66,6 +65,8 @@ type Config struct {
 	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
 	Silence time.Duration
 	Send    Sender
+	// Drain is how long a stop still sends what waits, the loudest first.
+	Drain time.Duration
 	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
 	Exec func(ctx context.Context, bin, nonce string) (readable []int, err error)
 	// Cursor is the service's own StateDirectory, where it keeps its place in Laurel's file across a restart; ""
@@ -85,7 +86,8 @@ type watched struct {
 	label      string
 	rule       detect.Rule
 	about      said      // what a count of it counts
-	last       time.Time // zero until its first message, which is past any spacing
+	last       time.Time // when its window opened, with a named message; zero until its first, which is past any spacing
+	owedAt     time.Time // when what it owes was last queued: a count opens no window, so it hides no later occurrence
 	suppressed int
 	unsent     *said    // the occurrence of a message ntfy did not accept, which its retry names
 	owedLoud   bool     // the last run could not send an occurrence of it: its count sounds like one
@@ -133,6 +135,7 @@ type service struct {
 	queue      []*outgoing
 	flight     *outgoing  // the one message under way
 	sent       chan error // its result
+	pumped     time.Time  // when pump last ran
 	lastByte   time.Time  // when Laurel's file last gave a byte, or the start
 	saved      time.Time  // when the cursor was last written
 }
@@ -182,8 +185,8 @@ func Run(ctx context.Context, c Config) error {
 	s.keep(ctx, fl, keep)
 	defer func() {
 		s.stop(ctx)
+		s.keep(ctx, fl, keep)
 		if fl != nil {
-			s.keep(ctx, fl, keep)
 			fl.close()
 		}
 	}()
@@ -199,7 +202,7 @@ func Run(ctx context.Context, c Config) error {
 			}
 		}
 		if fl != nil {
-			n, err := fl.poll(ctx, func(l []byte) { s.record(ctx, l) }, func(c string) { s.gap(ctx, c) })
+			n, err := fl.poll(ctx, func(l []byte) { s.record(ctx, l); s.between(ctx) }, func(c string) { s.gap(ctx, c) })
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
@@ -319,8 +322,8 @@ var readers = []labelled{
 }
 
 // sshTools are SSH's own programs at their packaged paths, which read the key in the maintainer's ordinary work: their
-// reads are told without a sound. The path is the kernel's, never the name a process gives itself. What stays open: a
-// process that uses the key through ssh itself, and a bind mount over such a path in a user namespace.
+// reads sound and do not ring. The path is the kernel's, never the name a process gives itself, and still no proof: a
+// bind mount in a user namespace or a library loaded into ssh gets the sound in place of the ring, never silence.
 // An agent that still runs after an upgrade replaced its file is one of them too.
 var sshTools = []string{"/usr/bin/ssh", "/usr/bin/ssh-add", "/usr/bin/ssh-agent", "/usr/bin/ssh-keygen", "/usr/lib/gcr-ssh-agent"}
 
@@ -405,7 +408,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 				w, class = &s.readerWins[reader*len(s.decoys)+i], readers[reader].label
 			}
 			a := w.about
-			a.exe, a.comm, a.parent, a.refused = by.exe, by.comm, by.parent, by.refused
+			a.exe, a.comm, a.parent, a.refused, a.process = by.exe, by.comm, by.parent, by.refused, by.process
 			counted := !s.touched(w, a)
 			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number, "reader", class,
 				"counted", counted, "exe", shown(by.exe), "comm", shown(by.comm), "parent", shown(by.parent), "refused", by.refused, "ids", recordIDs(ev))
@@ -432,6 +435,7 @@ func saidBy(ev map[string]any) said {
 		a.parent, _ = by["exe"].(string)
 	}
 	a.refused = sc["success"] == "no"
+	a.process = recordIDs(ev)["pid"]
 	return a
 }
 
@@ -514,14 +518,10 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	by := a
 	a = w.about
 	a.exe, a.comm, a.parent, a.refused, a.file = by.exe, by.comm, by.parent, by.refused, s.target(ev, technique)
-	// A pair is its recorded fields, not their display: two programs whose shown paths are cut alike stay two (Codex
-	// on #374, MED 4). The digest bounds what a window keeps of a program the writer chose.
-	pair := fmt.Sprintf("%x", sha256.Sum256([]byte(a.exe+"\x00"+a.parent)))
-	counted := false
+	pair, counted := a.pair(), false
 	switch {
 	case s.c.Now().Sub(w.last) >= spacing:
-		s.touched(w, a)
-		w.named = []string{pair}
+		s.touched(w, a) // it opens the window and names a in it
 	case slices.Contains(w.named, pair) || w.tries >= maxNamed:
 		w.suppressed++
 		counted = true
@@ -537,7 +537,7 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 
 // owedBy is what d owes when a message of its window now open is not sent: n occurrences, and the first of them that
 // is named, a, by name at the window's end, as loud as it would have been. A later one is counted behind it. With
-// again, or behind another, a's program may be named by its next write too, within maxNamed.
+// again, or behind another, a's program, and no other, may be named by its next write too, within maxNamed.
 func (d *watched) owedBy(n int, a *said, again bool) func(ok bool) {
 	window := d.opened
 	return func(ok bool) {
@@ -546,7 +546,7 @@ func (d *watched) owedBy(n int, a *said, again bool) func(ok bool) {
 		}
 		d.suppressed += n
 		if a != nil && d.opened == window && (again || d.unsent != nil) {
-			d.named = nil
+			d.named = slices.DeleteFunc(d.named, func(pair string) bool { return pair == a.pair() })
 		}
 		if d.unsent == nil {
 			d.unsent = a
@@ -623,36 +623,31 @@ func (s *service) touched(d *watched, a said) bool {
 		d.suppressed++
 		return false
 	}
-	if d.suppressed > 0 { // a window that ended before a tick sent it: its count first, then this occurrence
-		s.held(d, now)
-	}
-	s.notify(d, now, 0, &a)
+	s.held(d, now) // what its ended window owes first, when no tick has sent it
+	d.last, d.named, d.tries = now, []string{a.pair()}, 0
+	d.opened++
+	s.enqueue(&outgoing{about: a, prio: a.priority(), owes: []owed{{d.label, 1}}, done: []func(bool){d.owedBy(1, &a, false)}})
 	return true
 }
 
-// held sends what d's ended window still owes: its unsent occurrence with the ones after it, or their count.
+// held queues what d's ended window still owes, its unsent occurrence with the ones after it, or their count. It opens
+// no window: the next occurrence has a message of its own (Codex on #379, H2). One not sent is owed again and tried
+// after another spacing.
 func (s *service) held(d *watched, now time.Time) {
-	if d.unsent != nil {
-		s.notify(d, now, d.suppressed-1, d.unsent)
+	if d.suppressed == 0 || now.Sub(d.last) < spacing || now.Sub(d.owedAt) < spacing {
 		return
 	}
-	s.notify(d, now, d.suppressed, nil)
-}
-
-// notify queues d's message, occurrence a and then n more when n is not 0, or the count n alone when a is nil, and
-// opens its window. One not sent is owed again: the window's end sends it, by flush.
-func (s *service) notify(d *watched, now time.Time, n int, a *said) {
-	m := &outgoing{about: d.about, n: n, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud}
-	all := n
+	all, a := d.suppressed, d.unsent
+	m := &outgoing{about: d.about, n: all, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud,
+		owes: []owed{{d.label, all}}}
 	if a != nil {
-		m.about, all = *a, n+1
+		m.about, m.n = *a, all-1
 	}
-	m.owes, m.prio = []owed{{d.label, all}}, m.about.priority()
+	m.prio = m.about.priority()
 	if m.count && !m.unsent { // each was told once already; a count of ones never told sounds as they would have
 		m.prio = PriorityLow
 	}
-	d.last, d.suppressed, d.unsent, d.owedLoud, d.named, d.tries = now, 0, nil, false, nil, 0
-	d.opened++
+	d.owedAt, d.suppressed, d.unsent, d.owedLoud = now, 0, nil, false
 	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) {
 		if !ok && m.unsent {
 			d.owedLoud = true
@@ -664,9 +659,7 @@ func (s *service) notify(d *watched, now time.Time, n int, a *said) {
 // flush sends the reads held back in each window that has ended.
 func (s *service) flush(now time.Time) {
 	for _, d := range s.watchedAll() {
-		if d.suppressed > 0 && now.Sub(d.last) >= spacing {
-			s.held(d, now)
-		}
+		s.held(d, now)
 	}
 }
 
@@ -680,7 +673,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
-	c.Held, c.Unsent, c.Failed = nil, nil, s.fails > 0
+	c.Held, c.Unsent, c.Verdicts, c.Failed = nil, nil, nil, s.fails > 0
 	owe := func(label string, n int, loud bool) {
 		if c.Held == nil {
 			c.Held = map[string]int{}
@@ -696,11 +689,14 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		}
 	}
 	for _, m := range s.waiting() {
-		c.Failed = c.Failed || m.event != "" // a message no window owes: the next test says it was not sent
+		if m.verdict { // of the daily test; a start not told is told by the next one
+			c.Verdicts = append(c.Verdicts, verdict{Event: cutTo(m.event, maxVerdict), Text: cutTo(m.text, maxVerdict), Failed: m.prio != PriorityLow})
+		}
 		for _, o := range m.owes {
 			owe(o.label, o.n, !m.count || m.unsent)
 		}
 	}
+	c.Verdicts = c.Verdicts[max(0, len(c.Verdicts)-maxVerdicts):] // the newest
 	s.saved = s.c.Now()
 	if err := c.save(s.c.Cursor); err != nil {
 		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
@@ -735,6 +731,13 @@ func (s *service) owe(c *cursor) {
 	if c.Failed { // a fresh service has sent nothing yet
 		s.fails = 1
 	}
+	for _, v := range c.Verdicts {
+		p := PriorityLow
+		if v.Failed {
+			p = PriorityDefault
+		}
+		s.enqueue(&outgoing{event: v.Event, text: v.Text, prio: p, verdict: true})
+	}
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
@@ -752,7 +755,6 @@ func (s *service) owe(c *cursor) {
 const (
 	gapLabel    = "gap in laurel's file "
 	startedText = "Hlídání se spustilo."
-	healthyText = "Denní kontrola prošla, hlídání funguje."
 )
 
 // gap fails the next test and is sent at once: a restart is read back from the cursor (ADR 0087 point 4).
@@ -1009,17 +1011,33 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.say("test passed "+t.nonce+suffix, healthyText, PriorityLow, told)
+		s.enqueue(&outgoing{event: "test passed " + t.nonce + suffix, text: testText(t.nonce, suffix != "", nil), prio: PriorityLow,
+			verdict: true, done: []func(bool){told}})
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.say("test failed "+t.nonce+" "+cause+suffix, testFailed(causes), PriorityDefault, told)
+	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause + suffix, text: testText(t.nonce, suffix != "", causes),
+		prio: PriorityDefault, verdict: true, done: []func(bool){told}})
 }
 
 // say queues a message of the service itself, which no window owes.
 func (s *service) say(event, text string, p Priority, done ...func(bool)) {
 	s.enqueue(&outgoing{event: event, text: text, prio: p, done: done})
+}
+
+// between lets a message leave while a long stretch of the file is read, once a second, and holds the queue's cap.
+func (s *service) between(ctx context.Context) {
+	s.trim(ctx)
+	if s.c.Now().Sub(s.pumped) < time.Second {
+		return
+	}
+	select {
+	case err := <-s.sent:
+		s.landed(ctx, err)
+	default:
+	}
+	s.pump(ctx)
 }
 
 // heard resets the silence: Laurel's file gave a byte.

@@ -28,6 +28,7 @@ const (
 	memLimit    = 48 << 20
 	httpTimeout = 10 * time.Second
 	poll        = time.Second
+	drain       = 5 * time.Second // of a stop, whose limit is systemd's 90 s
 	maxHeader   = 16 << 10
 )
 
@@ -36,6 +37,7 @@ const (
 type host struct {
 	state, topic, log, bin, base string
 	cursor                       string // systemd's $STATE_DIRECTORY; "" keeps no cursor
+	drain                        time.Duration
 	owner                        decoy.Owner
 	stderr                       io.Writer
 }
@@ -54,7 +56,7 @@ func main() {
 // hostOf is the machine's host: the fixed paths, its own binary and systemd's $STATE_DIRECTORY for the cursor.
 func hostOf(bin, stateDirectory string) host {
 	return host{state: stateFile, topic: topicFile, log: laurelLog, bin: bin, base: decoy.NtfyURL,
-		cursor: cursorDir(stateDirectory), owner: owner(), stderr: os.Stderr}
+		cursor: cursorDir(stateDirectory), drain: drain, owner: owner(), stderr: os.Stderr}
 }
 
 func run(ctx context.Context, args []string, h host) int {
@@ -101,7 +103,7 @@ func serve(ctx context.Context, h host) error {
 
 func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
 	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
-		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor,
+		Silence: decoy.SilenceLimit, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor, Drain: h.drain,
 		Immutable: decoy.Immutable, Locks: func() ([]string, error) {
 			s, err := decoy.LoadState(h.state, h.owner)
 			return s.Locks, err //nolint:wrapcheck // the daily test names the cause

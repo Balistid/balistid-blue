@@ -317,6 +317,12 @@ func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread) // louder than the start
 	waitFor(t, s.msgs, "started")
 	s.stop()
+	c := cursorNow(t, dir)
+	if c.Held["gap in laurel's file "+gapUnread] == 0 && len(c.Unsent) == 0 {
+		t.Fatalf("the polls without a file are not kept: %+v", c)
+	}
+	c.Held, c.Unsent = nil, nil // how many polls is the clock's, not this test's
+	must(t, c.save(dir))
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // Laurel's first file, while stopped
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
@@ -449,7 +455,7 @@ func must(t *testing.T, err error) {
 // The cursor's limits, as numbers: they are decisions, not derived from anything a test could compute.
 func TestCursorLimitsAreTheDecidedOnes(t *testing.T) {
 	if keepStarts != 5 || stormStarts != 3 || stormWindow != 10*time.Minute || cursorEvery != 10*time.Second ||
-		maxCursor != 4096 || maxHeld != 64 || cursorSchema != 1 || cursorName != "cursor.json" {
+		maxCursor != 8192 || maxVerdicts != 2 || maxVerdict != 400 || maxHeld != 64 || cursorSchema != 1 || cursorName != "cursor.json" {
 		t.Fatal("a cursor limit moved without its test")
 	}
 }
@@ -729,15 +735,31 @@ func TestOpenFollowerAtTellsUnreadableFromGone(t *testing.T) {
 	fl.close()
 }
 
-// Only a label that holds something can be unsent.
-func TestACursorWithMoreUnsentThanHeldIsRefused(t *testing.T) {
+// Only a label that holds something can be unsent, once; a result is the daily test's and bounded.
+func TestACursorThatDoesNotAddUpIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	must(t, (&cursor{SchemaVersion: cursorSchema, Held: map[string]int{"a": 1}, Unsent: []string{"a"}}).save(dir))
 	if _, err := loadCursor(dir); err != nil {
 		t.Fatal(err)
 	}
-	must(t, (&cursor{SchemaVersion: cursorSchema, Held: map[string]int{"a": 1}, Unsent: []string{"a", "b"}}).save(dir))
-	if _, err := loadCursor(dir); err == nil {
-		t.Fatal("accepted")
+	good := verdict{Event: "test passed ab", Text: "x"}
+	for name, c := range map[string]*cursor{
+		"a label it does not hold":  {Held: map[string]int{"a": 1}, Unsent: []string{"b"}},
+		"a label twice":             {Held: map[string]int{"a": 1, "b": 1}, Unsent: []string{"a", "a"}},
+		"three results":             {Verdicts: []verdict{good, good, good}},
+		"a result of nothing":       {Verdicts: []verdict{{Event: "test passed ab"}}},
+		"a result that is no test":  {Verdicts: []verdict{{Event: "decoy 1 touched", Text: "x"}}},
+		"a result's event too long": {Verdicts: []verdict{{Event: "test " + strings.Repeat("x", 396), Text: "x"}}},
+		"a result's text too long":  {Verdicts: []verdict{{Event: "test passed", Text: strings.Repeat("x", 401)}}},
+	} {
+		c.SchemaVersion = cursorSchema
+		must(t, c.save(dir))
+		if _, err := loadCursor(dir); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	must(t, (&cursor{SchemaVersion: cursorSchema, Verdicts: []verdict{good, {Event: "test " + strings.Repeat("x", 395), Text: strings.Repeat("x", 400)}}}).save(dir))
+	if _, err := loadCursor(dir); err != nil {
+		t.Errorf("results at their caps: %v", err)
 	}
 }
