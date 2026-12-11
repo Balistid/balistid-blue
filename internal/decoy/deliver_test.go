@@ -149,6 +149,14 @@ func TestAWalkIsOneMessage(t *testing.T) {
 	if got := u.out.take(); !same(got, []string{"decoy 1 touched, decoy 2 touched", "decoy 3 touched"}) {
 		t.Fatalf("got %q", got)
 	}
+	u.clock.add(2 * wantSpacing)
+	read(1, "/usr/bin/rg", 9)
+	read(0, "/usr/bin/rg", 9)
+	u.deliver(t)
+	if got := u.out.last.Text; !strings.HasPrefix(got, "Na falešné klíče č. 1 a 2 sáhl program rg.") {
+		t.Fatalf("a walk reads %s", got)
+	}
+	u.out.take()
 	for why, pid := range map[string]int{"another process": 8, "no process": 0} {
 		u.clock.add(2 * wantSpacing)
 		read(0, "/usr/lib/xdg-desktop-portal-gtk", min(pid, 7))
@@ -240,10 +248,11 @@ func TestALateFailureIsOwedByTheOpenWindow(t *testing.T) {
 
 // Only an occurrence that waits, of the same walk, takes another decoy in.
 func TestJoins(t *testing.T) {
-	walk := outgoing{about: said{kind: kindDecoy, exe: "/e", comm: "c", parent: "/p", process: "7"}}
-	reader := outgoing{about: said{kind: kindReader, exe: "/r", process: "7"}}
+	walk := outgoing{about: said{kind: kindDecoy, decoys: []int{1}, exe: "/e", comm: "c", parent: "/p", process: "7"}}
+	reader := outgoing{about: said{kind: kindReader, decoys: []int{1}, exe: "/r", process: "7"}}
+	next := func(m *outgoing) { m.about.decoys = []int{2} }
 	with := func(m outgoing, f func(*outgoing)) *outgoing { f(&m); return &m }
-	if !walk.joins(with(walk, func(*outgoing) {})) || !reader.joins(with(reader, func(*outgoing) {})) {
+	if !walk.joins(with(walk, next)) || !reader.joins(with(reader, next)) {
 		t.Fatal("one walk is two messages")
 	}
 	for name, o := range map[string]*outgoing{
@@ -252,21 +261,25 @@ func TestJoins(t *testing.T) {
 		"another parent":  with(walk, func(m *outgoing) { m.about.parent = "/x" }),
 		"a count":         with(walk, func(m *outgoing) { m.count = true }),
 		"with repeats":    with(walk, func(m *outgoing) { m.n = 1 }),
+		"the same decoy":  with(walk, func(*outgoing) {}),
 		"the service's":   with(walk, func(m *outgoing) { m.event = "started" }),
 		"a reader":        &reader,
 	} {
+		if name != "the same decoy" {
+			next(o)
+		}
 		if walk.joins(o) || o.joins(&walk) {
 			t.Errorf("%s joined", name)
 		}
 	}
-	if nobody := with(walk, func(m *outgoing) { m.about.process = "" }); nobody.joins(with(*nobody, func(*outgoing) {})) {
+	if nobody := with(walk, func(m *outgoing) { m.about.process = "" }); nobody.joins(with(*nobody, next)) {
 		t.Error("two records without a process joined")
 	}
 	if same := with(walk, func(m *outgoing) { m.about.kind = kindReader }); walk.joins(same) || same.joins(&walk) {
 		t.Error("a labelled and an unlabelled read joined")
 	}
 	key := outgoing{about: said{kind: kindKeyRead, exe: "/e", process: "7"}}
-	if key.joins(with(key, func(*outgoing) {})) {
+	if key.joins(with(key, next)) {
 		t.Error("two key reads joined")
 	}
 }
@@ -423,7 +436,7 @@ func TestTheCursorCountsWhatWaits(t *testing.T) {
 	}
 	u.s.say("started", startedText, PriorityLow)
 	u.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
-	if c := cursorNow(t, dir); c.Failed || len(c.Verdicts) != 0 {
+	if c := cursorNow(t, dir); c.Failed {
 		t.Fatalf("a waiting start, which the next start tells: %+v", c)
 	}
 }
@@ -738,42 +751,61 @@ func TestAStopSendsWhatWaits(t *testing.T) {
 	}
 }
 
-// A daily test's result that could not be sent before a stop is sent after the next start in its own words, as loud,
-// and fails no later test (Codex on #379, H4).
-func TestAResultOutlivesAStop(t *testing.T) {
+// A daily test's result that did not go out before a stop fails the next start's test, whether it still waited, as
+// with no network, or ntfy refused it while the stop drained.
+func TestAResultNotSentFailsTheNextTest(t *testing.T) {
+	for name, drain := range map[string]time.Duration{"waiting": 0, "refused": time.Minute} {
+		u := newUnit(t)
+		u.s.c.Cursor, u.s.c.Drain, u.out.fail = t.TempDir(), drain, true
+		u.s.test = &pending{nonce: "0123456789abcdef", seen: true}
+		u.s.finish(t.Context())
+		u.s.stop(t.Context())
+		u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+		v := newUnit(t)
+		v.s.owe(cursorNow(t, u.s.c.Cursor))
+		v.startTest(t)
+		v.tick(t)
+		if got := v.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "test failed ") || !strings.Contains(got[0], " unsent message") {
+			t.Errorf("%s: the next test: %q", name, got)
+		}
+		if want := "nefunguje: posílání zpráv. Řekni to Claudovi."; !strings.HasSuffix(v.out.last.Text, want) || v.out.last.Priority != PriorityDefault {
+			t.Errorf("%s: %+v", name, v.out.last)
+		}
+	}
+}
+
+// A named retry takes one of the next window's names: ten minutes carry the first and maxNamed more, never five (Codex
+// on #379's reply, New 3); once ten minutes passed it takes none.
+func TestANamedRetryCountsForTheNextWindow(t *testing.T) {
+	for late, want := range map[time.Duration]int{0: 1 + wantMaxNamed, wantSpacing - 1: 1 + wantMaxNamed, wantSpacing: 2 + wantMaxNamed} {
+		u := newUnit(t)
+		u.out.fail = true
+		u.record(t, persistRec("rc", "/tmp/first", ""))
+		u.out.fail = false
+		u.clock.add(wantSpacing)
+		u.tick(t) // the retry, named
+		u.clock.add(late)
+		for i := range 6 {
+			u.record(t, persistRec("rc", fmt.Sprintf("/tmp/w%d", i), ""))
+		}
+		if got := u.out.take(); len(got) != want || got[0] != "shadow: persistence rc by /tmp/first (from ?)" {
+			t.Errorf("%s after the retry: %d messages, want %d: %q", late, len(got), want, got)
+		}
+	}
+}
+
+// A read of a decoy whose earlier read still waits is its own message, behind the count between them.
+func TestAWalkNamesADecoyOnce(t *testing.T) {
 	u := newUnit(t)
-	u.s.c.Cursor = t.TempDir()
-	u.s.gap(t.Context(), gapCut)
-	u.s.restarted = false
-	u.s.test = &pending{nonce: "0123456789abcdef", seen: true}
-	u.s.finish(t.Context())
-	u.s.test = &pending{nonce: "fedcba9876543210", seen: true}
-	u.s.finish(t.Context())
-	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
-	v := newUnit(t)
-	v.s.owe(cursorNow(t, u.s.c.Cursor))
-	v.s.c.Cursor = u.s.c.Cursor
-	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema}) // kept again while it waits
-	if c := cursorNow(t, v.s.c.Cursor); len(c.Verdicts) != 2 || c.Failed {
-		t.Fatalf("kept %+v", c)
+	read := strings.Replace(byExe(opened(t, u.f.st.Decoys[0].Path, "x"), "/usr/bin/rg"), `"exe":`, `"pid":7,"exe":`, 1)
+	for range 2 {
+		u.s.record(t.Context(), []byte(read))
 	}
-	v.deliver(t)
-	got := v.out.take()
-	if !slices.Contains(got, "test failed 0123456789abcdef gap: cut line") || !slices.Contains(got, "test passed fedcba9876543210") {
-		t.Fatalf("after the restart: %q", got)
-	}
-	if v.out.last.Text != "Denní kontrola č. fedcba98 prošla, hlídání funguje." || v.out.last.Priority != PriorityLow || v.s.fails != 0 {
-		t.Fatalf("%+v, %d fails", v.out.last, v.s.fails)
-	}
-	if !slices.Contains(v.out.prios, PriorityDefault) {
-		t.Fatalf("the failed test sounds %v", v.out.prios)
-	}
-	for range 3 { // more than the cursor takes: the newest are kept
-		v.s.enqueue(&outgoing{event: "test passed x", text: strings.Repeat("ž", 300), verdict: true})
-	}
-	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
-	if c := cursorNow(t, v.s.c.Cursor); len(c.Verdicts) != 2 || len(c.Verdicts[0].Text) != 400 {
-		t.Fatalf("kept %+v", c)
+	u.clock.add(wantSpacing)
+	u.s.record(t.Context(), []byte(read))
+	u.deliver(t)
+	if got := u.out.take(); !same(got, []string{"decoy 1 touched", "decoy 1 touched", "decoy 1 touched 1 more time"}) {
+		t.Fatalf("got %q", got)
 	}
 }
 
@@ -801,6 +833,10 @@ func TestAnAlertLeavesDuringALongPoll(t *testing.T) {
 		u.clock.add(time.Second)
 		u.s.between(ctx)
 	}
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)})) // it catches a lost context
+	defer slog.SetDefault(prev)
 	for i := range 100 {
 		u.s.say(fmt.Sprint(i), "", PriorityLow)
 		u.s.between(ctx)
@@ -838,5 +874,65 @@ func TestEveryStepNamesThePriority(t *testing.T) {
 		if want := `"msg":"decoy: message ` + msg + `","rule_version":"decoy/2","event":"x","priority":3,"waited_ms":0`; !strings.Contains(logs.String(), want) {
 			t.Errorf("no %s in %s", want, logs.String())
 		}
+	}
+	if !strings.Contains(logs.String(), `"for_a_louder":false`) {
+		t.Errorf("the stop is told as a louder message: %s", logs.String())
+	}
+}
+
+// Of equally quiet messages a full queue gives up the newest.
+func TestAFullQueueKeepsTheOldest(t *testing.T) {
+	u := newUnit(t)
+	for i := range 65 {
+		u.s.say(fmt.Sprint(i), "", PriorityLow)
+	}
+	u.s.trim(t.Context())
+	if n := len(u.s.queue); n != 64 || u.s.queue[0].event != "0" || u.s.queue[63].event != "63" {
+		t.Fatalf("%d waiting, from %q to %q", n, u.s.queue[0].event, u.s.queue[n-1].event)
+	}
+}
+
+// Each named message opens a window of its own number, which a late result is told apart by.
+func TestEachNamedMessageOpensAWindow(t *testing.T) {
+	u := newUnit(t)
+	for range 3 {
+		u.record(t, opened(t, u.f.st.Decoys[0].Path, "x"))
+		u.record(t, opened(t, u.f.st.Decoys[0].Path, "x"))
+		u.clock.add(wantSpacing)
+		u.tick(t)
+	}
+	if n := u.s.decoys[0].opened; n != 3 {
+		t.Fatalf("%d windows", n)
+	}
+}
+
+// A record that names no decoy rings as a read of one, in its own words.
+func TestAnUnmatchedRecordRings(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, byExe(rec(auditKey, "x", 99, superDev, "x"), "/tmp/x"))
+	want := "Na místo, kde leží falešné klíče, sáhl program /tmp/x, ale nepoznám, na který. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
+	if u.out.last.Text != want || u.out.last.Priority != PriorityHigh {
+		t.Fatalf("%+v", u.out.last)
+	}
+}
+
+// A message put back over a full queue does not take it past its cap.
+func TestAMessagePutBackKeepsTheCap(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)})) // it catches a lost context
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	u.s.c.Send = make(deaf, 1)
+	u.s.say("first", "", PriorityLow)
+	u.s.pump(t.Context())
+	for range 64 {
+		u.s.say("x", "", PriorityLow)
+	}
+	u.s.flight.preempted = true
+	u.s.flight.cancel()
+	u.s.landed(t.Context(), <-u.s.sent)
+	if n := len(u.s.queue); n != 64 || u.s.queue[0].event != "first" || u.s.fails != 1 {
+		t.Fatalf("%d waiting, first %q, %d fails", n, u.s.queue[0].event, u.s.fails)
 	}
 }

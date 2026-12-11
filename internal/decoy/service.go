@@ -88,6 +88,7 @@ type watched struct {
 	about      said      // what a count of it counts
 	last       time.Time // when its window opened, with a named message; zero until its first, which is past any spacing
 	owedAt     time.Time // when what it owes was last queued: a count opens no window, so it hides no later occurrence
+	renamed    time.Time // when that last named an occurrence: it takes one of the names of a window opened within spacing
 	suppressed int
 	unsent     *said    // the occurrence of a message ntfy did not accept, which its retry names
 	owedLoud   bool     // the last run could not send an occurrence of it: its count sounds like one
@@ -625,6 +626,9 @@ func (s *service) touched(d *watched, a said) bool {
 	}
 	s.held(d, now) // what its ended window owes first, when no tick has sent it
 	d.last, d.named, d.tries = now, []string{a.pair()}, 0
+	if now.Sub(d.renamed) < spacing {
+		d.tries = 1
+	}
 	d.opened++
 	s.enqueue(&outgoing{about: a, prio: a.priority(), owes: []owed{{d.label, 1}}, done: []func(bool){d.owedBy(1, &a, false)}})
 	return true
@@ -641,7 +645,7 @@ func (s *service) held(d *watched, now time.Time) {
 	m := &outgoing{about: d.about, n: all, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud,
 		owes: []owed{{d.label, all}}}
 	if a != nil {
-		m.about, m.n = *a, all-1
+		m.about, m.n, d.renamed = *a, all-1, now
 	}
 	m.prio = m.about.priority()
 	if m.count && !m.unsent { // each was told once already; a count of ones never told sounds as they would have
@@ -673,7 +677,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
-	c.Held, c.Unsent, c.Verdicts, c.Failed = nil, nil, nil, s.fails > 0
+	c.Held, c.Unsent, c.Failed = nil, nil, s.fails > 0
 	owe := func(label string, n int, loud bool) {
 		if c.Held == nil {
 			c.Held = map[string]int{}
@@ -689,14 +693,11 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 		}
 	}
 	for _, m := range s.waiting() {
-		if m.verdict { // of the daily test; a start not told is told by the next one
-			c.Verdicts = append(c.Verdicts, verdict{Event: cutTo(m.event, maxVerdict), Text: cutTo(m.text, maxVerdict), Failed: m.prio != PriorityLow})
-		}
+		c.Failed = c.Failed || m.verdict // the next test says it was not sent; a start not told is told by the next one
 		for _, o := range m.owes {
 			owe(o.label, o.n, !m.count || m.unsent)
 		}
 	}
-	c.Verdicts = c.Verdicts[max(0, len(c.Verdicts)-maxVerdicts):] // the newest
 	s.saved = s.c.Now()
 	if err := c.save(s.c.Cursor); err != nil {
 		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
@@ -730,13 +731,6 @@ func (s *service) watchedAll() []*watched {
 func (s *service) owe(c *cursor) {
 	if c.Failed { // a fresh service has sent nothing yet
 		s.fails = 1
-	}
-	for _, v := range c.Verdicts {
-		p := PriorityLow
-		if v.Failed {
-			p = PriorityDefault
-		}
-		s.enqueue(&outgoing{event: v.Event, text: v.Text, prio: p, verdict: true})
 	}
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()

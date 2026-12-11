@@ -13,13 +13,14 @@ import (
 type kind int
 
 const (
-	kindDecoy     kind = iota + 1 // a program at a decoy
-	kindReader                    // the desktop's own file dialog or file manager at a decoy
-	kindUnmatched                 // a record of the decoy rules that names no decoy
-	kindPersist                   // a write to a place programs start from
-	kindKeyRead                   // a read of the maintainer's own SSH key
-	kindRemoved                   // a persistence rule the kernel removed
-	kindGap                       // records the service could not read
+	_             kind = iota
+	kindDecoy          // a program at a decoy
+	kindReader         // the desktop's own file dialog or file manager at a decoy
+	kindUnmatched      // a record of the decoy rules that names no decoy
+	kindPersist        // a write to a place programs start from
+	kindKeyRead        // a read of the maintainer's own SSH key
+	kindRemoved        // a persistence rule the kernel removed
+	kindGap            // records the service could not read
 )
 
 // said is what one message tells the maintainer. exe, comm, parent and file are the record's, so a process chose
@@ -109,7 +110,7 @@ func (a said) who() string {
 		return "neznámý program"
 	}
 	s := "program " + name(a.exe)
-	if a.comm != "" && !strings.HasPrefix(path.Base(a.exe), a.comm) {
+	if !strings.HasPrefix(path.Base(a.exe), a.comm) {
 		s += " (" + plain(a.comm, maxComm) + ")"
 	}
 	if a.parent != "" {
@@ -266,7 +267,7 @@ var testParts = []struct{ prefix, part string }{
 // testText is the daily test's message: its number, the first eight digits of the journal's nonce, whether it is the
 // first since a start, and on a failure which part, never a code.
 func testText(nonce string, restarted bool, causes []string) string {
-	s := "Denní kontrola č. " + cutTo(nonce, 8)
+	s := "Denní kontrola č. " + nonce[:min(len(nonce), 8)]
 	if restarted {
 		s += " (první po restartu)"
 	}

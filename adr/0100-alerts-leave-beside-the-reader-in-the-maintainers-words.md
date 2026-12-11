@@ -31,8 +31,9 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
    says "Zkouška" in place of shadow. A path, a program and its name are the process's own: they show as letters,
    digits and `._/~+@-`, cut at 60, 40 and 16 bytes. The size change and the command of ADR 0097 point 3 leave the
    message. `acceptance/4.toml` lists what a message may carry. The daily test shows its nonce's first 8 digits.
-6. A stop sends what waits for 5 s more. What is left goes into the cursor: a daily test's result in its words, an alert
-   as its window's label and count, as loud, without its program, which no cursor carries (`acceptance/5.toml`).
+6. A stop sends what waits for 5 s more. What is left goes into the cursor: an alert as its window's label and count, as
+   loud, without its program, which no cursor carries (`acceptance/5.toml`); a daily test's result only as a message
+   not sent, which fails the next test.
 7. The journal keeps the rules' words as `event`, with `priority` and `waited_ms`; a decoy's touch names its exe, comm,
    parent, ids, its reader's class and whether it was counted. The gates' numbers are counted from these.
 

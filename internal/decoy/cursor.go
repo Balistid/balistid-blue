@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -18,30 +17,13 @@ const cursorSchema = 1
 
 const (
 	cursorName  = "cursor.json"
-	maxCursor   = 8 << 10
+	maxCursor   = 4 << 10
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
 	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (38 at most)
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
-	maxVerdicts = 2   // a day apart: more wait only while ntfy has not answered for days
-	maxVerdict  = 400 // bytes of a result's event, and of its text
 )
-
-// verdict is a daily test's result as the phone and the journal say it: the service's own words, never a program's.
-type verdict struct {
-	Event  string `json:"event"`
-	Text   string `json:"text"`
-	Failed bool   `json:"failed,omitempty"`
-}
-
-// cutTo is s at most n bytes long, whole characters only.
-func cutTo(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return strings.ToValidUTF8(s[:n], "")
-}
 
 // cursor is where the service stopped in Laurel's file (ADR 0087 point 4, amended 2026-12-03): the inode of the file
 // and the end of the last whole line it handed on, what those lines still owe the phone (reads held back or not sent,
@@ -52,8 +34,7 @@ type cursor struct {
 	Ino           uint64         `json:"ino"`
 	Offset        int64          `json:"offset"`
 	Held          map[string]int `json:"held,omitempty"`
-	Unsent        []string       `json:"unsent,omitempty"`   // the labels in Held whose own message never went out
-	Verdicts      []verdict      `json:"verdicts,omitempty"` // daily tests' results not sent
+	Unsent        []string       `json:"unsent,omitempty"` // the labels in Held whose own message never went out
 	Failed        bool           `json:"failed,omitempty"`
 	Starts        []int64        `json:"starts"` // unix seconds, the newest last
 }
@@ -74,16 +55,11 @@ func loadCursor(dir string) (*cursor, error) {
 	}
 	var c cursor
 	if err := json.Unmarshal(b, &c); err != nil || c.SchemaVersion != cursorSchema || c.Offset < 0 ||
-		len(c.Starts) > keepStarts || len(c.Held) > maxHeld || len(c.Verdicts) > maxVerdicts {
+		len(c.Starts) > keepStarts || len(c.Held) > maxHeld {
 		return nil, errors.New("decoy: cursor: not this service's")
 	}
 	for i, label := range c.Unsent { // each names one label of Held, once
 		if _, ok := c.Held[label]; !ok || slices.Contains(c.Unsent[:i], label) {
-			return nil, errors.New("decoy: cursor: not this service's")
-		}
-	}
-	for _, v := range c.Verdicts {
-		if !strings.HasPrefix(v.Event, "test ") || v.Text == "" || len(v.Event) > maxVerdict || len(v.Text) > maxVerdict {
 			return nil, errors.New("decoy: cursor: not this service's")
 		}
 	}
