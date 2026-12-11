@@ -88,7 +88,8 @@ type watched struct {
 	about      said      // what a count of it counts
 	last       time.Time // when its window opened, with a named message; zero until its first, which is past any spacing
 	owedAt     time.Time // when what it owes was last queued: a count opens no window, so it hides no later occurrence
-	renamed    time.Time // when that last named an occurrence: it takes one of the names of a window opened within spacing
+	renamed    time.Time // when that last named an occurrence: it takes one of the open window's names for spacing
+	renamedAs  string    // the program and parent it named
 	suppressed int
 	unsent     *said    // the occurrence of a message ntfy did not accept, which its retry names
 	owedLoud   bool     // the last run could not send an occurrence of it: its count sounds like one
@@ -519,11 +520,16 @@ func (s *service) persisted(ctx context.Context, ev map[string]any, technique st
 	by := a
 	a = w.about
 	a.exe, a.comm, a.parent, a.refused, a.file = by.exe, by.comm, by.parent, by.refused, s.target(ev, technique)
-	pair, counted := a.pair(), false
+	pair, counted, tries := a.pair(), false, w.tries
+	told := slices.Contains(w.named, pair)
+	if s.c.Now().Sub(w.renamed) < spacing {
+		tries++
+		told = told || pair == w.renamedAs
+	}
 	switch {
 	case s.c.Now().Sub(w.last) >= spacing:
 		s.touched(w, a) // it opens the window and names a in it
-	case slices.Contains(w.named, pair) || w.tries >= maxNamed:
+	case told || tries >= maxNamed:
 		w.suppressed++
 		counted = true
 	default:
@@ -631,9 +637,6 @@ func (s *service) touched(d *watched, a said) bool {
 	}
 	s.held(d, now) // what its ended window owes first, when no tick has sent it
 	d.last, d.named, d.tries = now, []string{a.pair()}, 0
-	if now.Sub(d.renamed) < spacing {
-		d.tries = 1
-	}
 	d.opened++
 	s.enqueue(&outgoing{about: a, prio: a.priority(), owes: []owed{{d.label, 1}}, done: []func(bool){d.owedBy(1, &a, false)}})
 	return true
@@ -650,7 +653,7 @@ func (s *service) held(d *watched, now time.Time) {
 	m := &outgoing{about: d.about, n: all, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud,
 		owes: []owed{{d.label, all}}}
 	if a != nil {
-		m.about, m.n, d.renamed = *a, all-1, now
+		m.about, m.n, d.renamed, d.renamedAs = *a, all-1, now, a.pair()
 	}
 	m.prio = m.about.priority()
 	if m.count && !m.unsent { // each was told once already; a count of ones never told sounds as they would have
