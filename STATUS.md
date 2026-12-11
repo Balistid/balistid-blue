@@ -26,7 +26,7 @@ Persistence (ADR 0097) is in shadow from the same boot, its 8 startup-file locks
   unflushed window comes named after the count (#374, with #371's critic LOWs).
 - 2026-12-08: one install of c008394 (#361 persistence, #368 locks, #370, #371 live): two installer passes, RC=0,
   15 persistence targets, 8 locks; after the boot 16 persistence and 11 decoy rules, "started" without shadow.
-  auditd's state (2026-12-08): plugin queue overflow detected = yes.
+  auditd's state (2026-12-08): plugin queue overflow detected = yes, 10 "queue to plugins is full".
 - 2026-12-11: #378 fixes the locks and the pairs (Codex on #368, #374); #379 takes the send off the reader, gives
   each message its sound and one Czech sentence, and closes Codex's HIGH on #371, #374, #378 (ADR 0100); this one the audit's silent gaps.
 
