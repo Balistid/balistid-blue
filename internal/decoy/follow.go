@@ -75,6 +75,9 @@ func openFollowerAt(path string, c *cursor) (fl *follower, gap string, err error
 	}
 	for _, p := range []string{path, path + ".1"} {
 		f, ino, err := openLog(p)
+		if err != nil && p == path && !errors.Is(err, os.ErrNotExist) {
+			return nil, "", err // unreadable now, not gone: a second open that succeeds would start at the end
+		}
 		if err != nil || ino != c.Ino {
 			if err == nil {
 				_ = f.Close()

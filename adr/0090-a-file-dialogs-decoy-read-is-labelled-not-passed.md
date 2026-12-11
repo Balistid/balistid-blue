@@ -4,7 +4,7 @@
 - Date: 2026-12-04
 - Decided-by: jvc0n (by approving this change)
 - Agent: claude/opus-5.5
-- Amends ADR 0085 (the decoy's message).
+- Amends ADR 0085 (the decoy's message). Amended by ADR 0100: a window per decoy, the texts.
 
 ## Context
 

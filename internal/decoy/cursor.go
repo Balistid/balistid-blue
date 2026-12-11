@@ -19,7 +19,7 @@ const (
 	maxCursor   = 4 << 10
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
-	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (28 at most)
+	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (38 at most)
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
 )
@@ -33,6 +33,7 @@ type cursor struct {
 	Ino           uint64         `json:"ino"`
 	Offset        int64          `json:"offset"`
 	Held          map[string]int `json:"held,omitempty"`
+	Unsent        []string       `json:"unsent,omitempty"` // the labels in Held whose own message never went out
 	Failed        bool           `json:"failed,omitempty"`
 	Starts        []int64        `json:"starts"` // unix seconds, the newest last
 }
@@ -53,7 +54,7 @@ func loadCursor(dir string) (*cursor, error) {
 	}
 	var c cursor
 	if err := json.Unmarshal(b, &c); err != nil || c.SchemaVersion != cursorSchema || c.Offset < 0 ||
-		len(c.Starts) > keepStarts || len(c.Held) > maxHeld {
+		len(c.Starts) > keepStarts || len(c.Held) > maxHeld || len(c.Unsent) > len(c.Held) {
 		return nil, errors.New("decoy: cursor: not this service's")
 	}
 	for _, n := range c.Held {

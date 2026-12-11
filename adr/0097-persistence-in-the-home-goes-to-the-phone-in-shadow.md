@@ -4,7 +4,7 @@
 - Date: 2026-12-06
 - Decided-by: jvc0n (2026-12-06: "Draft ve stínu" after the pilot; this change by approving it)
 - Agent: claude/opus-5.5
-- Amends ADR 0085 (what the decoy service reports); numbers in `acceptance/5.toml`.
+- Amends ADR 0085 (what the decoy service reports); numbers in `acceptance/5.toml`. Amended by ADR 0100 (the texts, SSH's own programs).
 
 ## Context
 

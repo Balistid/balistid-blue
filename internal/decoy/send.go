@@ -28,9 +28,15 @@ const (
 	PriorityHigh    Priority = 4
 )
 
-// Sender posts one message to the phone at a priority.
+// Message is one message: Text is the phone's sentence, Event its name in the journal, which no one is sent.
+type Message struct {
+	Event, Text string
+	Priority    Priority
+}
+
+// Sender posts one message to the phone. It returns when ctx ends: a louder message stops the one under way.
 type Sender interface {
-	Send(ctx context.Context, text string, p Priority) error
+	Send(ctx context.Context, m Message) error
 }
 
 // Ntfy posts to one ntfy topic over HTTPS, itself: the topic is in no process's argv or environment (ADR 0085
@@ -52,10 +58,10 @@ func NewNtfy(base, topic string, c *http.Client) (*Ntfy, error) {
 	return &Ntfy{url: base + topic, http: c, Backoff: []time.Duration{2 * time.Second, 10 * time.Second}}, nil
 }
 
-// Send posts text at p; every failed try is logged, and the last one's error returned.
-func (n *Ntfy) Send(ctx context.Context, text string, p Priority) error {
+// Send posts m's text at its priority; every failed try is logged, and the last one's error returned.
+func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	for try := 0; ; try++ {
-		transient, err := n.post(ctx, text, p)
+		transient, err := n.post(ctx, m.Text, m.Priority)
 		if err == nil {
 			return nil
 		}
