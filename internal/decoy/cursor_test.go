@@ -703,3 +703,41 @@ func TestFollowerOpenedAtACursor(t *testing.T) {
 		t.Fatalf("after the rotation %q", s.lines)
 	}
 }
+
+// The file now at Laurel's path decides alone whether it can be read: unreadable is no lost generation, absent in the
+// middle of a rotation goes on to the rotated one, and an unreadable rotated one is lost.
+func TestOpenFollowerAtTellsUnreadableFromGone(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "audit.log")
+	writeFile(t, log+".1", "a line\n", 0o600)
+	at := &cursor{SchemaVersion: cursorSchema, Ino: statDecoy(t, 0, log+".1").Ino, Offset: 7}
+	if fl, gap, err := openFollowerAt(log, at); err != nil || gap != "" || fl == nil {
+		t.Fatalf("between a rotation's steps: %v, gap %q, %v", fl, gap, err)
+	} else {
+		fl.close()
+	}
+	writeFile(t, log, "new\n", 0)
+	if fl, gap, err := openFollowerAt(log, at); err == nil || gap != "" || fl != nil {
+		t.Fatalf("unreadable: %v, gap %q, %v", fl, gap, err)
+	}
+	must(t, os.Chmod(log, 0o600))
+	must(t, os.Chmod(log+".1", 0))
+	fl, gap, err := openFollowerAt(log, at)
+	if err != nil || gap != gapOutage {
+		t.Fatalf("the rotated file unreadable: gap %q, %v", gap, err)
+	}
+	fl.close()
+}
+
+// Only a label that holds something can be unsent.
+func TestACursorWithMoreUnsentThanHeldIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	must(t, (&cursor{SchemaVersion: cursorSchema, Held: map[string]int{"a": 1}, Unsent: []string{"a"}}).save(dir))
+	if _, err := loadCursor(dir); err != nil {
+		t.Fatal(err)
+	}
+	must(t, (&cursor{SchemaVersion: cursorSchema, Held: map[string]int{"a": 1}, Unsent: []string{"a", "b"}}).save(dir))
+	if _, err := loadCursor(dir); err == nil {
+		t.Fatal("accepted")
+	}
+}

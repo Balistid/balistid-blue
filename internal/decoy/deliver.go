@@ -78,8 +78,8 @@ func (m *outgoing) eventOf(label string) string {
 }
 
 // enqueue hands m to the delivery. A walk of one program over several decoys that still waits is one message naming
-// each. A full queue gives up its least loud, newest message, which counts as not sent.
-func (s *service) enqueue(ctx context.Context, m *outgoing) {
+// each.
+func (s *service) enqueue(m *outgoing) {
 	m.queued = s.c.Now()
 	for _, q := range s.queue {
 		if q.joins(m) {
@@ -89,18 +89,21 @@ func (s *service) enqueue(ctx context.Context, m *outgoing) {
 		}
 	}
 	s.queue = append(s.queue, m)
-	if len(s.queue) <= queueMax {
-		return
-	}
-	last := 0
-	for i, q := range s.queue {
-		if q.prio <= s.queue[last].prio {
-			last = i
+}
+
+// trim gives up the quietest, newest of the messages over queueMax; each counts as not sent.
+func (s *service) trim(ctx context.Context) {
+	for len(s.queue) > queueMax {
+		last := len(s.queue) - 1
+		for i, q := range slices.Backward(s.queue) {
+			if q.prio < s.queue[last].prio {
+				last = i
+			}
 		}
+		lost := s.queue[last]
+		s.queue = slices.Delete(s.queue, last, last+1)
+		s.settled(ctx, lost, errQueueFull)
 	}
-	lost := s.queue[last]
-	s.queue = slices.Delete(s.queue, last, last+1)
-	s.settled(ctx, lost, errQueueFull)
 }
 
 // joins reports whether m names another decoy of the same walk as q, which has not left yet.
@@ -123,17 +126,18 @@ func (m *outgoing) joins(o *outgoing) bool {
 // under way, which waits again: ntfy may then show that one twice, never lose it. So a read of a decoy waits for no
 // quieter message, however slowly ntfy answers (Codex on #374 and #378: 63 to 72 s behind a burst).
 func (s *service) pump(ctx context.Context) {
-	best := -1
+	s.trim(ctx)
+	if len(s.queue) == 0 {
+		return
+	}
+	best := 0
 	for i, q := range s.queue {
-		if best < 0 || q.prio > s.queue[best].prio {
+		if q.prio > s.queue[best].prio {
 			best = i
 		}
 	}
-	if best < 0 {
-		return
-	}
 	if s.flight != nil {
-		if s.queue[best].prio > s.flight.prio && !s.flight.preempted {
+		if s.queue[best].prio > s.flight.prio {
 			s.flight.preempted = true
 			s.flight.cancel()
 		}
@@ -194,6 +198,10 @@ func (s *service) stop(ctx context.Context) {
 		s.landed(ctx, <-s.sent)
 	}
 	for _, m := range s.queue {
-		slog.WarnContext(ctx, "decoy: message waits for the next start", "rule_version", ruleVersion, "event", m.message().Event)
+		msg := "decoy: message waits for the next start"
+		if m.event != "" { // no window owes it: the cursor keeps only that a send failed
+			msg = "decoy: message not sent before the stop"
+		}
+		slog.WarnContext(ctx, msg, "rule_version", ruleVersion, "event", m.message().Event)
 	}
 }

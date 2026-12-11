@@ -34,6 +34,8 @@ func TestSentences(t *testing.T) {
 			"Zkouška: program nano, spustil ho zsh, změnil ~/.zshrc, to se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru."},
 		{said{kind: kindPersist, technique: "unit", exe: "/usr/bin/cp", refused: true},
 			"Zkouška: program cp zkusil změnit službu, která běží na pozadí, ale neprošlo to. Pokud jsi to nebyl ty: řekni to Claudovi."},
+		{said{kind: kindPersist, technique: "rc", parent: "/usr/bin/zsh"},
+			"Zkouška: neznámý program změnil soubor, který se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru."},
 		{said{kind: kindPersist, technique: "unknown", exe: "/usr/bin/cp"},
 			"Zkouška: program cp změnil místo, odkud se spouští programy. Pokud jsi to nebyl ty: řekni to Claudovi."},
 		{said{kind: kindRemoved, technique: "authorized-keys"},
@@ -70,9 +72,11 @@ func TestCounts(t *testing.T) {
 			t.Errorf("got  %s\nwant %s", got, c.want)
 		}
 	}
-	m := outgoing{about: said{kind: kindKeyRead, exe: "/usr/bin/cat"}, n: 3, owes: []owed{{"persistence key-read", 4}}}
-	if got := m.message().Text; !strings.HasSuffix(got, "řekni to Claudovi. Potom ještě 3krát.") {
-		t.Errorf("a named read and its repeats: %s", got)
+	for n, want := range map[int]string{0: "řekni to Claudovi.", 1: "řekni to Claudovi. Potom ještě 1krát.", 3: "řekni to Claudovi. Potom ještě 3krát."} {
+		m := outgoing{about: said{kind: kindKeyRead, exe: "/usr/bin/cat"}, n: n, owes: []owed{{"persistence key-read", n + 1}}}
+		if got := m.message().Text; !strings.HasSuffix(got, want) {
+			t.Errorf("a named read and %d more: %s", n, got)
+		}
 	}
 }
 
