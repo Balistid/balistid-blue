@@ -34,7 +34,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
-   targets; the printed `setfacl` gives traverse on `~/.ssh` too, for authorized_keys and the keys.
+   targets; the printed `setfacl` gives traverse on `~/.ssh` too. One once there and now gone fails as "gone" every day
+   (2026-12-11) until it is back, or root, who deleted it on purpose, removes the stopped service's `cursor.json`.
 
 ## Alternatives considered
 
@@ -46,13 +47,12 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Consequences
 
-- Own edits alarm; program and parent, the only hint, can be forged. EEXIST (sandbox placeholder) is only logged, local fs.
+- Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
   file loads at the next boot (`-e 2`); a new key waits for a reinstall.
 - Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
   fails the next daily test. For `dir=` targets an actor who studies the rules still gets past: move the tree's
-  ancestor, plant a new tree, and keep it absent while the test runs at its fixed hour (an absent target is skipped,
-  not failed) or until a reboot reattaches the rule to the planted tree. Proposed shape: `path=` rules on each
+  ancestor, plant a new tree, and reboot before the test, which reattaches the rule. Proposed shape: `path=` rules on each
   ancestor between the home and a tree. A test shows only whether a rule is attached now, never a write made while
   it was not. Traverse on `~/.ssh` lets the service's uid open its world-readable files (`*.pub`, `known_hosts`,
   `config`); a `~/.ssh` made after the install has no ACL and fails the test until `setfacl` again.

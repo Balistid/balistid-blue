@@ -34,7 +34,8 @@ type cursor struct {
 	Ino           uint64         `json:"ino"`
 	Offset        int64          `json:"offset"`
 	Held          map[string]int `json:"held,omitempty"`
-	Unsent        []string       `json:"unsent,omitempty"` // the labels in Held whose own message never went out
+	Unsent        []string       `json:"unsent,omitempty"`  // the labels in Held whose own message never went out
+	Present       []string       `json:"present,omitempty"` // the persistence targets seen there, by targetID
 	Failed        bool           `json:"failed,omitempty"`
 	Starts        []int64        `json:"starts"` // unix seconds, the newest last
 }
