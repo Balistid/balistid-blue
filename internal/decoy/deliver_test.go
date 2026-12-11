@@ -107,7 +107,7 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 	for i := range 10 {
 		u.record(t, persistRec("key-read", "/usr/bin/ssh", fmt.Sprintf("/tmp/p%d", i)))
 	}
-	if got := u.out.take(); len(got) != 1+wantMaxNamed || slices.Max(u.out.prios) != PriorityLow {
+	if got := u.out.take(); len(got) != 1+wantMaxNamed || slices.Max(u.out.prios) != PriorityDefault || slices.Min(u.out.prios) != PriorityDefault {
 		t.Fatalf("ssh: %q at %v", got, u.out.prios)
 	}
 	u.record(t, persistRec("rc", "/usr/bin/ssh", ""))
@@ -116,7 +116,7 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 	}
 	w := newUnit(t) // an agent that runs on after its package was upgraded
 	w.record(t, persistRec("key-read", "/usr/bin/ssh-agent (deleted)", ""))
-	if w.out.last.Priority != PriorityLow || !strings.Contains(w.out.last.Text, " program ssh-agent.") {
+	if w.out.last.Priority != PriorityDefault || !strings.Contains(w.out.last.Text, " program ssh-agent.") {
 		t.Fatalf("an upgraded ssh-agent: %+v", w.out.last)
 	}
 	u.record(t, persistRec("key-read", "/usr/bin/cat", "/usr/bin/bash"))
@@ -135,20 +135,33 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 // One walk over the decoys that still waits is one message naming each; another program's read stays its own.
 func TestAWalkIsOneMessage(t *testing.T) {
 	u := newUnit(t)
-	read := func(i int, exe string) {
-		u.s.record(t.Context(), []byte(byExe(opened(t, u.f.st.Decoys[i].Path, "x"), exe)))
+	read := func(i int, exe string, pid int) {
+		r := byExe(opened(t, u.f.st.Decoys[i].Path, "x"), exe)
+		if pid > 0 {
+			r = strings.Replace(r, `"exe":`, fmt.Sprintf(`"pid":%d,"exe":`, pid), 1)
+		}
+		u.s.record(t.Context(), []byte(r))
 	}
-	read(0, "/usr/bin/rg")
-	read(1, "/usr/bin/rg")
-	read(2, "/tmp/x")
+	read(0, "/usr/bin/rg", 7)
+	read(1, "/usr/bin/rg", 7)
+	read(2, "/tmp/x", 7)
 	u.deliver(t)
 	if got := u.out.take(); !same(got, []string{"decoy 1 touched, decoy 2 touched", "decoy 3 touched"}) {
 		t.Fatalf("got %q", got)
 	}
+	for why, pid := range map[string]int{"another process": 8, "no process": 0} {
+		u.clock.add(2 * wantSpacing)
+		read(0, "/usr/lib/xdg-desktop-portal-gtk", min(pid, 7))
+		read(1, "/usr/lib/xdg-desktop-portal-gtk", pid)
+		u.deliver(t)
+		if got := u.out.take(); len(got) != 2 {
+			t.Fatalf("%s: %q", why, got)
+		}
+	}
 	u.out.fail = true // a walk not sent is owed by each decoy's own window
 	u.clock.add(2 * wantSpacing)
-	read(0, "/usr/bin/rg")
-	read(1, "/usr/bin/rg")
+	read(0, "/usr/bin/rg", 7)
+	read(1, "/usr/bin/rg", 7)
 	u.deliver(t)
 	if a, b := u.s.decoys[0], u.s.decoys[1]; a.suppressed != 1 || b.suppressed != 1 || a.unsent == nil || b.unsent == nil {
 		t.Fatalf("owed %+v, %+v", a, b)
@@ -202,39 +215,40 @@ func TestALoudReadNotSentStaysLoud(t *testing.T) {
 func TestALateFailureIsOwedByTheOpenWindow(t *testing.T) {
 	d := &watched{opened: 1}
 	first, second := d.owedBy(1, &said{exe: "/1"}, true), d.owedBy(2, &said{exe: "/2"}, true)
-	d.opened, d.named = 2, []string{"x"}
+	kept := []string{"x", said{exe: "/3"}.pair()}
+	d.opened, d.named = 2, slices.Clone(kept)
 	first(false)
 	second(false)
-	if d.suppressed != 3 || d.unsent == nil || d.unsent.exe != "/1" || len(d.named) != 1 {
+	if d.suppressed != 3 || d.unsent == nil || d.unsent.exe != "/1" || !slices.Equal(d.named, kept) {
 		t.Fatalf("owed %+v", d)
 	}
 	d.owedBy(1, nil, false)(false)
-	if d.suppressed != 4 || len(d.named) != 1 {
+	if d.suppressed != 4 || !slices.Equal(d.named, kept) {
 		t.Fatalf("a count not sent: %+v", d)
 	}
 	d.suppressed = 3
 	third := d.owedBy(4, &said{exe: "/3"}, false)
 	third(true)
-	if d.suppressed != 3 || len(d.named) != 1 {
+	if d.suppressed != 3 || !slices.Equal(d.named, kept) {
 		t.Fatalf("a sent message is owed: %+v", d)
 	}
 	third(false)
-	if d.suppressed != 7 || d.named != nil || d.unsent.exe != "/1" {
+	if d.suppressed != 7 || !slices.Equal(d.named, []string{"x"}) || d.unsent.exe != "/1" {
 		t.Fatalf("owed %+v", d)
 	}
 }
 
 // Only an occurrence that waits, of the same walk, takes another decoy in.
 func TestJoins(t *testing.T) {
-	walk := outgoing{about: said{kind: kindDecoy, exe: "/e", comm: "c", parent: "/p"}}
-	reader := outgoing{about: said{kind: kindReader, reader: 1}}
+	walk := outgoing{about: said{kind: kindDecoy, exe: "/e", comm: "c", parent: "/p", process: "7"}}
+	reader := outgoing{about: said{kind: kindReader, exe: "/r", process: "7"}}
 	with := func(m outgoing, f func(*outgoing)) *outgoing { f(&m); return &m }
 	if !walk.joins(with(walk, func(*outgoing) {})) || !reader.joins(with(reader, func(*outgoing) {})) {
 		t.Fatal("one walk is two messages")
 	}
 	for name, o := range map[string]*outgoing{
 		"another program": with(walk, func(m *outgoing) { m.about.exe = "/x" }),
-		"another comm":    with(walk, func(m *outgoing) { m.about.comm = "x" }),
+		"another process": with(walk, func(m *outgoing) { m.about.process = "8" }),
 		"another parent":  with(walk, func(m *outgoing) { m.about.parent = "/x" }),
 		"a count":         with(walk, func(m *outgoing) { m.count = true }),
 		"with repeats":    with(walk, func(m *outgoing) { m.n = 1 }),
@@ -245,14 +259,13 @@ func TestJoins(t *testing.T) {
 			t.Errorf("%s joined", name)
 		}
 	}
-	if reader.joins(with(reader, func(m *outgoing) { m.about.reader = 0 })) {
-		t.Error("two readers joined")
+	if nobody := with(walk, func(m *outgoing) { m.about.process = "" }); nobody.joins(with(*nobody, func(*outgoing) {})) {
+		t.Error("two records without a process joined")
 	}
-	first, nobody := outgoing{about: said{kind: kindReader}}, outgoing{about: said{kind: kindDecoy}}
-	if first.joins(&nobody) || nobody.joins(&first) {
-		t.Error("a reader joined a program without a name")
+	if same := with(walk, func(m *outgoing) { m.about.kind = kindReader }); walk.joins(same) || same.joins(&walk) {
+		t.Error("a labelled and an unlabelled read joined")
 	}
-	key := outgoing{about: said{kind: kindKeyRead, exe: "/e"}}
+	key := outgoing{about: said{kind: kindKeyRead, exe: "/e", process: "7"}}
 	if key.joins(with(key, func(*outgoing) {})) {
 		t.Error("two key reads joined")
 	}
@@ -315,7 +328,7 @@ func TestAWindowsCountSaysWhatItCounts(t *testing.T) {
 		got[m.message().Text] = true
 	}
 	const more = ": za posledních 10 minut ještě 1krát."
-	for _, want := range []string{"Správce souborů a falešný klíč č. 1", "Tvůj SSH klíč a programy SSH", "Tvůj SSH klíč",
+	for _, want := range []string{"Správce souborů a falešný klíč č. 1", "Zkouška, tvůj SSH klíč a programy SSH", "Zkouška, tvůj SSH klíč",
 		"Zkouška, změny: službu, která běží na pozadí", "Zkouška, konec hlídání: soubor, který se spouští s každým terminálem",
 		"Místo, kde leží falešné klíče", "Výpadek hlídání, jeden záznam nešel přečíst"} {
 		if !got[want+more] {
@@ -410,8 +423,8 @@ func TestTheCursorCountsWhatWaits(t *testing.T) {
 	}
 	u.s.say("started", startedText, PriorityLow)
 	u.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
-	if c := cursorNow(t, dir); !c.Failed {
-		t.Fatalf("a waiting start is no failed send: %+v", c)
+	if c := cursorNow(t, dir); c.Failed || len(c.Verdicts) != 0 {
+		t.Fatalf("a waiting start, which the next start tells: %+v", c)
 	}
 }
 
@@ -469,7 +482,7 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 	}
 	stop()
 	c := cursorNow(t, dir)
-	for _, want := range []string{`"msg":"decoy: message not sent before the stop","rule_version":"decoy/2","event":"started"`,
+	for _, want := range []string{`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"started","priority":2`,
 		`"msg":"decoy: message waits again","rule_version":"decoy/2","event":"started"`,
 		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"decoy 1 touched"`,
 		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"shadow: persistence rc by /usr/bin/vim (from ?)"`} {
@@ -477,7 +490,7 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 			t.Errorf("no %s in %s", want, logs.String())
 		}
 	}
-	if c.Held["decoy 1 touched"] != 1 || c.Held["persistence rc"] != 1 || !slices.Contains(c.Unsent, "decoy 1 touched") || !c.Failed {
+	if c.Held["decoy 1 touched"] != 1 || c.Held["persistence rc"] != 1 || !slices.Contains(c.Unsent, "decoy 1 touched") || c.Failed {
 		t.Fatalf("kept %+v", c)
 	}
 	clk.add(time.Hour)
@@ -607,7 +620,7 @@ func TestAWindowInside(t *testing.T) {
 		}
 		u.clock.add(wantSpacing + late)
 		u.tick(t)
-		if got := u.out.last.Text; got != "Tvůj SSH klíč: "+want+" ještě 1krát." {
+		if got := u.out.last.Text; got != "Zkouška, tvůj SSH klíč: "+want+" ještě 1krát." {
 			t.Errorf("%s late: %s", late, got)
 		}
 	}
@@ -618,5 +631,212 @@ func TestAWindowInside(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), `"counted":true,"exe":"/tmp/b"`) {
 		t.Error("a named write logged as counted")
+	}
+}
+
+// A count opens no window: another program's read after it has its own, loud message, window after window (Codex on
+// #379, H2), for a decoy, a labelled reader, the key and a startup file alike.
+func TestACountHidesNoLaterRead(t *testing.T) {
+	u := newUnit(t)
+	one := u.f.st.Decoys[0].Path
+	for name, read := range map[string]func(exe string) string{
+		"decoy 1 touched":              func(exe string) string { return byExe(opened(t, one, "x"), exe) },
+		"shadow: persistence key-read": func(exe string) string { return persistRec("key-read", exe, "") },
+		"shadow: persistence rc":       func(exe string) string { return persistRec("rc", exe, "") },
+		"decoy record unmatched":       func(exe string) string { return byExe(rec(auditKey, "x", 99, superDev, "x"), exe) },
+	} {
+		for i := range 3 {
+			u.record(t, read(fmt.Sprintf("/tmp/a%d", i)))
+			u.record(t, read(fmt.Sprintf("/tmp/a%d", i)))
+			first := u.out.last.Priority
+			if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], name) || strings.Contains(got[0], "more") {
+				t.Fatalf("%s, window %d: %q", name, i, got)
+			}
+			u.clock.add(wantSpacing)
+			u.tick(t)
+			if got := u.out.take(); !same(got, []string{name + " 1 more time"}) || u.out.last.Priority != PriorityLow {
+				t.Fatalf("%s, window %d's end: %q at %d, after %d", name, i, got, u.out.last.Priority, first)
+			}
+			u.clock.add(time.Second)
+		}
+	}
+}
+
+// A count ntfy did not take is tried again after another ten minutes, not at every tick, and a later read meanwhile
+// has its own message.
+func TestACountNotSentWaitsItsSpacing(t *testing.T) {
+	u := newUnit(t)
+	read := func() { u.record(t, opened(t, u.f.st.Decoys[0].Path, "x")) }
+	read()
+	read()
+	u.out.take()
+	u.clock.add(wantSpacing)
+	u.out.fail = true
+	before := u.out.tries
+	u.tick(t)
+	u.clock.add(wantSpacing - 1)
+	u.tick(t)
+	if n := u.out.tries - before; n != 1 {
+		t.Fatalf("%d tries", n)
+	}
+	u.out.fail = false
+	read()
+	if got := u.out.take(); !same(got, []string{"decoy 1 touched"}) {
+		t.Fatalf("a read meanwhile: %q", got)
+	}
+	u.clock.add(1)
+	u.tick(t)
+	if got := u.out.take(); got != nil {
+		t.Fatalf("inside the new window: %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"decoy 1 touched 1 more time"}) {
+		t.Fatalf("both windows' end: %q", got)
+	}
+}
+
+// A message that fails frees its own program's name and no other: the one before it is not named twice, and the window
+// still names maxNamed programs after its first (Codex on #379, H3).
+func TestAFailedNameFreesItsOwn(t *testing.T) {
+	u := newUnit(t)
+	write := func(exe string) { u.record(t, persistRec("rc", exe, "")) }
+	write("/tmp/first")
+	write("/tmp/a")
+	u.out.fail = true
+	write("/tmp/b")
+	u.out.fail = false
+	write("/tmp/first")
+	write("/tmp/a")
+	write("/tmp/c")
+	write("/tmp/d")
+	want := []string{"shadow: persistence rc by /tmp/first (from ?)", "shadow: persistence rc by /tmp/a (from ?)",
+		"shadow: persistence rc by /tmp/c (from ?)"}
+	if got := u.out.take(); !same(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A stop sends what waits for Drain more, the loudest first.
+func TestAStopSendsWhatWaits(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Drain = time.Minute
+	u.s.say("quiet", "", PriorityLow)
+	u.s.say("loud", "", PriorityHigh)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	u.s.stop(ctx)
+	if got := u.out.take(); !same(got, []string{"loud", "quiet"}) || len(u.s.queue) != 0 {
+		t.Fatalf("sent %q, %d waiting", got, len(u.s.queue))
+	}
+	d := make(deaf, 8) // and no longer than that
+	u.s.c.Send, u.s.c.Drain = d, 20*time.Millisecond
+	u.s.say("x", "", PriorityLow)
+	u.s.stop(ctx)
+	if len(u.s.queue) != 1 || u.s.flight != nil || u.s.fails != 0 {
+		t.Fatalf("%d waiting, %d fails", len(u.s.queue), u.s.fails)
+	}
+}
+
+// A daily test's result that could not be sent before a stop is sent after the next start in its own words, as loud,
+// and fails no later test (Codex on #379, H4).
+func TestAResultOutlivesAStop(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Cursor = t.TempDir()
+	u.s.gap(t.Context(), gapCut)
+	u.s.restarted = false
+	u.s.test = &pending{nonce: "0123456789abcdef", seen: true}
+	u.s.finish(t.Context())
+	u.s.test = &pending{nonce: "fedcba9876543210", seen: true}
+	u.s.finish(t.Context())
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	v := newUnit(t)
+	v.s.owe(cursorNow(t, u.s.c.Cursor))
+	v.s.c.Cursor = u.s.c.Cursor
+	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema}) // kept again while it waits
+	if c := cursorNow(t, v.s.c.Cursor); len(c.Verdicts) != 2 || c.Failed {
+		t.Fatalf("kept %+v", c)
+	}
+	v.deliver(t)
+	got := v.out.take()
+	if !slices.Contains(got, "test failed 0123456789abcdef gap: cut line") || !slices.Contains(got, "test passed fedcba9876543210") {
+		t.Fatalf("after the restart: %q", got)
+	}
+	if v.out.last.Text != "Denní kontrola č. fedcba98 prošla, hlídání funguje." || v.out.last.Priority != PriorityLow || v.s.fails != 0 {
+		t.Fatalf("%+v, %d fails", v.out.last, v.s.fails)
+	}
+	if !slices.Contains(v.out.prios, PriorityDefault) {
+		t.Fatalf("the failed test sounds %v", v.out.prios)
+	}
+	for range 3 { // more than the cursor takes: the newest are kept
+		v.s.enqueue(&outgoing{event: "test passed x", text: strings.Repeat("ž", 300), verdict: true})
+	}
+	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	if c := cursorNow(t, v.s.c.Cursor); len(c.Verdicts) != 2 || len(c.Verdicts[0].Text) != 400 {
+		t.Fatalf("kept %+v", c)
+	}
+}
+
+// While one poll reads a long stretch, an alert already read leaves: between its lines a result is taken and the next
+// message sent, once a second, and the queue never passes its cap (Codex on #379, M5).
+func TestAnAlertLeavesDuringALongPoll(t *testing.T) {
+	u := newUnit(t)
+	s := stuck{make(chan Message, 8), make(chan Message, 8)}
+	u.s.c.Send = s
+	ctx := t.Context()
+	u.s.say("started", "", PriorityLow)
+	u.s.pump(ctx)
+	recv(t, s.tried, "the start")
+	u.s.record(ctx, []byte(opened(t, u.f.st.Decoys[0].Path, "x")))
+	u.s.between(ctx) // within the second: it waits for what one walk still brings
+	if u.s.flight.preempted {
+		t.Fatal("stopped at once")
+	}
+	u.clock.add(time.Second)
+	u.s.between(ctx)
+	for deadline := time.Now().Add(5 * time.Second); len(s.loud) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the alert waits for the poll's end")
+		}
+		u.clock.add(time.Second)
+		u.s.between(ctx)
+	}
+	for i := range 100 {
+		u.s.say(fmt.Sprint(i), "", PriorityLow)
+		u.s.between(ctx)
+		if len(u.s.queue) > 64 {
+			t.Fatalf("%d waiting", len(u.s.queue))
+		}
+	}
+	for u.s.flight != nil && len(u.s.queue) < 64 {
+		u.s.say("x", "", PriorityLow)
+	}
+	if u.s.flight == nil {
+		u.s.pump(ctx)
+		u.s.say("x", "", PriorityLow)
+	}
+	u.s.flight.preempted = true // put back over a full queue
+	u.s.flight.cancel()
+	u.s.landed(ctx, <-u.s.sent)
+	if len(u.s.queue) != 64 {
+		t.Fatalf("%d waiting after one was put back", len(u.s.queue))
+	}
+}
+
+// The journal says a message's priority at each step of its way.
+func TestEveryStepNamesThePriority(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	u.s.c.Send = make(deaf, 1)
+	u.s.say("x", "", PriorityDefault)
+	u.s.pump(t.Context())
+	u.s.stop(t.Context())
+	for _, msg := range []string{"waits again", "waits for the next start"} {
+		if want := `"msg":"decoy: message ` + msg + `","rule_version":"decoy/2","event":"x","priority":3,"waited_ms":0`; !strings.Contains(logs.String(), want) {
+			t.Errorf("no %s in %s", want, logs.String())
+		}
 	}
 }

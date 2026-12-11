@@ -106,7 +106,7 @@ func TestRunStopsOnEachMissingPiece(t *testing.T) {
 
 func TestConfigCarriesTheHost(t *testing.T) {
 	h, _ := testHost(t)
-	h.cursor = "/var/lib/balistid-decoy-follow"
+	h.cursor, h.drain = "/var/lib/balistid-decoy-follow", 3*time.Second
 	st := decoy.State{SchemaVersion: 1, TestPath: "/h/t", TestIno: 14}
 	send, err := decoy.NewNtfy(h.base, testTopic, newClient())
 	if err != nil {
@@ -126,6 +126,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Error("the test's child is not RunProbe")
 	case c.Immutable == nil || reflect.ValueOf(c.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer():
 		t.Error("the locks are not checked by statx")
+	case c.Drain != 3*time.Second:
+		t.Errorf("a stop drains for %s", c.Drain)
 	case c.Locks == nil:
 		t.Error("the daily test does not reread the locks")
 	}
@@ -283,7 +285,7 @@ func TestCursorDirIsTheOneStateDirectory(t *testing.T) {
 func TestHostOfTheMachine(t *testing.T) {
 	h := hostOf("/usr/local/lib/balistid/balistid-decoy", "/var/lib/balistid-decoy-follow")
 	want := host{state: stateFile, topic: topicFile, log: laurelLog, bin: "/usr/local/lib/balistid/balistid-decoy",
-		base: decoy.NtfyURL, cursor: "/var/lib/balistid-decoy-follow", owner: owner(), stderr: os.Stderr}
+		base: decoy.NtfyURL, cursor: "/var/lib/balistid-decoy-follow", drain: 5 * time.Second, owner: owner(), stderr: os.Stderr}
 	if h != want {
 		t.Fatalf("%+v", h)
 	}

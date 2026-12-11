@@ -65,7 +65,7 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 		if err == nil {
 			return nil
 		}
-		slog.WarnContext(ctx, "decoy: post failed", "try", try+1, "err", err)
+		slog.WarnContext(ctx, "decoy: post failed", "rule_version", ruleVersion, "event", m.Event, "priority", int(m.Priority), "try", try+1, "err", err)
 		if !transient || try >= len(n.Backoff) {
 			return err
 		}

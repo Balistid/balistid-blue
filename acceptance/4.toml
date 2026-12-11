@@ -43,7 +43,7 @@ method = "Each failure is caused once at a written time and the next daily test'
 [[metric]]
 id = "message_carries_path"
 max = 0
-unit = "messages in the seven days that carry a path, a file name, a file's content or the channel's secret, instead of only the decoy's number, the test's number and the word shadow"
+unit = "messages in the seven days that carry a decoy's path or name, a file's content, the channel's secret or anything beyond this list: the decoy's number, the test's number, the reading program, its own name for itself and its parent as ADR 0100 point 5 shows them, how many times, and the fixed words; a persistence message also names the watched file (ADR 0097)"
 rows = ["T42", "T6"]
 adr = "0085"
 method = "The maintainer's received messages are compared word by word with the allowed form; the service's log of sent messages is compared too."

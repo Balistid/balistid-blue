@@ -16,31 +16,37 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
 ## Decision
 
 1. The reader queues messages; one send at a time runs beside it. The loudest leaves first, the oldest of its loudness;
-   a louder one stops a quieter send under way, which waits again (the phone may show it twice, never lose it). All
-   windows, counts and the cursor stay the reader's. 64 messages wait at most; past that the quietest, newest is given
-   up, logged, and fails the next daily test. A stop writes what waits into the cursor; the next start sends it as loud.
+   a louder one stops a quieter send under way, which waits again (the phone may show it twice). All windows, counts and
+   the cursor stay the reader's. 64 messages wait at most; past that the quietest, newest is given up, logged, and
+   fails the next daily test. While one poll reads a long stretch a message may leave once a second.
 2. ntfy's priority says how a message sounds, never whether it is sent: high (rings) a program at a decoy or at the SSH
-   key; default (a sound) a labelled reader at a decoy, a gap, a failed daily test; low (no sound) persistence until
-   its gate, SSH's own programs at the key, every count, the start and a passed test.
+   key; default (a sound) a labelled reader at a decoy, SSH's own programs at the key, a gap, a failed daily test; low
+   (no sound) a write to a watched place, on trial until its gate, every count, the start and a passed test.
 3. SSH's own programs are `/usr/bin/ssh`, `ssh-add`, `ssh-agent`, `ssh-keygen` and `/usr/lib/gcr-ssh-agent`, by the
-   record's exact `exe` (with the kernel's " (deleted)" after an upgrade too), never the name a process gives itself. Their reads have a window of their own, so they use up
-   none of the names another program's read of the key needs.
-4. A labelled reader has a window per decoy. One walk over several decoys that still waits is one message.
-5. The text is one Czech sentence: what, who, where, and what to do if it was not the maintainer. Persistence says
-   "Zkouška" in place of shadow. A path, a program and its name are the process's own: they show as letters, digits and
-   `._/~+@-`, cut at 60, 40 and 16 bytes. The size change and the command of ADR 0097 point 3 leave the message.
-6. The journal keeps the rules' words as `event`, with `priority` and `waited_ms`; a decoy's touch names its exe, comm,
+   record's `exe` (the kernel's " (deleted)" after an upgrade aside), never the name a process gives itself. Their reads
+   have a window of their own, so they use up none of the names another program's read of the key needs.
+4. A labelled reader has a window per decoy. Reads of several decoys by one process that still wait are one message. A
+   count opens no window, so the first occurrence after it has its own message.
+5. The text is short plain Czech: what, who, where, and what to do if it was not the maintainer. A persistence message
+   says "Zkouška" in place of shadow. A path, a program and its name are the process's own: they show as letters,
+   digits and `._/~+@-`, cut at 60, 40 and 16 bytes. The size change and the command of ADR 0097 point 3 leave the
+   message. `acceptance/4.toml` lists what a message may carry. The daily test shows its nonce's first 8 digits.
+6. A stop sends what waits for 5 s more. What is left goes into the cursor: a daily test's result in its words, an alert
+   as its window's label and count, as loud, without its program, which no cursor carries (`acceptance/5.toml`).
+7. The journal keeps the rules' words as `event`, with `priority` and `waited_ms`; a decoy's touch names its exe, comm,
    parent, ids, its reader's class and whether it was counted. The gates' numbers are counted from these.
 
 ## Alternatives considered
 
 - Existing tool: ntfy https://docs.ntfy.sh/publish/: its priorities are used; its queue is on the server, past the slow post.
 - Several sends at once: order and the cursor's account of what is owed become guesses.
-- No message for SSH's own programs: a silent path; a low one stays in the phone's list.
+- SSH's own programs without a sound (this ADR's first draft): a path a process can forge would silence it (Codex, #379).
+- Ringing for them too: every push of the maintainer's rings, and he stops listening.
 
 ## Consequences
 
-- An agent that uses the key through ssh itself makes a message without a sound. So does one that bind-mounts its program
-  over such a path in a user namespace, as a forged reader gets a label (ADR 0090). Open for the gate of 2026-12-15.
-- Many loud messages at once still leave one after the other: the first is out within one send, the last is not bounded.
+- A program's path is no proof of it: one bind-mounted over an SSH program's or a reader's path in a user namespace, or
+  a library loaded into the real ssh, gets a sound in place of the ring, never silence. For the gate of 2026-12-15.
+- Equally loud messages leave one after the other: eight at 9 s a send take 72 s, over `acceptance/5.toml`'s 60 s, as
+  before this change. The first loud one is out within one send.
 - While ntfy does not answer, a message is tried for up to 42 s and then again at its window's end, ten minutes later.

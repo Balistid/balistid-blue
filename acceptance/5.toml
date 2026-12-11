@@ -7,7 +7,7 @@
 [meta]
 floor = 5
 status = "proposed"          # approved with the pull request that adds this file
-note = "Shadow: every message says it is a trial (Zkouška) and makes no sound but a key read by another program than SSH's own (ADR 0100); the daily count of the maintainer's own writes decides live or redesign."
+note = "Shadow: every message says it is a trial (Zkouška) and only a key read makes a sound (ADR 0100); the daily count of the maintainer's own writes decides live or redesign."
 
 [[metric]]
 id = "techniques_reported"

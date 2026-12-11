@@ -231,7 +231,8 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u.record(t, opened(t, two, "cat"))
 	u.clock.add(wantSpacing - time.Second)
 	u.tick(t)
-	expect("within the next window")
+	expect("a read after the count", "decoy 2 touched") // a count opens no window
+	u.record(t, opened(t, two, "cat"))
 	u.clock.add(time.Second)
 	u.tick(t)
 	u.tick(t)
@@ -909,12 +910,13 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	expect(startedSays)
 	clk.set(at(1, 11, 0, 0))
+	var nonce string
 	select {
-	case <-nonces:
+	case nonce = <-nonces:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no test at 11:00")
 	}
-	expect("Denní kontrola prošla, hlídání funguje.")
+	expect("Denní kontrola č. " + nonce[:8] + " (první po restartu) prošla, hlídání funguje.")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
 	expect(decoySays("falešný klíč č. 1"))
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)

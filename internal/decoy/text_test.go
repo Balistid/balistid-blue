@@ -25,11 +25,11 @@ func TestSentences(t *testing.T) {
 		{said{kind: kindUnmatched},
 			"Na místo, kde leží falešné klíče, sáhl neznámý program, ale nepoznám, na který. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
 		{with(cat, func(a *said) { a.kind, a.file = kindKeyRead, "~/.ssh/id_ed25519" }),
-			"Tvůj SSH klíč ~/.ssh/id_ed25519 četl program cat, spustil ho bash. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Zkouška: tvůj SSH klíč ~/.ssh/id_ed25519 četl program cat, spustil ho bash. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
 		{said{kind: kindKeyRead, tool: true, exe: "/usr/bin/ssh", parent: "/usr/bin/zsh"},
-			"Tvůj SSH klíč četl program ssh, spustil ho zsh. Pokud ses teď nikam nepřipojoval přes SSH: řekni to Claudovi."},
+			"Zkouška: tvůj SSH klíč četl program ssh, spustil ho zsh. Pokud ses teď nikam nepřipojoval přes SSH: řekni to Claudovi."},
 		{said{kind: kindKeyRead, refused: true, exe: "/usr/bin/cat"},
-			"Tvůj SSH klíč zkusil číst program cat. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Zkouška: tvůj SSH klíč zkusil číst program cat. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
 		{said{kind: kindPersist, technique: "rc", exe: "/usr/bin/nano", parent: "/usr/bin/zsh", file: "~/.zshrc"},
 			"Zkouška: program nano, spustil ho zsh, změnil ~/.zshrc, to se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru."},
 		{said{kind: kindPersist, technique: "unit", exe: "/usr/bin/cp", refused: true},
@@ -63,8 +63,8 @@ func TestCounts(t *testing.T) {
 		{said{kind: kindRemoved, technique: "rc"}, false, true,
 			"Zkouška, konec hlídání: soubor, který se spouští s každým terminálem: 9krát se tu něco stalo a před restartem jsem to nestihl poslat."},
 		{said{kind: kindUnmatched}, false, false, "Místo, kde leží falešné klíče: od minulé zprávy ještě 9krát."},
-		{said{kind: kindKeyRead}, false, false, "Tvůj SSH klíč: od minulé zprávy ještě 9krát."},
-		{said{kind: kindKeyRead, tool: true}, false, false, "Tvůj SSH klíč a programy SSH: od minulé zprávy ještě 9krát."},
+		{said{kind: kindKeyRead}, false, false, "Zkouška, tvůj SSH klíč: od minulé zprávy ještě 9krát."},
+		{said{kind: kindKeyRead, tool: true}, false, false, "Zkouška, tvůj SSH klíč a programy SSH: od minulé zprávy ještě 9krát."},
 		{said{kind: kindGap, cause: gapCut}, false, false, "Výpadek hlídání, jeden záznam byl useknutý: od minulé zprávy ještě 9krát."},
 		{said{}, false, false, "Nepojmenovaná událost z doby před restartem: od minulé zprávy ještě 9krát."},
 	} {
@@ -87,7 +87,7 @@ func TestPriorities(t *testing.T) {
 			t.Errorf("kind %d: %d, want %d", k, got, want)
 		}
 	}
-	if p := (said{kind: kindKeyRead, tool: true}).priority(); p != PriorityLow {
+	if p := (said{kind: kindKeyRead, tool: true}).priority(); p != PriorityDefault {
 		t.Errorf("SSH's own read: %d", p)
 	}
 }
@@ -108,7 +108,7 @@ func TestPlain(t *testing.T) {
 	}
 	long := strings.Repeat("a", 100)
 	a := said{kind: kindKeyRead, exe: "/" + long, comm: strings.Repeat("b", 100), file: "/" + long}
-	want := "Tvůj SSH klíč /" + long[:56] + "… četl program /" + long[:36] + "… (" + strings.Repeat("b", 13) + "…). Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
+	want := "Zkouška: tvůj SSH klíč /" + long[:56] + "… četl program /" + long[:36] + "… (" + strings.Repeat("b", 13) + "…). Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
 	if got := a.sentence(); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -201,14 +201,14 @@ func TestNoInternalWords(t *testing.T) {
 			}
 		}
 	}
-	all = append(all, startedText, healthyText, testFailed([]string{"decoy 1 changed", "persistence rc 1 rule not seen",
+	all = append(all, startedText, testText("ab", true, nil), testText("0123456789ab", false, []string{"decoy 1 changed", "persistence rc 1 rule not seen",
 		"lock 1 not held", "gap: cut line", "unsent message", "no record", "decoy 2 changed"}))
 	for _, m := range all {
 		if w := internal.FindString(m); w != "" {
 			t.Errorf("%q in %s", w, m)
 		}
 	}
-	want := "Denní kontrola selhala, nefunguje: hlídání falešných klíčů, hlídání samospouštění, zámek startovních souborů, " +
+	want := "Denní kontrola č. 01234567 selhala, nefunguje: hlídání falešných klíčů, hlídání samospouštění, zámek startovních souborů, " +
 		"čtení záznamů systému, posílání zpráv, samotná zkouška. Řekni to Claudovi."
 	if got := all[len(all)-1]; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
