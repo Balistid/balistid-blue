@@ -493,10 +493,10 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 	}
 	stop()
 	c := cursorNow(t, dir)
-	for _, want := range []string{`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"started","priority":2`,
+	for _, want := range []string{`"msg":"decoy: message not sent before the stop","rule_version":"decoy/2","event":"started","priority":2`,
 		`"msg":"decoy: message waits again","rule_version":"decoy/2","event":"started"`,
-		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"decoy 1 touched"`,
-		`"msg":"decoy: message waits for the next start","rule_version":"decoy/2","event":"shadow: persistence rc by /usr/bin/vim (from ?)"`} {
+		`"msg":"decoy: message not sent before the stop","rule_version":"decoy/2","event":"decoy 1 touched"`,
+		`"msg":"decoy: message not sent before the stop","rule_version":"decoy/2","event":"shadow: persistence rc by /usr/bin/vim (from ?)"`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("no %s in %s", want, logs.String())
 		}
@@ -871,7 +871,7 @@ func TestEveryStepNamesThePriority(t *testing.T) {
 	u.s.say("x", "", PriorityDefault)
 	u.s.pump(t.Context())
 	u.s.stop(t.Context())
-	for _, msg := range []string{"waits again", "waits for the next start"} {
+	for _, msg := range []string{"waits again", "not sent before the stop"} {
 		if want := `"msg":"decoy: message ` + msg + `","rule_version":"decoy/2","event":"x","priority":3,"waited_ms":0`; !strings.Contains(logs.String(), want) {
 			t.Errorf("no %s in %s", want, logs.String())
 		}
@@ -1050,5 +1050,50 @@ func TestAFailureOutlivesAWaitingStart(t *testing.T) {
 		if got := cursorNow(t, u.s.c.Cursor).Failed; got != want {
 			t.Errorf("%d failed: the cursor says %v", fails, got)
 		}
+	}
+}
+
+// The name a retry took is free again once ten minutes passed since it, in the same window (Codex's last round on #379).
+func TestARetrysNameComesBack(t *testing.T) {
+	u := newUnit(t)
+	u.out.fail = true
+	u.record(t, persistRec("rc", "/tmp/first", ""))
+	u.out.fail = false
+	u.clock.add(wantSpacing)
+	u.tick(t) // the retry, named
+	u.clock.add(wantSpacing / 2)
+	for i := range 3 {
+		u.record(t, persistRec("rc", fmt.Sprintf("/tmp/a%d", i), "")) // opens the window, then names two more
+	}
+	if got := u.out.take(); len(got) != 4 {
+		t.Fatalf("before the ten minutes passed: %q", got)
+	}
+	u.record(t, persistRec("rc", "/tmp/held", ""))
+	if got := u.out.take(); len(got) != 0 {
+		t.Fatalf("a fifth name within ten minutes: %q", got)
+	}
+	u.clock.add(wantSpacing / 2)
+	u.record(t, persistRec("rc", "/tmp/last", ""))
+	u.record(t, persistRec("rc", "/tmp/over", ""))
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/last (from ?)"}) {
+		t.Fatalf("after them: %q", got)
+	}
+}
+
+// A program the retry named is not named again behind the window's first, nor one the window named: each would take
+// another program's place.
+func TestARetrysProgramTakesNoSecondName(t *testing.T) {
+	u := newUnit(t)
+	u.out.fail = true
+	u.record(t, persistRec("rc", "/tmp/first", ""))
+	u.out.fail = false
+	u.clock.add(wantSpacing)
+	u.tick(t) // the retry names /tmp/first
+	for _, exe := range []string{"/tmp/a", "/tmp/first", "/tmp/b", "/tmp/b", "/tmp/c", "/tmp/d"} {
+		u.record(t, persistRec("rc", exe, ""))
+	}
+	by := func(exe string) string { return "shadow: persistence rc by " + exe + " (from ?)" }
+	if got := u.out.take(); !same(got, []string{by("/tmp/first"), by("/tmp/a"), by("/tmp/b"), by("/tmp/c")}) {
+		t.Fatalf("got %q", got)
 	}
 }

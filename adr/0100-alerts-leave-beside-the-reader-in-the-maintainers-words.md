@@ -29,13 +29,15 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
    count opens no window, so the first occurrence after it has its own message.
 5. The text is short plain Czech: what, who, where, and what to do if it was not the maintainer. A persistence message
    says "Zkouška" in place of shadow. A path, a program and its name are the process's own: they show as letters,
-   digits and `._/~+@-`, cut at 60, 40 and 16 bytes. The size change and the command of ADR 0097 point 3 leave the
-   message. `acceptance/4.toml` lists what a message may carry. The daily test shows its nonce's first 8 digits.
+   digits and `._/~+@-`, cut at 60, 40 and 16 bytes with a "…" at the cut. The size change and the command of ADR 0097
+   point 3 leave the message. `acceptance/4.toml` lists what a message may carry. The daily test shows its nonce's first
+   8 digits.
 6. A stop sends what waits for 5 s more. What is left goes into the cursor: an alert as its window's label and count, as
    loud, without its program, which no cursor carries (`acceptance/5.toml`); a daily test's result only as a message
    not sent, which fails the next test.
-7. The journal keeps the rules' words as `event`, with `priority` and `waited_ms`; a decoy's touch names its exe, comm,
-   parent, ids, its reader's class and whether it was counted. The gates' numbers are counted from these.
+7. The journal keeps the rules' words as `event`, a program in it as recorded, at most 80 bytes, with `priority` and
+   `waited_ms`; a decoy's touch names its exe, comm, parent, ids, its reader's class and whether it was counted. The
+   gates' numbers are counted from these.
 
 ## Alternatives considered
 
@@ -52,3 +54,5 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
 - Equally loud messages leave one after the other: eight at 9 s a send take 72 s, over `acceptance/5.toml`'s 60 s, as
   before this change. The first loud one is out within one send.
 - While ntfy does not answer, a message is tried for up to 42 s and then again at its window's end, ten minutes later.
+- The cap of four names in ten minutes counts a name when it is queued. After an outage the names of two windows may leave
+  together, five within seconds, as before this change.

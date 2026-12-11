@@ -209,6 +209,6 @@ func (s *service) stop(ctx context.Context) {
 		s.landed(dctx, <-s.sent)
 	}
 	for _, m := range s.queue {
-		slog.WarnContext(ctx, "decoy: message waits for the next start", s.attrs(m)...)
+		slog.WarnContext(ctx, "decoy: message not sent before the stop", s.attrs(m)...)
 	}
 }
