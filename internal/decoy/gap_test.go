@@ -1,11 +1,14 @@
 package decoy
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Laurel's file that cannot be opened at the start is a gap even when the first retry opens it, and a record written in
@@ -42,6 +45,30 @@ func TestARecordBetweenAFailedOpenAndTheRetryIsRead(t *testing.T) {
 			defer stop()
 			s.expect(f, 2, "started, no cursor", "gap in laurel's file "+gapUnread, "decoy 1 touched")
 		})
+	}
+}
+
+// The first cursor already owes the gap of a first open that failed: a run killed before it writes another loses nothing.
+func TestTheFirstCursorOwesAFailedOpen(t *testing.T) {
+	f, dir := newFixture(t), t.TempDir()
+	must(t, os.Chmod(f.log, 0))
+	afterFirstOpen = func() {
+		afterFirstOpen = nil
+		must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
+	}
+	defer func() { afterFirstOpen = nil }()
+	msgs := make(chanSender, 64)
+	stop := runWith(t, f, &clock{t: at(3, 9, 0, 0)}, msgs, dir) // the clock stands: no cursor but the first before the stop
+	defer stop()
+	for range 2 {
+		select {
+		case <-msgs:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no start or no gap")
+		}
+	}
+	if c := cursorNow(t, dir); c.Held[gapLabel+gapUnread] != 1 || !slices.Contains(c.Unsent, gapLabel+gapUnread) {
+		t.Fatalf("the first cursor owes %v, %v", c.Held, c.Unsent)
 	}
 }
 
@@ -150,4 +177,56 @@ func TestTheLargestCursorLoads(t *testing.T) {
 		t.Fatalf("%d of %d targets in %d bytes", len(c.Present), maxPersistTargets, fi.Size())
 	}
 	t.Logf("%d bytes of %d", fi.Size(), maxCursor)
+}
+
+// Two runs of the service: a watched tree the first one saw, moved aside while it is stopped, fails the second's daily
+// test by name. Nothing here is the change's own, so the test also runs on its parent, where that test passes.
+func TestRunNamesATargetGoneSinceTheLastRun(t *testing.T) {
+	f, dir, clk := newFixture(t), t.TempDir(), &clock{t: at(3, 9, 0, 0)}
+	units := filepath.Join(filepath.Dir(f.st.Decoys[0].Path), "units")
+	must(t, os.MkdirAll(units, 0o700))
+	f.st.Persist = []PersistTarget{{units, "unit", "dir"}}
+	first := startStint(t, f, dir, clk)
+	first.expect(f, 0, "started")
+	first.stop()
+	must(t, os.Rename(units, units+".moved"))
+	msgs, test := make(chanSender, 64), statDecoy(t, 0, f.st.TestPath)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Config{State: f.st, Log: f.log, Bin: bin, UID: serviceUID, Now: clk.Now, Poll: 2 * time.Millisecond,
+			Silence: 72 * time.Hour, Send: msgs, Cursor: dir, Exec: func(_ context.Context, _, n string) ([]int, error) {
+				lines := rec(auditKey, f.st.TestPath, test.Ino, superDev, n) + "\n"
+				for _, d := range f.st.Decoys {
+					lines += proof(d, n, serviceUID) + "\n"
+				}
+				l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
+				if err != nil {
+					return nil, err
+				}
+				_, err = l.WriteString(lines)
+				return nil, errors.Join(err, l.Close())
+			}})
+	}()
+	defer func() { cancel(); must(t, <-done) }()
+	for deadline := time.After(10 * time.Second); ; {
+		select {
+		case m := <-msgs:
+			if m == "started" {
+				clk.set(at(3, 11, 0, 0))
+			}
+			if strings.HasPrefix(m, "test ") {
+				if !strings.HasPrefix(m, "test failed ") || !strings.Contains(m, "persistence unit 1 gone") {
+					t.Fatalf("the daily test: %q", m)
+				}
+				return
+			}
+		case <-time.After(5 * time.Millisecond):
+			if clk.Now().Hour() == 11 { // the test waits for its records
+				clk.add(time.Second)
+			}
+		case <-deadline:
+			t.Fatal("no daily test")
+		}
+	}
 }

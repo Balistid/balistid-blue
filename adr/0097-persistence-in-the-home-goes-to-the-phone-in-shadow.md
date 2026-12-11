@@ -47,14 +47,14 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Consequences
 
-- Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged.
+- Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged, local fs.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
   file loads at the next boot (`-e 2`); a new key waits for a reinstall.
 - Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
-  fails the next daily test. For `dir=` targets an actor who studies the rules still gets past: move the tree's
-  ancestor, plant a new tree, and reboot before the test, which reattaches the rule. Proposed shape: `path=` rules on each
-  ancestor between the home and a tree. A test shows only whether a rule is attached now, never a write made while
-  it was not. Traverse on `~/.ssh` lets the service's uid open its world-readable files (`*.pub`, `known_hosts`,
-  `config`); a `~/.ssh` made after the install has no ACL and fails the test until `setfacl` again.
+  fails the next daily test. For `dir=` targets an actor who knows the rules still gets past: move the tree's ancestor,
+  plant a new tree, and reboot before the test, which reattaches the rule (a target never there is skipped, not failed).
+  Proposed shape: `path=` rules on each ancestor between the home and a tree. A test shows only whether a rule is
+  attached now, never a write made while it was not. Traverse on `~/.ssh` lets the service open its world-readable files
+  (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.
 - Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
   Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.

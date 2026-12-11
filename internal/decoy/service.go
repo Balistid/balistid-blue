@@ -170,13 +170,14 @@ func Run(ctx context.Context, c Config) error {
 	if storm {
 		resume = nil
 	}
+	start := placeNow(c.Log) // before the open, so nothing written while it fails is behind it
 	fl, cause, err := openFollowerAt(c.Log, resume)
-	if err != nil && resume == nil { // the retry reads on from where the file stands now
-		resume = placeNow(c.Log)
-		keep.Ino, keep.Offset = resume.Ino, resume.Offset
-	}
 	if afterFirstOpen != nil {
 		afterFirstOpen()
+	}
+	if err != nil && resume == nil { // the retry reads on from where the file stood
+		resume = start
+		keep.Ino, keep.Offset = resume.Ino, resume.Offset
 	}
 	if c.Cursor == "" {
 		s.say("started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
@@ -193,10 +194,10 @@ func Run(ctx context.Context, c Config) error {
 	if cause != "" {
 		s.gap(ctx, cause)
 	}
-	s.keep(ctx, fl, keep)
-	if err != nil { // a gap even when the first retry succeeds
+	if err != nil { // a gap even when the first retry succeeds, and in the first cursor
 		s.gap(ctx, gapUnread)
 	}
+	s.keep(ctx, fl, keep)
 	defer func() {
 		s.stop(ctx)
 		s.keep(ctx, fl, keep)
@@ -295,7 +296,7 @@ func nameLeaf(path string) detect.Leaf {
 // daily test's own proofs are matched before it, so a probe that meets a planted name still proves.
 func placeholder(ev map[string]any) bool {
 	sc, _ := ev["SYSCALL"].(map[string]any)
-	if arch, ok := sc["arch"].(string); ok && arch != archX8664 { // other numbers: no call this knows
+	if arch, _ := sc["arch"].(string); arch != archX8664 { // other numbers, or none said: no call this knows
 		return false
 	}
 	return existsRule.Holds(ev) && createRule.Holds(ev)

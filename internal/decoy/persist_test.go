@@ -672,7 +672,6 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 	for _, n := range []int{2, 257, 437, 85, 83, 258, 133, 259, 86, 265, 88, 266} { // each call that makes a name
 		v.record(t, strings.Replace(placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17), `"syscall":257`, fmt.Sprintf(`"syscall":%d`, n), 1))
 	}
-	v.record(t, strings.Replace(placeholderRec("/usr/bin/codex", "/usr/bin/node", "no", -17), `"arch":"0xc000003e",`, "", 1))
 	if got := v.out.take(); len(got) != 0 {
 		t.Fatalf("another program's EEXIST sent %q", got)
 	}
@@ -687,6 +686,10 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 			`"syscall":257`, `"syscall":316`, 1),
 		"a 32-bit call of the same number": strings.Replace(placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -17),
 			`"0xc000003e"`, `"0x40000003"`, 1),
+		"a call without its architecture": strings.Replace(placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -17),
+			`"arch":"0xc000003e",`, "", 1),
+		"an architecture that is a number": strings.Replace(placeholderRec("/usr/bin/cp", "/usr/bin/bash", "no", -17),
+			`"0xc000003e"`, `3221225534`, 1),
 	} {
 		v := newUnit(t)
 		v.record(t, rec)
