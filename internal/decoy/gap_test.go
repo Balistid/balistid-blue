@@ -11,52 +11,57 @@ import (
 	"time"
 )
 
-// Laurel's file that cannot be opened at the start is a gap even when the first retry opens it, and a record written in
-// between is read: the follower goes on from where the file stood at the start (the host's audit, Codex 2026-12-10, H2).
-func TestARecordBetweenAFailedOpenAndTheRetryIsRead(t *testing.T) {
+// A record written once the start has looked at Laurel's file is read, whether the first open then works or fails and
+// only its retry works; a first open that failed is a gap all the same (the host's audit, Codex 2026-12-10, H2).
+func TestARecordWrittenAroundTheFirstOpenIsRead(t *testing.T) {
+	gap := "gap in laurel's file " + gapUnread
+	grown := func(t *testing.T, f *fixture) {
+		appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "before the start")+"\n")
+	}
 	for name, c := range map[string]struct {
-		before func(t *testing.T, f *fixture)
-		after  func(t *testing.T, f *fixture)
+		before, change func(t *testing.T, f *fixture)
+		opened         bool // change comes after the first open, not before it
+		want           []string
 	}{
-		"unreadable": {
-			func(t *testing.T, f *fixture) {
-				appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "before the start")+"\n")
-				must(t, os.Chmod(f.log, 0))
-			},
-			func(t *testing.T, f *fixture) { must(t, os.Chmod(f.log, 0o640)) }, //nolint:gosec // Laurel's mode on the host
-		},
-		"not there": {
-			func(t *testing.T, f *fixture) { must(t, os.Remove(f.log)) },
-			func(t *testing.T, f *fixture) { writeFile(t, f.log, "", 0o640) },
-		},
+		"unreadable, then readable": {func(t *testing.T, f *fixture) { grown(t, f); must(t, os.Chmod(f.log, 0)) },
+			func(t *testing.T, f *fixture) { must(t, os.Chmod(f.log, 0o640)) }, true, []string{gap}}, //nolint:gosec // Laurel's mode on the host
+		"not there, then made": {func(t *testing.T, f *fixture) { must(t, os.Remove(f.log)) },
+			func(t *testing.T, f *fixture) { writeFile(t, f.log, "", 0o640) }, true, []string{gap}},
+		"readable": {grown, func(*testing.T, *fixture) {}, false, nil},
+		"made just before the open": {func(t *testing.T, f *fixture) { must(t, os.Remove(f.log)) },
+			func(t *testing.T, f *fixture) { writeFile(t, f.log, "", 0o640) }, false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			c.before(t, f)
-			msgs := make(chanSender, 64)
-			s := &stint{t: t, msgs: msgs}
-			afterFirstOpen = func() {
-				afterFirstOpen = nil
-				c.after(t, f)
-				appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
+			atFirstOpen = func(opening bool) {
+				if opening == c.opened {
+					c.change(t, f)
+					appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
+				}
 			}
-			defer func() { afterFirstOpen = nil }()
+			defer func() { atFirstOpen = func(bool) {} }()
+			msgs := make(chanSender, 64)
 			stop := runWith(t, f, &clock{t: at(3, 9, 0, 0)}, msgs, "")
 			defer stop()
-			s.expect(f, 2, "started, no cursor", "gap in laurel's file "+gapUnread, "decoy 1 touched")
+			(&stint{t: t, msgs: msgs}).expect(f, 2, append([]string{"started, no cursor", "decoy 1 touched"}, c.want...)...)
 		})
 	}
 }
 
-// The first cursor already owes the gap of a first open that failed: a run killed before it writes another loses nothing.
+// The first cursor already owes the gap of a first open that failed, and has the file's place: a run killed before it
+// writes another loses nothing, and the next one does not read the old records again.
 func TestTheFirstCursorOwesAFailedOpen(t *testing.T) {
 	f, dir := newFixture(t), t.TempDir()
+	appendTo(t, f.log, "{}\n")
+	place := placeNow(f.log)
 	must(t, os.Chmod(f.log, 0))
-	afterFirstOpen = func() {
-		afterFirstOpen = nil
-		must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
+	atFirstOpen = func(opened bool) {
+		if opened {
+			must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
+		}
 	}
-	defer func() { afterFirstOpen = nil }()
+	defer func() { atFirstOpen = func(bool) {} }()
 	msgs := make(chanSender, 64)
 	stop := runWith(t, f, &clock{t: at(3, 9, 0, 0)}, msgs, dir) // the clock stands: no cursor but the first before the stop
 	defer stop()
@@ -69,10 +74,12 @@ func TestTheFirstCursorOwesAFailedOpen(t *testing.T) {
 	}
 	if c := cursorNow(t, dir); c.Held[gapLabel+gapUnread] != 1 || !slices.Contains(c.Unsent, gapLabel+gapUnread) {
 		t.Fatalf("the first cursor owes %v, %v", c.Held, c.Unsent)
+	} else if c.Ino != place.Ino || c.Offset != place.Offset || c.Offset < 3 {
+		t.Fatalf("the first cursor is at %d of %d, want %d of %d", c.Offset, c.Ino, place.Offset, place.Ino)
 	}
 }
 
-// placeNow is where a file that cannot be opened ends now; a name that is no file has no place.
+// placeNow is where a file ends now, opened or not; a name that is no file has no place.
 func TestPlaceNow(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "log")
@@ -134,6 +141,11 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 	must(t, os.Rename(filepath.Join(home, "moved"), filepath.Dir(units)))
 	if got := verdict(4); strings.Contains(got, "gone") || !strings.Contains(got, "persistence unit 2 rule not seen") {
 		t.Fatalf("back, its rule detached: %q", got)
+	}
+	u.s = newService(u.s.c)
+	u.s.owe(c)
+	if len(u.s.present) != 1 { // there now and in the cursor: once, or the cursor grows at every start
+		t.Fatalf("there before and now: %q", u.s.present)
 	}
 }
 
