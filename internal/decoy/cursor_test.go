@@ -556,7 +556,7 @@ func TestKeepAndOweCarryEveryMessage(t *testing.T) {
 	got.Held["decoy 1 touched"] = 5 // the first message of all
 	n := newService(c)
 	n.owe(got)
-	if n.decoys[1].suppressed != 2 || n.decoys[0].suppressed != 5 || n.unmatched.suppressed != 1 || n.fails == 0 {
+	if n.decoys[1].suppressed != 2 || n.decoys[0].suppressed != 5 || n.unmatched.suppressed != 1 || n.fails != 1 {
 		t.Fatalf("owed %+v %+v %v", n.decoys, n.unmatched, n.fails)
 	}
 	held := map[string]int{}

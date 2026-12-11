@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// kind is what a message is about.
+// kind is what a message is about; none is a label only an older cursor knows.
 type kind int
 
 const (
@@ -19,7 +19,6 @@ const (
 	kindKeyRead                   // a read of the maintainer's own SSH key
 	kindRemoved                   // a persistence rule the kernel removed
 	kindGap                       // records the service could not read
-	kindOther                     // a label only an older cursor knows
 )
 
 // said is what one message tells the maintainer. exe, comm, parent and file are the record's, so a process chose

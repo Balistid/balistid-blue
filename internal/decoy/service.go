@@ -169,7 +169,6 @@ func Run(ctx context.Context, c Config) error {
 	} else {
 		s.say("started", startedText, PriorityLow)
 	}
-	s.flush(c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
 	case storm:
 		cause = gapStorm
@@ -230,7 +229,8 @@ func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
-		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
+		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
+		next:     nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
@@ -653,7 +653,11 @@ func (s *service) notify(d *watched, now time.Time, n int, a *said) {
 	}
 	d.last, d.suppressed, d.unsent, d.owedLoud, d.named, d.tries = now, 0, nil, false, nil, 0
 	d.opened++
-	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) { d.owedLoud = d.owedLoud || !ok && m.unsent }}
+	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) {
+		if !ok && m.unsent {
+			d.owedLoud = true
+		}
+	}}
 	s.enqueue(m)
 }
 
@@ -737,7 +741,7 @@ func (s *service) owe(c *cursor) {
 			all[i].suppressed, all[i].owedLoud = c.Held[label], slices.Contains(c.Unsent, label) // a fresh window holds nothing
 			continue
 		}
-		w := &watched{label: label, about: said{kind: kindOther}, suppressed: c.Held[label], owedLoud: slices.Contains(c.Unsent, label)}
+		w := &watched{label: label, suppressed: c.Held[label], owedLoud: slices.Contains(c.Unsent, label)}
 		if cause, ok := strings.CutPrefix(label, gapLabel); ok && gapReasons[cause] != "" {
 			w.about = said{kind: kindGap, cause: cause}
 		}
