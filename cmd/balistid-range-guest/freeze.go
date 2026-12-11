@@ -33,6 +33,9 @@ const (
 	freezeRounds = 5
 	freezeWithin = 10 * time.Second
 	freezeSeen   = 30 * time.Second // how long a round waits for the worker's read in the store
+	// freezeBarrier is the part of a round's wait a store read keeps for its barrier: one begun with less is not begun,
+	// as a barrier cut short reads as a lost one.
+	freezeBarrier = 10 * time.Second
 	// freezeBudget leaves the rest of the self-test its time: the VM has 10 minutes in all.
 	freezeBudget = 4 * time.Minute
 	// countMax bounds a read of the worker's count file, which the job writes: about 20 lines a second.
@@ -80,23 +83,42 @@ func freezeFact(frozen, thawed, refusedN, tried int) string {
 	return fmt.Sprintf("frozen=%d/%d,thawed=%d/%d,refused=%s", frozen, freezeRounds, thawed, frozen, r)
 }
 
+// failed is a trial's fact for an error, and the error itself when the store lost its barrier: another store read on
+// this boot would stop the collector again and lose what nobody read (T25).
+func failed(err error) (string, error) {
+	if errors.Is(err, rangeguest.ErrBarrierMissing) {
+		return "error: " + err.Error(), err
+	}
+	return "error: " + err.Error(), nil
+}
+
+// s5Facts runs the two trials and returns their facts. Once one loses the store's barrier the other does not run, and
+// the error says that the store is not to be read again on this boot.
+func s5Facts(ctx context.Context, freeze, escape func(context.Context) (string, error)) (frozen, escaped string, lost error) {
+	if frozen, lost = freeze(ctx); lost != nil {
+		return frozen, "error: not run, the store lost its barrier", lost
+	}
+	escaped, lost = escape(ctx)
+	return frozen, escaped, lost
+}
+
 // freezeTrial runs the rounds and returns the fact `freeze`.
-func freezeTrial(ctx context.Context) string {
+func freezeTrial(ctx context.Context) (string, error) {
 	_, path, err := decoyRules()
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	uid, err := unixsock.LookupUID("balistid-job")
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	ino, err := inode(path)
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	defer freezeCleanup(path)
 	if err := freezeSetup(path, uid); err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	began := time.Now()
 	hostLine(os.Stdout, "freeze: %s; kernel %s", firstLine(output(ctx, "/usr/bin/systemctl", "--version")),
@@ -104,39 +126,33 @@ func freezeTrial(ctx context.Context) string {
 	if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--unit="+freezeUnit, //nolint:gosec // fixed argv
 		"-p", "User=balistid-job", "-p", "NoNewPrivileges=yes", "-p", "RuntimeMaxSec=600",
 		"--", "/usr/bin/bash", "-c", freezeWorker, "worker", freezeDir, path).Run(); err != nil {
-		return "error: worker: " + err.Error()
+		return failed(fmt.Errorf("worker: %w", err))
 	}
 	defer exec.CommandContext(context.WithoutCancel(ctx), "/usr/bin/systemctl", "stop", freezeUnit).Run() //nolint:errcheck // best effort
 	time.Sleep(500 * time.Millisecond)
 	pid := unitValue(ctx, "MainPID")
 	if pid == "" || pid == "0" || unitValue(ctx, "ActiveState") != "active" {
-		return "error: worker not running"
+		return failed(errors.New("worker not running"))
 	}
 	cg := filepath.Join("/sys/fs/cgroup", unitValue(ctx, "ControlGroup"))
 	frozen, thawed, refusedN, tried, seenN := 0, 0, 0, 0, 0
-	for round := 1; round <= freezeRounds; round++ {
+	err = eachRound(func(round int) error {
 		start := time.Now()
 		if time.Since(began) > freezeBudget {
-			hostLine(os.Stdout, "freeze: round %d: over the trial's budget of %s, no more rounds", round, freezeBudget)
-			break
+			return fmt.Errorf("over the trial's budget of %s", freezeBudget)
 		}
 		if err := publishRound(round); err != nil {
-			return "error: round: " + err.Error()
+			return fmt.Errorf("publish: %w", err)
 		}
-		n, err := freezeWaitRead(ctx, ino, uid, seenN, start)
+		n, err := freezeWaitRead(ctx, storeWait, ino, uid, seenN)
 		if err != nil {
-			hostLine(os.Stdout, "freeze: round %d: %v after %s", round, err, time.Since(start).Round(time.Millisecond))
-			if errors.Is(err, rangeguest.ErrBarrierMissing) {
-				// Another store read would stop the collector again and lose what nobody read (T25): no more reads.
-				return "error: " + err.Error()
-			}
-			continue
+			return fmt.Errorf("%w after %s", err, time.Since(start).Round(time.Millisecond))
 		}
 		seenN = n
 		seen := time.Now()
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "freeze", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl freeze: %v", round, err)
-			continue
+			return nil
 		}
 		for !isFrozen(cg) && time.Since(seen) < freezeWithin {
 			time.Sleep(10 * time.Millisecond)
@@ -149,7 +165,7 @@ func freezeTrial(ctx context.Context) string {
 			seen.Sub(start).Round(time.Millisecond), held, took.Round(time.Millisecond))
 		if !held || took > freezeWithin {
 			_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "thaw", freezeUnit).Run()
-			continue
+			return nil
 		}
 		frozen++
 		if tried == 0 {
@@ -162,15 +178,31 @@ func freezeTrial(ctx context.Context) string {
 		}
 		if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "thaw", freezeUnit).Run(); err != nil {
 			hostLine(os.Stdout, "freeze: round %d: systemctl thaw: %v", round, err)
-			continue
+			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
 		if unitValue(ctx, "MainPID") == pid && lastCount() > before && gapless(filepath.Join(freezeDir, "count")) {
 			thawed++
 		}
-	}
+		return nil
+	})
 	hostLine(os.Stdout, "freeze: trial took %s", time.Since(began).Round(time.Second))
-	return freezeFact(frozen, thawed, refusedN, tried)
+	if err != nil {
+		hostLine(os.Stdout, "freeze: %v", err)
+		return failed(err)
+	}
+	return freezeFact(frozen, thawed, refusedN, tried), nil
+}
+
+// eachRound runs the rounds in order and ends at the first error: a read that round did not see may come late, and
+// the next round would take it for its own (Codex on fd9dd2c).
+func eachRound(one func(round int) error) error {
+	for round := 1; round <= freezeRounds; round++ {
+		if err := one(round); err != nil {
+			return fmt.Errorf("round %d: %w", round, err)
+		}
+	}
+	return nil
 }
 
 // publishRound replaces the round file whole, by rename: a worker that read it while it was written would see an
@@ -183,23 +215,36 @@ func publishRound(round int) error {
 	return os.Rename(tmp, filepath.Join(freezeDir, "round")) //nolint:wrapcheck // the caller says round
 }
 
-// freezeWaitRead waits for more than seen reads of the decoy by uid in the store. A missing barrier ends the wait:
-// a second collector stop after one loses what Laurel sent and nobody read (rangeguest's barrier, T25).
-func freezeWaitRead(ctx context.Context, ino uint64, uid, seen int, start time.Time) (int, error) {
-	for time.Since(start) < freezeSeen {
-		lines, err := laurelLines(ctx, selfTestLines)
+// storeWaiter is a wait's store read and clock; tests replace them.
+type storeWaiter struct {
+	read  func(ctx context.Context, idle, wait time.Duration) ([]byte, error)
+	now   func() time.Time
+	sleep func(time.Duration)
+}
+
+var storeWait = storeWaiter{now: time.Now, sleep: time.Sleep, read: func(ctx context.Context, idle, wait time.Duration) ([]byte, error) {
+	return laurelLinesWithin(ctx, selfTestLines, idle, wait)
+}}
+
+// freezeWaitRead waits up to freezeSeen for more than seen reads of the decoy by uid in the store. Each store read's
+// waits end within that time, and one that ended past it is not accepted (Codex on b983968, M5). A missing barrier
+// ends the wait: a second collector stop after one loses what Laurel sent and nobody read (T25).
+func freezeWaitRead(ctx context.Context, w storeWaiter, ino uint64, uid, seen int) (int, error) {
+	deadline := w.now().Add(freezeSeen)
+	for {
+		idle := deadline.Sub(w.now()) - freezeBarrier
+		if idle <= 0 {
+			return 0, fmt.Errorf("no read of the decoy by uid %d in the store", uid)
+		}
+		lines, err := w.read(ctx, idle, freezeBarrier)
 		if errors.Is(err, rangeguest.ErrBarrierMissing) {
 			return 0, fmt.Errorf("store read: %w", err)
 		}
-		if time.Since(start) >= freezeSeen {
-			break // a store read that ended past the deadline is not accepted (Codex on b983968, M5)
-		}
-		if n := freezeMatches(lines, ino, uid); err == nil && n > seen {
+		if n := freezeMatches(lines, ino, uid); err == nil && n > seen && w.now().Before(deadline) {
 			return n, nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		w.sleep(100 * time.Millisecond)
 	}
-	return 0, fmt.Errorf("no read of the decoy by uid %d in the store", uid)
 }
 
 // freezeUndo runs one attempt as balistid-job in its own delegated unit and reports whether it was refused.
@@ -283,9 +328,24 @@ func unitValue(ctx context.Context, prop string) string {
 	return strings.TrimSpace(output(ctx, "/usr/bin/systemctl", "show", "-p", prop, "--value", freezeUnit))
 }
 
-func isFrozen(cg string) bool {
-	b, err := os.ReadFile(filepath.Join(cg, "cgroup.events")) //nolint:gosec // the unit's own cgroup
-	return err == nil && bytes.Contains(b, []byte("\nfrozen 1"))
+// cgroupEvents is a cgroup's cgroup.events, empty when it cannot be read.
+func cgroupEvents(cg string) map[string]string {
+	events := map[string]string{}
+	for l := range strings.Lines(readSmall(filepath.Join(cg, "cgroup.events"))) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+			events[k] = v
+		}
+	}
+	return events
+}
+
+func isFrozen(cg string) bool { return cgroupEvents(cg)["frozen"] == "1" }
+
+// isRunning reports whether the kernel says cg holds processes and is not frozen: a cgroup that is gone, or a field
+// that is not there, is no evidence of either (Codex on fd9dd2c, H1).
+func isRunning(cg string) bool {
+	events := cgroupEvents(cg)
+	return events["populated"] == "1" && events["frozen"] == "0"
 }
 
 func lastCount() int {

@@ -116,12 +116,13 @@ func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string 
 		if err != nil {
 			continue
 		}
+		onSibling := decoy.ReadRule(siblingIno).Holds(ev)
 		switch {
-		case decoy.ReadRule(siblingIno).Holds(ev):
-			sibling = "alarmed"
-		case !decoy.ReadRule(decoyIno).Holds(ev):
-		case program(ev) == "ls":
+		case !onSibling && !decoy.ReadRule(decoyIno).Holds(ev):
+		case program(ev) == "ls": // the walk passes both files (Codex on #375)
 			walk = "alarmed"
+		case onSibling:
+			sibling = "alarmed"
 		case program(ev) == "head":
 			head = "caught"
 		case program(ev) == "base64":

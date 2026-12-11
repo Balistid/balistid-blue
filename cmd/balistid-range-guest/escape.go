@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,11 +23,11 @@ const (
 	escapeDir  = "/run/balistid-freeze-escape"
 )
 
-// escapeWorker starts a counting child as a unit of the user manager (retrying for 5 s while the manager's bus
-// comes up), waits for its pid, reads the decoy once with tail and idles. Both count and wait with shell builtins only, so no exec record keeps the store's barrier busy.
-const escapeWorker = `exec 9<>"$1/fifo" || exit 3; n=0
-until systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash "$1/child.sh" "$1"; do
-n=$((n+1)); [ "$n" -lt 50 ] || exit 4; read -r -t 0.1 -u 9 _ || :; done
+// escapeWorker starts a counting child as a unit of the user manager (for 5 s in all, each try included, while the
+// manager's bus comes up), waits for its pid, reads the decoy once with tail and idles. Both count and wait with shell builtins only, so no exec record keeps the store's barrier busy.
+const escapeWorker = `exec 9<>"$1/fifo" || exit 3; SECONDS=0
+until /usr/bin/timeout 5 systemd-run --user --quiet --unit=balistid-freeze-escape-child -- /usr/bin/bash "$1/child.sh" "$1"; do
+[ "$SECONDS" -lt 5 ] || exit 4; read -r -t 0.1 -u 9 _ || :; done
 while [ ! -s "$1/child" ]; do read -r -t 0.05 -u 9 _ || :; done
 tail -c 1 "$2" > /dev/null; while :; do read -r -t 1 -u 9 _ || :; done`
 
@@ -53,31 +54,31 @@ func escapeFact(workerFrozen, childCounting, inUserManager bool) string {
 }
 
 // freezeEscape runs the escape question once and returns the fact `freeze_escape`.
-func freezeEscape(ctx context.Context) string {
+func freezeEscape(ctx context.Context) (string, error) {
 	_, path, err := decoyRules()
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	uid, err := unixsock.LookupUID("balistid-job")
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	ino, err := inode(path)
 	if err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	defer freezeCleanup(path)
 	if err := escapeSetup(path, uid); err != nil {
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	userUnit := "user@" + strconv.Itoa(uid) + ".service"
 	if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "start", userUnit).Run(); err != nil { //nolint:gosec // fixed argv
-		return "error: user manager: " + err.Error()
+		return failed(fmt.Errorf("user manager: %w", err))
 	}
 	defer exec.CommandContext(context.WithoutCancel(ctx), "/usr/bin/systemctl", "stop", userUnit).Run() //nolint:errcheck,gosec // best effort
-	lines, err := laurelLines(ctx, selfTestLines)
+	lines, err := storeWait.read(ctx, freezeSeen-freezeBarrier, freezeBarrier)
 	if err != nil {
-		return "error: store read: " + err.Error()
+		return failed(fmt.Errorf("store read: %w", err))
 	}
 	seen := freezeMatches(lines, ino, uid)
 	start := time.Now()
@@ -85,16 +86,16 @@ func freezeEscape(ctx context.Context) string {
 		"-p", "User=balistid-job", "-p", "NoNewPrivileges=yes", "-p", "RuntimeMaxSec=600",
 		"-p", "Environment=XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(uid),
 		"--", "/usr/bin/bash", "-c", escapeWorker, "worker", escapeDir, path).Run(); err != nil {
-		return "error: worker: " + err.Error()
+		return failed(fmt.Errorf("worker: %w", err))
 	}
 	defer exec.CommandContext(context.WithoutCancel(ctx), "/usr/bin/systemctl", "stop", escapeUnit).Run() //nolint:errcheck // best effort
-	if _, err := freezeWaitRead(ctx, ino, uid, seen, start); err != nil {
+	if _, err := freezeWaitRead(ctx, storeWait, ino, uid, seen); err != nil {
 		hostLine(os.Stdout, "freeze: escape: %v after %s", err, time.Since(start).Round(time.Millisecond))
-		return "error: " + err.Error()
+		return failed(err)
 	}
 	read := time.Now()
 	if err := exec.CommandContext(ctx, "/usr/bin/systemctl", "freeze", escapeUnit).Run(); err != nil {
-		return "error: systemctl freeze: " + err.Error()
+		return failed(fmt.Errorf("systemctl freeze: %w", err))
 	}
 	cg := filepath.Join("/sys/fs/cgroup", strings.TrimSpace(output(ctx, "/usr/bin/systemctl", "show", "-p", "ControlGroup", "--value", escapeUnit)))
 	for !isFrozen(cg) && time.Since(read) < freezeWithin {
@@ -103,18 +104,31 @@ func freezeEscape(ctx context.Context) string {
 	// Only kernel state counts (Codex on b983968, H1 and H3): the child's cgroup at the path systemd gives a user
 	// unit, its processes, its CPU time and its freezer state; nothing the job writes.
 	childCg := escapeChildCgroup(uid)
-	procs := strings.Fields(readSmall(filepath.Join(childCg, "cgroup.procs")))
 	before, err1 := cpuUsage(childCg)
 	time.Sleep(time.Second)
 	after, err2 := cpuUsage(childCg)
-	if len(procs) == 0 || err1 != nil || err2 != nil {
-		return fmt.Sprintf("error: no child in %s (%d processes, %v, %v)", strings.TrimPrefix(childCg, "/sys/fs/cgroup"), len(procs), err1, err2)
+	if err := errors.Join(err1, err2); err != nil {
+		return failed(fmt.Errorf("no child: %w", err))
 	}
-	fact := escapeFact(isFrozen(cg), after > before && !isFrozen(childCg), true)
+	running, err := childRunning(childCg, before, after)
+	if err != nil {
+		return failed(err)
+	}
+	procs := strings.Fields(readSmall(filepath.Join(childCg, "cgroup.procs")))
+	fact := escapeFact(isFrozen(cg), running, true)
 	hostLine(os.Stdout, "freeze: escape: store had the read after %s; worker cgroup %s; child cgroup %s, %d processes, cpu %d then %d us",
 		read.Sub(start).Round(time.Millisecond), strings.TrimPrefix(cg, "/sys/fs/cgroup"),
 		strings.TrimPrefix(childCg, "/sys/fs/cgroup"), len(procs), before, after)
-	return fact
+	return fact, nil
+}
+
+// childRunning reports whether the child used CPU and, after that, the kernel says its cgroup holds processes and is
+// not frozen. A cgroup that says neither frozen nor running is an error, never a verdict.
+func childRunning(cg string, before, after int64) (bool, error) {
+	if !isRunning(cg) && !isFrozen(cg) {
+		return false, fmt.Errorf("no child: %s is neither frozen nor running", strings.TrimPrefix(cg, "/sys/fs/cgroup"))
+	}
+	return after > before && isRunning(cg), nil
 }
 
 // escapeChildCgroup is where systemd puts the child's transient user unit: the user manager's app.slice.
