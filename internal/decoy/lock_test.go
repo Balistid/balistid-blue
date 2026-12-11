@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,10 +68,17 @@ func TestDailyTestRereadsTheLocks(t *testing.T) {
 	u.s.c.State.Locks = []string{"/home/u/a"}
 	u.s.c.Immutable = func(string) (bool, error) { return true, nil }
 	u.s.c.Locks = func() ([]string, error) { return nil, os.ErrPermission }
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
+	defer slog.SetDefault(prev)
 	u.startTest(t)
 	u.tick(t)
 	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "locks not reread from the state") {
 		t.Fatalf("an unreadable state passed: %q", got)
+	}
+	if l := logs.String(); !strings.Contains(l, `"msg":"decoy: locks not reread"`) || !strings.Contains(l, "permission denied") {
+		t.Fatalf("the cause is not in the log: %s", l)
 	}
 }
 
@@ -160,20 +168,30 @@ func TestLockedIn(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	if held, err := Immutable(dir); held || err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if held, err := Immutable(dir); held || err == nil || err.Error() != "decoy: not a regular file (mode 040000)" {
 		t.Fatalf("a directory: %v, %v", held, err)
 	}
 }
 
-// A reread that names fewer locks hides none: the start's list is still checked (code review of #378).
-func TestDailyTestKeepsTheStartsLocks(t *testing.T) {
-	u := newUnit(t)
-	u.s.c.State.Locks = []string{"/home/u/a", "/home/u/b"}
-	u.s.c.Immutable = func(p string) (bool, error) { return strings.HasSuffix(p, "a"), nil }
-	u.s.c.Locks = func() ([]string, error) { return []string{"/home/u/a"}, nil }
-	u.startTest(t)
-	u.tick(t)
-	if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], "lock 2 not held") {
-		t.Fatalf("a dropped lock went unchecked: %q", got)
+// The daily test numbers and checks the state's list as it is now: a lock root took out passes, and one put first is
+// lock 1 (Codex on #378, LOW 3 and 4).
+func TestDailyTestChecksTheStatesListNow(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		reread []string
+		want   string
+	}{
+		{"retired", []string{"/home/u/a"}, "test passed"},
+		{"put first", []string{"/home/u/new", "/home/u/a"}, "lock 1 not held"},
+	} {
+		u := newUnit(t)
+		u.s.c.State.Locks = []string{"/home/u/a", "/home/u/b"}
+		u.s.c.Immutable = func(p string) (bool, error) { return strings.HasSuffix(p, "a"), nil }
+		u.s.c.Locks = func() ([]string, error) { return c.reread, nil }
+		u.startTest(t)
+		u.tick(t)
+		if got := u.out.take(); len(got) != 1 || !strings.Contains(got[0], c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }

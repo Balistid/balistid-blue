@@ -129,6 +129,22 @@ func TestConfigCarriesTheHost(t *testing.T) {
 	case c.Locks == nil:
 		t.Error("the daily test does not reread the locks")
 	}
+	b, err := os.ReadFile(h.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.state, bytes.Replace(b, []byte(`"test_ino":14`), []byte(`"test_ino":14,"locks":["/h/x"]`), 1), 0o600); err != nil { //nolint:gosec // the test's own file
+		t.Fatal(err)
+	}
+	if l, err := c.Locks(); err != nil || len(l) != 1 || l[0] != "/h/x" {
+		t.Errorf("the reread locks: %q, %v", l, err)
+	}
+	if err := os.Remove(h.state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Locks(); err == nil {
+		t.Error("a missing state reread as locks")
+	}
 }
 
 func TestOwnerIsRootWithTheServicesGroup(t *testing.T) {
