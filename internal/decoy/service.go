@@ -170,15 +170,13 @@ func Run(ctx context.Context, c Config) error {
 	if storm {
 		resume = nil
 	}
-	start := placeNow(c.Log) // before the open, so nothing written while it fails is behind it
-	fl, cause, err := openFollowerAt(c.Log, resume)
-	if afterFirstOpen != nil {
-		afterFirstOpen()
-	}
-	if err != nil && resume == nil { // the retry reads on from where the file stood
-		resume = start
+	if resume == nil { // the first open and each retry read on from where the file stands now
+		resume = placeNow(c.Log)
 		keep.Ino, keep.Offset = resume.Ino, resume.Offset
 	}
+	atFirstOpen(false)
+	fl, cause, err := openFollowerAt(c.Log, resume)
+	atFirstOpen(true)
 	if c.Cursor == "" {
 		s.say("started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
 	} else {
