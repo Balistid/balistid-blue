@@ -108,13 +108,13 @@ func (s *service) trim(ctx context.Context) {
 }
 
 // joins reports whether m and o name different decoys one process read: the same program in the same process, by its
-// record. A record without a process joins nothing.
+// record. A record without a process joins nothing. A reader's label follows from its program, so it is not compared.
 func (m *outgoing) joins(o *outgoing) bool {
 	single := func(x *outgoing) bool {
 		return x.event == "" && !x.count && x.n == 0 && (x.about.kind == kindDecoy || x.about.kind == kindReader)
 	}
 	a, b := m.about, o.about
-	return single(m) && single(o) && a.kind == b.kind && a.process != "" && a.process == b.process && a.pair() == b.pair() &&
+	return single(m) && single(o) && a.process != "" && a.process == b.process && a.pair() == b.pair() &&
 		!slices.ContainsFunc(a.decoys, func(n int) bool { return slices.Contains(b.decoys, n) })
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -274,9 +275,6 @@ func TestJoins(t *testing.T) {
 	}
 	if nobody := with(walk, func(m *outgoing) { m.about.process = "" }); nobody.joins(with(*nobody, next)) {
 		t.Error("two records without a process joined")
-	}
-	if same := with(walk, func(m *outgoing) { m.about.kind = kindReader }); walk.joins(same) || same.joins(&walk) {
-		t.Error("a labelled and an unlabelled read joined")
 	}
 	key := outgoing{about: said{kind: kindKeyRead, exe: "/e", process: "7"}}
 	if key.joins(with(key, next)) {
@@ -826,6 +824,9 @@ func TestAnAlertLeavesDuringALongPoll(t *testing.T) {
 	}
 	u.clock.add(time.Second)
 	u.s.between(ctx)
+	if !u.s.flight.preempted {
+		t.Fatal("a second later the start is still under way")
+	}
 	for deadline := time.Now().Add(5 * time.Second); len(s.loud) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the alert waits for the poll's end")
@@ -934,5 +935,120 @@ func TestAMessagePutBackKeepsTheCap(t *testing.T) {
 	u.s.landed(t.Context(), <-u.s.sent)
 	if n := len(u.s.queue); n != 64 || u.s.queue[0].event != "first" || u.s.fails != 1 {
 		t.Fatalf("%d waiting, first %q, %d fails", n, u.s.queue[0].event, u.s.fails)
+	}
+}
+
+// onLog calls f with each record before the next handler has it.
+type onLog struct {
+	slog.Handler
+	f func(slog.Record)
+}
+
+func (h onLog) Handle(ctx context.Context, r slog.Record) error {
+	h.f(r)
+	return h.Handler.Handle(ctx, r)
+}
+
+// The service itself lets an alert leave between two lines of one poll: the second line waits here until it has.
+func TestRunSendsBetweenTheLinesOfOnePoll(t *testing.T) {
+	f, clk := newFixture(t), &clock{t: at(3, 9, 0, 0)}
+	alert, started, late := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	prev := slog.Default()
+	slog.SetDefault(slog.New(ctxCheck{onLog{slog.NewTextHandler(io.Discard, nil), func(r slog.Record) {
+		n, event := int64(0), ""
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "decoy":
+				n = a.Value.Int64()
+			case "event":
+				event = a.Value.String()
+			}
+			return true
+		})
+		switch {
+		case r.Message == "decoy: message sent" && event == "started, no cursor":
+			close(started)
+		case r.Message == "decoy: touched" && n == 1:
+			clk.add(time.Second)
+		case r.Message == "decoy: touched" && n == 2:
+			select {
+			case <-alert:
+			case <-time.After(5 * time.Second):
+				close(late)
+			}
+		}
+	}}}))
+	defer slog.SetDefault(prev)
+	stop := runWith(t, f, clk, sendFunc(func(m Message) {
+		if m.Event == "decoy 1 touched" {
+			close(alert)
+		}
+	}), "")
+	defer stop()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no start")
+	}
+	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n"+opened(t, f.st.Decoys[1].Path, "vim")+"\n")
+	select {
+	case <-alert:
+	case <-late:
+		t.Fatal("the alert waited for the poll's end")
+	case <-time.After(10 * time.Second):
+		t.Fatal("no alert")
+	}
+	select {
+	case <-late:
+		t.Fatal("the alert waited for the poll's end")
+	default:
+	}
+}
+
+type sendFunc func(Message)
+
+func (f sendFunc) Send(_ context.Context, m Message) error { f(m); return nil }
+
+// What a window of SSH's own programs still owes speaks of them and sounds as they do.
+func TestWhatSSHsOwnWindowOwesSounds(t *testing.T) {
+	u := newUnit(t)
+	label := persistLabel + "key-read-ssh"
+	u.s.owe(&cursor{Held: map[string]int{label: 2}, Unsent: []string{label}})
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	want := said{kind: kindKeyRead, tool: true}.count(2, false, true)
+	if got := u.out.last; got.Text != want || got.Priority != PriorityDefault || strings.Contains(want, "zastav agenty") {
+		t.Fatalf("%+v, want %q", got, want)
+	}
+}
+
+// A count that was not sent stays quiet when it is tried again: each read in it was told once.
+func TestAFailedCountStaysQuiet(t *testing.T) {
+	u := newUnit(t)
+	for range 2 {
+		u.record(t, opened(t, u.f.st.Decoys[0].Path, "x"))
+	}
+	u.out.take()
+	u.out.fail = true
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	u.out.fail = false
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"decoy 1 touched 1 more time"}) || u.out.last.Priority != PriorityLow {
+		t.Fatalf("got %q at %d", got, u.out.last.Priority)
+	}
+}
+
+// A failed send is in the cursor whatever else still waits; a start that waits is none.
+func TestAFailureOutlivesAWaitingStart(t *testing.T) {
+	for fails, want := range map[int]bool{0: false, 1: true} {
+		u := newUnit(t)
+		u.s.c.Cursor, u.s.fails = t.TempDir(), fails
+		u.s.say("started", "", PriorityLow)
+		u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+		if got := cursorNow(t, u.s.c.Cursor).Failed; got != want {
+			t.Errorf("%d failed: the cursor says %v", fails, got)
+		}
 	}
 }

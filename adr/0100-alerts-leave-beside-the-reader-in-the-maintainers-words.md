@@ -47,7 +47,8 @@ maintainer read them last. A labelled reader's one window over all decoys hid th
 ## Consequences
 
 - A program's path is no proof of it: one bind-mounted over an SSH program's or a reader's path in a user namespace, or
-  a library loaded into the real ssh, gets a sound in place of the ring, never silence. For the gate of 2026-12-15.
+  a library loaded into the real ssh, gets a sound in place of the ring, never silence. The
+  maintainer accepts this with the pull request (2026-12-11): the key's reads sound as before it.
 - Equally loud messages leave one after the other: eight at 9 s a send take 72 s, over `acceptance/5.toml`'s 60 s, as
   before this change. The first loud one is out within one send.
 - While ntfy does not answer, a message is tried for up to 42 s and then again at its window's end, ten minutes later.
