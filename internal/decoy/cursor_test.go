@@ -455,7 +455,7 @@ func must(t *testing.T, err error) {
 // The cursor's limits, as numbers: they are decisions, not derived from anything a test could compute.
 func TestCursorLimitsAreTheDecidedOnes(t *testing.T) {
 	if keepStarts != 5 || stormStarts != 3 || stormWindow != 10*time.Minute || cursorEvery != 10*time.Second ||
-		maxCursor != 8192 || maxVerdicts != 2 || maxVerdict != 400 || maxHeld != 64 || cursorSchema != 1 || cursorName != "cursor.json" {
+		maxCursor != 4096 || maxHeld != 64 || cursorSchema != 1 || cursorName != "cursor.json" {
 		t.Fatal("a cursor limit moved without its test")
 	}
 }
@@ -735,31 +735,21 @@ func TestOpenFollowerAtTellsUnreadableFromGone(t *testing.T) {
 	fl.close()
 }
 
-// Only a label that holds something can be unsent, once; a result is the daily test's and bounded.
+// Only a label that holds something can be unsent, once.
 func TestACursorThatDoesNotAddUpIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	must(t, (&cursor{SchemaVersion: cursorSchema, Held: map[string]int{"a": 1}, Unsent: []string{"a"}}).save(dir))
 	if _, err := loadCursor(dir); err != nil {
 		t.Fatal(err)
 	}
-	good := verdict{Event: "test passed ab", Text: "x"}
 	for name, c := range map[string]*cursor{
-		"a label it does not hold":  {Held: map[string]int{"a": 1}, Unsent: []string{"b"}},
-		"a label twice":             {Held: map[string]int{"a": 1, "b": 1}, Unsent: []string{"a", "a"}},
-		"three results":             {Verdicts: []verdict{good, good, good}},
-		"a result of nothing":       {Verdicts: []verdict{{Event: "test passed ab"}}},
-		"a result that is no test":  {Verdicts: []verdict{{Event: "decoy 1 touched", Text: "x"}}},
-		"a result's event too long": {Verdicts: []verdict{{Event: "test " + strings.Repeat("x", 396), Text: "x"}}},
-		"a result's text too long":  {Verdicts: []verdict{{Event: "test passed", Text: strings.Repeat("x", 401)}}},
+		"a label it does not hold": {Held: map[string]int{"a": 1}, Unsent: []string{"b"}},
+		"a label twice":            {Held: map[string]int{"a": 1, "b": 1}, Unsent: []string{"a", "a"}},
 	} {
 		c.SchemaVersion = cursorSchema
 		must(t, c.save(dir))
 		if _, err := loadCursor(dir); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
-	}
-	must(t, (&cursor{SchemaVersion: cursorSchema, Verdicts: []verdict{good, {Event: "test " + strings.Repeat("x", 395), Text: strings.Repeat("x", 400)}}}).save(dir))
-	if _, err := loadCursor(dir); err != nil {
-		t.Errorf("results at their caps: %v", err)
 	}
 }

@@ -29,7 +29,7 @@ type outgoing struct {
 	recent, unsent bool
 	owes           []owed
 	event, text    string // a message of the service itself, which no window owes
-	verdict        bool   // the daily test's, which the cursor keeps while it waits
+	verdict        bool   // the daily test's: not sent before a stop, it fails the next one
 	prio           Priority
 	queued         time.Time
 	done           []func(ok bool)
@@ -107,14 +107,15 @@ func (s *service) trim(ctx context.Context) {
 	}
 }
 
-// joins reports whether m and o name two decoys one process read: the same program in the same process, by its
+// joins reports whether m and o name different decoys one process read: the same program in the same process, by its
 // record. A record without a process joins nothing.
 func (m *outgoing) joins(o *outgoing) bool {
 	single := func(x *outgoing) bool {
 		return x.event == "" && !x.count && x.n == 0 && (x.about.kind == kindDecoy || x.about.kind == kindReader)
 	}
 	a, b := m.about, o.about
-	return single(m) && single(o) && a.kind == b.kind && a.process != "" && a.process == b.process && a.pair() == b.pair()
+	return single(m) && single(o) && a.kind == b.kind && a.process != "" && a.process == b.process && a.pair() == b.pair() &&
+		!slices.ContainsFunc(a.decoys, func(n int) bool { return slices.Contains(b.decoys, n) })
 }
 
 // pump sends the loudest waiting message, the oldest of its priority, when none is under way. Only the send runs
@@ -156,7 +157,7 @@ func (s *service) landed(ctx context.Context, err error) {
 	s.flight = nil
 	m.cancel()
 	if err != nil && (m.preempted || ctx.Err() != nil) {
-		slog.InfoContext(ctx, "decoy: message waits again", s.attrs(m)...)
+		slog.InfoContext(ctx, "decoy: message waits again", append(s.attrs(m), "for_a_louder", m.preempted)...)
 		s.queue = slices.Insert(s.queue, 0, m)
 		s.trim(ctx)
 		return
@@ -196,9 +197,10 @@ func (s *service) waiting() []*outgoing {
 // is left to the cursor written after it.
 func (s *service) stop(ctx context.Context) {
 	if s.flight != nil {
-		s.flight.preempted = true
+		ended, end := context.WithCancel(ctx)
+		end()
 		s.flight.cancel()
-		s.landed(ctx, <-s.sent)
+		s.landed(ended, <-s.sent)
 	}
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.c.Drain)
 	defer cancel()
