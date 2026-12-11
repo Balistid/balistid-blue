@@ -7,7 +7,7 @@
 [meta]
 floor = 5
 status = "proposed"          # approved with the pull request that adds this file
-note = "Shadow: every message says shadow; the daily count of the maintainer's own writes decides live or redesign."
+note = "Shadow: every message says it is a trial (Zkouška) and makes no sound but a key read by another program than SSH's own (ADR 0100); the daily count of the maintainer's own writes decides live or redesign."
 
 [[metric]]
 id = "techniques_reported"
@@ -28,7 +28,7 @@ method = "The same test: each twin's record is a message of its own inside the s
 [[metric]]
 id = "messages_per_window"
 max = 4
-unit = "messages per technique in ten minutes: the first naming the program, up to three more each naming another program and parent, sent or not, the rest counted into the window's end; 12 fixed windows whatever the programs (one per technique and one per technique's removed rule, unknown included), none carrying a program in a label or the cursor (maintainer, 2026-12-07; gate 2026-12-09)"
+unit = "messages per technique in ten minutes: the first naming the program, up to three more each naming another program and parent, sent or not, the rest counted into the window's end; 13 fixed windows whatever the programs (one per technique, one for key reads by SSH's own programs, ADR 0100, and one per technique's removed rule, unknown included), none carrying a program in a label or the cursor (maintainer, 2026-12-07; gate 2026-12-09)"
 rows = ["T43", "T20"]
 adr = "0097"
 method = "internal/decoy TestPersistenceOneWindowPerTechnique, TestPersistenceAnotherProgramInsideTheWindowIsNamed, TestPersistenceFailedNamesAreCappedPerWindow, TestPersistenceFloodKeepsTheWindowsFixed and TestPersistenceHeldRemovalSurvivesARestart."

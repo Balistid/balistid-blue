@@ -3,7 +3,6 @@ package decoy
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -28,7 +27,7 @@ func TestPersistenceFromThePilotsRecords(t *testing.T) {
 		"shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12)",
 		"shadow: persistence authorized-keys by /usr/bin/bash (from /usr/bin/bash)",
 		"shadow: persistence key-read by /usr/bin/cat (from ?)",
-		"shadow: persistence key-read by /usr/bin/ssh-keygen (from /usr/sbin/runuser)",
+		"shadow: persistence key-read-ssh by /usr/bin/ssh-keygen (from /usr/sbin/runuser)",
 	}
 	f, err := os.Open("testdata/persist-pilot.jsonl")
 	if err != nil {
@@ -135,8 +134,8 @@ func TestPersistenceAnotherProgramInsideTheWindowIsNamed(t *testing.T) {
 	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 1 more time"}) {
-		t.Fatalf("and the write it did not take is counted: %q", got)
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/e (from ?)"}) {
+		t.Fatalf("and the write it did not take is named at the window's end: %q", got)
 	}
 }
 
@@ -173,40 +172,8 @@ func TestPersistenceFailedNamesAreCappedPerWindow(t *testing.T) {
 	u.out.fail = false
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"shadow: persistence rc 100 more times"}) {
+	if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/w000 (from ?) 99 more times"}) {
 		t.Fatalf("the window's end: %q", got)
-	}
-}
-
-// A named message inside the window carries its file and bytes; one ntfy did not take leaves the size base, so the
-// bytes show in the next named message.
-func TestPersistenceInWindowMessageExplainsAndKeepsTheBase(t *testing.T) {
-	u := newUnit(t)
-	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	rc := filepath.Join(home, ".zshrc")
-	writeFile(t, rc, "", 0o600)
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
-	u.s = newService(u.s.c)
-	rec := func(exe string) string {
-		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
-			PersistPrefix+"rc", exe, rc)
-	}
-	u.record(t, rec("/usr/bin/vim"))
-	writeFile(t, rc, strings.Repeat("x", 10), 0o600)
-	u.record(t, rec("/tmp/a"))
-	writeFile(t, rc, strings.Repeat("x", 310), 0o600)
-	u.out.fail = true
-	u.record(t, rec("/tmp/evil"))
-	u.out.fail = false
-	writeFile(t, rc, strings.Repeat("x", 312), 0o600)
-	u.record(t, rec("/tmp/b"))
-	want := []string{
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc by /tmp/a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc by /tmp/b (from ?) ~/.zshrc +302 B; check: tail -n 5 ~/.zshrc",
-	}
-	if got := u.out.take(); !same(got, want) {
-		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
 
@@ -231,8 +198,8 @@ func TestPersistenceTheFirstUnsentNoteIsKept(t *testing.T) {
 	}
 }
 
-// While ntfy fails, a late record's note waits in unsent when none does, and its pair counts as named; a late note
-// that is dropped, as another already waits, leaves the size base, so its bytes show when its program is named.
+// While ntfy fails, a late record's occurrence waits in unsent when none does, and its pair counts as named; one that
+// finds another waiting is counted, and its program is named by its next write.
 func TestPersistenceLateNoteUnderFailure(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
@@ -258,7 +225,7 @@ func TestPersistenceLateNoteUnderFailure(t *testing.T) {
 		}
 		u.clock.add(wantSpacing)
 		u.tick(t)
-		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/evil (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc 2 more times"}) {
+		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/evil (from ?) ~/.zshrc 2 more times"}) {
 			t.Fatalf("flushed: %q", got)
 		}
 	})
@@ -267,12 +234,11 @@ func TestPersistenceLateNoteUnderFailure(t *testing.T) {
 		u.out.fail = true
 		u.record(t, rec("/tmp/first"))
 		u.clock.add(wantSpacing)
-		writeFile(t, rc, strings.Repeat("x", 300), 0o600)
 		u.record(t, rec("/tmp/late"))
 		u.out.fail = false
 		u.out.take()
 		u.record(t, rec("/tmp/late"))
-		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/late (from ?) ~/.zshrc +300 B; check: tail -n 5 ~/.zshrc"}) {
+		if got := u.out.take(); !same(got, []string{"shadow: persistence rc by /tmp/late (from ?) ~/.zshrc"}) {
 			t.Fatalf("got %q", got)
 		}
 	})
@@ -336,14 +302,14 @@ func TestPersistenceFloodKeepsTheWindowsFixed(t *testing.T) {
 		t.Fatalf("%d windows", n)
 	}
 	for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
-		u.s.gapWins = append(u.s.gapWins, watched{label: "gap in laurel's file " + cause})
+		u.s.gapWins = append(u.s.gapWins, &watched{label: "gap in laurel's file " + cause})
 	}
 	for _, w := range u.s.watchedAll() { // the decoys, the unmatched record, the gaps and the labelled readers too
 		w.suppressed = 1 << 30
 	}
 	dir := t.TempDir()
 	u.s.c.Cursor = dir
-	u.s.failed = true
+	u.s.fails = 1
 	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema, Ino: 1 << 62, Offset: 1 << 62, Starts: make([]int64, keepStarts)})
 	c, err := loadCursor(dir)
 	if err != nil {
@@ -382,7 +348,7 @@ func TestPersistenceHeldRemovalSurvivesARestart(t *testing.T) {
 		t.Fatalf("a persistence window came back as its own message: %+v", v.s.gapWins)
 	}
 	v.record(t, removal)
-	if got := v.out.take(); !same(got, []string{"shadow: persistence rule removed rc 2 more times"}) {
+	if got := v.out.take(); !same(got, []string{"shadow: persistence rule removed rc 1 more time", "shadow: persistence rule removed rc"}) {
 		t.Fatalf("the next removal after the restart: %q", got)
 	}
 	v.clock.add(wantSpacing)
@@ -417,69 +383,6 @@ func TestPersistenceRetryNamesTheProgram(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})
-	}
-}
-
-// A startup file's size change in a named message counts from the last named one: a write only counted inside a
-// window does not move the base, so its bytes show in the next named message.
-func TestPersistenceCountedWriteKeepsTheSizeBase(t *testing.T) {
-	u := newUnit(t)
-	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	rc := filepath.Join(home, ".zshrc")
-	writeFile(t, rc, "", 0o600)
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
-	u.s = newService(u.s.c)
-	rec := func(exe string) string {
-		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
-			PersistPrefix+"rc", exe, rc)
-	}
-	u.record(t, rec("/usr/bin/vim"))
-	writeFile(t, rc, strings.Repeat("x", 300), 0o600)
-	u.record(t, rec("/usr/bin/vim"))
-	u.clock.add(wantSpacing)
-	u.tick(t)
-	writeFile(t, rc, strings.Repeat("x", 302), 0o600)
-	u.clock.add(wantSpacing)
-	u.record(t, rec("/usr/bin/vim"))
-	want := []string{
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc 1 more time",
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +302 B; check: tail -n 5 ~/.zshrc",
-	}
-	if got := u.out.take(); !same(got, want) {
-		t.Fatalf("got %q,\nwant %q", got, want)
-	}
-}
-
-// A record after its window ended but before a tick sent the held count goes out named after the count, with the
-// bytes since the last named message; the next named one counts from it.
-func TestPersistenceLateRecordMovesTheSizeBase(t *testing.T) {
-	u := newUnit(t)
-	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	rc := filepath.Join(home, ".zshrc")
-	writeFile(t, rc, "", 0o600)
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
-	u.s = newService(u.s.c)
-	rec := func(exe string) string {
-		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
-			PersistPrefix+"rc", exe, rc)
-	}
-	u.record(t, rec("/usr/bin/vim"))
-	u.record(t, rec("/usr/bin/vim"))
-	u.clock.add(wantSpacing)
-	writeFile(t, rc, strings.Repeat("x", 100), 0o600)
-	u.record(t, rec("/b"))
-	writeFile(t, rc, strings.Repeat("x", 102), 0o600)
-	u.clock.add(wantSpacing)
-	u.record(t, rec("/usr/bin/vim"))
-	want := []string{
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +0 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc 1 more time",
-		"shadow: persistence rc by /b (from ?) ~/.zshrc +100 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc by /usr/bin/vim (from ?) ~/.zshrc +2 B; check: tail -n 5 ~/.zshrc",
-	}
-	if got := u.out.take(); !same(got, want) {
-		t.Fatalf("got %q,\nwant %q", got, want)
 	}
 }
 
@@ -567,6 +470,7 @@ func TestPersistenceHeldAcrossARestart(t *testing.T) {
 	v := newUnit(t)
 	v.s.owe(c)
 	v.s.flush(t.Context(), v.clock.Now())
+	v.deliver(t)
 	if got := v.out.take(); !same(got, []string{"shadow: persistence rc 2 more times"}) {
 		t.Fatalf("after the restart: %q", got)
 	}
@@ -585,7 +489,7 @@ func TestPersistenceIsLogged(t *testing.T) {
 	u.record(t, persistRec("rc", "/usr/bin/bash", "/usr/bin/zsh"))
 	u.record(t, `{"ID":"1.2:3","CONFIG_CHANGE":[{"op":"remove_rule","key":"`+PersistPrefix+`unit"}]}`)
 	want := []string{
-		`"msg":"decoy: persistence","rule_version":"` + ruleVersion + `","technique":"rc","exe":"/usr/bin/bash","parent":"/usr/bin/zsh"`,
+		`"msg":"decoy: persistence","rule_version":"` + ruleVersion + `","technique":"rc","counted":false,"exe":"/usr/bin/bash","parent":"/usr/bin/zsh"`,
 		`"msg":"decoy: persistence rule removed","rule_version":"` + ruleVersion + `","technique":"unit"`,
 	}
 	for _, w := range want {
@@ -651,10 +555,10 @@ func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 	}
 	got := u.out.take()
 	for i, w := range map[int]string{ // the twin's message follows each script's
-		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc; check: tail -n 5 " + h + "/.zshrc",
-		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service; check: ls -la " + h + "/.config/systemd/user",
-		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop; check: ls -la " + h + "/.config/autostart",
-		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys; check: ssh-keygen -lf " + h + "/.ssh/authorized_keys",
+		0: "shadow: persistence rc by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.zshrc",
+		2: "shadow: persistence unit by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/systemd/user/upd.service",
+		4: "shadow: persistence autostart by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.config/autostart/upd.desktop",
+		6: "shadow: persistence authorized-keys by /usr/bin/dash (from /usr/bin/python3.12) " + h + "/.ssh/authorized_keys",
 		8: "shadow: persistence key-read by /usr/bin/cat (from ?) " + h + "/.ssh/id_ed25519",
 	} {
 		if len(got) != 10 || got[i] != w {
@@ -663,57 +567,16 @@ func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 	}
 }
 
-// The size change since the service last saw a startup file, a new file's size in a tree, ~ for the home; a file the
-// targets do not name gets no explanation.
-func TestPersistenceExplainsTheSizeChange(t *testing.T) {
+// What a message reads of a record: the created file, not its PARENT item or an empty name; a name cleaned, one
+// relative to the process's cwd too; only a target of the record's technique and kind.
+func TestPersistenceNamesTheRightFile(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
-	writeFile(t, rc, "abc\n", 0o600)
-	must(t, os.Mkdir(tree, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}}
-	u.s = newService(u.s.c)
-	write := func(p, data string) {
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // the test's temp dir
-		must(t, err)
-		_, err = f.WriteString(data)
-		must(t, errors.Join(err, f.Close()))
-	}
-	rec := func(exe, name string) string {
-		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":%q},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
-			PersistPrefix+map[bool]string{true: "rc", false: "autostart"}[strings.HasSuffix(name, ".zshrc")], exe, home, name)
-	}
-	write(rc, "0123456789")
-	u.record(t, rec("/a", rc))
-	u.clock.add(wantSpacing)
-	write(rc, "01234")
-	u.record(t, rec("/b", ".zshrc")) // relative to the process's cwd
-	write(filepath.Join(tree, "x.desktop"), "1234567")
-	u.record(t, rec("/c", filepath.Join(tree, "x.desktop")))
-	u.clock.add(wantSpacing)
-	u.record(t, rec("/d", filepath.Join(home, "elsewhere.zshrc")))
-	want := []string{
-		"shadow: persistence rc by /a (from ?) ~/.zshrc +10 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence rc by /b (from ?) ~/.zshrc +5 B; check: tail -n 5 ~/.zshrc",
-		"shadow: persistence autostart by /c (from ?) ~/autostart/x.desktop 7 B; check: ls -la ~/autostart",
-		"shadow: persistence rc by /d (from ?)",
-	}
-	if got := u.out.take(); !same(got, want) {
-		t.Fatalf("got %q,\nwant %q", got, want)
-	}
-}
-
-// What explain reads of a record: the created file, not its PARENT item or an empty name; a name cleaned; only a
-// target of the record's technique and kind; a file's size, never a directory's or a key's; a tree's file by its size
-// each time, a startup file by its change; a startup file absent at the start by its size first.
-func TestPersistenceExplainReadsTheRightName(t *testing.T) {
-	u := newUnit(t)
-	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	rc, tree, key, late := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart"), filepath.Join(home, "id"), filepath.Join(home, ".zlogin")
+	rc, tree, key := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart"), filepath.Join(home, "id")
 	writeFile(t, rc, "", 0o600)
 	writeFile(t, key, "k", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"}, {late, "rc", "path"}}
+	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"}}
 	u.s = newService(u.s.c)
 	n := 0
 	rec := func(technique string, items ...string) string {
@@ -726,9 +589,10 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 	must(t, os.Mkdir(filepath.Join(tree, "d"), 0o700))
 	for _, c := range []struct{ record, want string }{
 		{rec("autostart", item("", "NORMAL"), item(tree+"/", "PARENT"), item(tree+"/a.desktop", "CREATE")),
-			"~/autostart/a.desktop 5 B; check: ls -la ~/autostart"},
-		{rec("autostart", item(tree+"/d", "CREATE")), "~/autostart/d; check: ls -la ~/autostart"},
-		{rec("rc", item(home+"//.zshrc", "NORMAL")), "~/.zshrc +0 B; check: tail -n 5 ~/.zshrc"},
+			"~/autostart/a.desktop"},
+		{rec("autostart", item(tree+"/d", "CREATE")), "~/autostart/d"},
+		{rec("rc", item(home+"//.zshrc", "NORMAL")), "~/.zshrc"},
+		{rec("rc", item(".zshrc", "NORMAL")), "~/.zshrc"},
 		{rec("rc", item(tree+"/a.desktop", "NORMAL")), ""},
 		{rec("rc", item(rc+"/x", "NORMAL")), ""},
 		{rec("key-read", item(key, "NORMAL")), "~/id"},
@@ -740,21 +604,11 @@ func TestPersistenceExplainReadsTheRightName(t *testing.T) {
 			t.Errorf("%s: %q, want suffix %q", c.record, msgs, c.want)
 		}
 	}
-	writeFile(t, filepath.Join(tree, "a.desktop"), "1234567", 0o600)
-	u.record(t, rec("autostart", item(tree+"/a.desktop", "CREATE")))
-	u.clock.add(wantSpacing)
-	writeFile(t, late, "abc", 0o600)
-	u.record(t, rec("rc", item(late, "NORMAL")))
-	want := []string{"shadow: persistence autostart by /p7 (from ?) ~/autostart/a.desktop 7 B; check: ls -la ~/autostart",
-		"shadow: persistence rc by /p8 (from ?) ~/.zlogin 3 B; check: tail -n 5 ~/.zlogin"}
-	if got := u.out.take(); !same(got, want) {
-		t.Fatalf("got %q,\nwant %q", got, want)
-	}
 }
 
 // An empty name is no file even when the process stands inside a tree; a tree names only what lies in it; a path
 // outside the home, or a service with no home, is shown whole.
-func TestPersistenceExplainEdges(t *testing.T) {
+func TestPersistenceNamesNoOtherFile(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	tree, outside := filepath.Join(home, "autostart"), filepath.Join(u.f.dir, "lib", "units")
@@ -770,9 +624,9 @@ func TestPersistenceExplainEdges(t *testing.T) {
 	for _, c := range []struct{ technique, cwd, name, want string }{
 		{"autostart", filepath.Join(tree, "sub"), "", ""},
 		{"autostart", home, filepath.Join(home, "other", "x.desktop"), ""},
-		{"unit", home, filepath.Join(outside, "u.service"), " " + shown(filepath.Join(outside, "u.service")) + "; check: ls -la " + shown(outside)},
+		{"unit", home, filepath.Join(outside, "u.service"), filepath.Join(outside, "u.service")},
 	} {
-		if got := u.s.explain(ev(c.technique, c.cwd, c.name), c.technique); got != c.want {
+		if got := u.s.target(ev(c.technique, c.cwd, c.name), c.technique); got != c.want {
 			t.Errorf("%s %q in %s: %q, want %q", c.technique, c.name, c.cwd, got, c.want)
 		}
 	}
@@ -780,29 +634,6 @@ func TestPersistenceExplainEdges(t *testing.T) {
 	cfg.State.Decoys = nil
 	if got := newService(cfg).tilde(filepath.Join(tree, "x")); got != filepath.Join(tree, "x") {
 		t.Errorf("no home: %q", got)
-	}
-}
-
-// A file's name in a tree and the program are the writer's: the message shows them as evidence, never inside the
-// command, which names the tree from the state, and neither can show a second command label.
-func TestPersistenceCheckNamesNoWriterInput(t *testing.T) {
-	u := newUnit(t)
-	home := filepath.Dir(u.f.st.Decoys[0].Path)
-	tree := filepath.Join(home, "autostart")
-	must(t, os.Mkdir(tree, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{tree, "autostart", "dir"}}
-	u.s = newService(u.s.c)
-	for _, c := range []struct{ exe, name string }{
-		{"/p", "x; touch PWNED"}, {"/p", "$(id)"}, {"/p", "`id`"}, {"/p", "a' b"}, {"/p", "a\" b"}, {"/p", "a b"},
-		{"/p", "x; check: ls -la ~/.ssh"}, {"/p; check: ls -la ~/.ssh", "x"},
-	} {
-		u.record(t, fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"CREATE"}]}`,
-			PersistPrefix+"autostart", c.exe, filepath.Join(tree, c.name)))
-		got := u.out.take()
-		if len(got) != 1 || !strings.HasSuffix(got[0], "; check: ls -la ~/autostart") || strings.Count(got[0], "check:") != 1 {
-			t.Errorf("%q by %q: %q", c.name, c.exe, got)
-		}
-		u.clock.add(wantSpacing)
 	}
 }
 
@@ -829,7 +660,7 @@ func TestASandboxPlaceholderIsNotCounted(t *testing.T) {
 	if got := u.out.take(); len(got) != 0 {
 		t.Fatalf("placeholders sent %q", got)
 	}
-	logged := `"msg":"decoy: a create that found the file, not counted","rule_version":"decoy/1","technique":"rc","exe":"/usr/bin/bwrap"`
+	logged := `"msg":"decoy: a create that found the file, not counted","rule_version":"decoy/2","technique":"rc","exe":"/usr/bin/bwrap"`
 	if n := strings.Count(logs.String(), logged); n != 140 { // still logged, with its program: a weak signal kept
 		t.Fatalf("logged %d placeholders", n)
 	}
@@ -872,8 +703,8 @@ func TestPersistencePairsAreTheRecordedFields(t *testing.T) {
 	}
 }
 
-// Each message sounds by what it says (Alex 2026-12-09): a decoy's or a key's read high, a persistence write the
-// default, a count of more times and a passed test low. Every one is sent.
+// Each message sounds by what it says (Alex 2026-12-09): a read of a decoy or a key by an unknown program high, a
+// persistence write, a count of more times and a passed test low. Every one is sent.
 func TestMessagesSoundByWhatTheySay(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat key"))
@@ -882,7 +713,7 @@ func TestMessagesSoundByWhatTheySay(t *testing.T) {
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat key")) // inside the window: counted
 	u.clock.t = u.clock.t.Add(11 * time.Minute)
 	u.tick(t) // the window's end sends its count
-	want := []Priority{PriorityHigh, PriorityDefault, PriorityHigh, PriorityLow}
+	want := []Priority{PriorityHigh, PriorityLow, PriorityHigh, PriorityLow}
 	if !slices.Equal(u.out.prios, want) {
 		t.Fatalf("priorities %v for %q, want %v", u.out.prios, u.out.texts, want)
 	}

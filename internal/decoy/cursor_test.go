@@ -18,8 +18,13 @@ import (
 // chanSender hands each message to a channel: Run sends from its own goroutine.
 type chanSender chan string
 
-func (c chanSender) Send(_ context.Context, text string, _ Priority) error {
-	c <- text
+func (c chanSender) Send(_ context.Context, m Message) error {
+	for i, e := range strings.Split(m.Event, ", decoy ") { // a walk of several decoys is one message
+		if i > 0 {
+			e = "decoy " + e
+		}
+		c <- e
+	}
 	return nil
 }
 
@@ -44,40 +49,43 @@ func startStint(t *testing.T, f *fixture, dir string, clk *clock) *stint {
 }
 
 // expect appends a read of decoy sentinel (an index into the fixture's decoys, not yet touched in this stint) and
-// waits for its message: the service handles lines in order, so every message before it is all that came of the lines
-// before it. Those must be exactly want, in any order.
+// waits for its message and for want, in any order: the sentinel is loud and overtakes what is quiet. The service
+// handles lines in order, so a message beyond want is already queued by then and comes within the short wait.
 func (s *stint) expect(f *fixture, sentinel int, want ...string) {
 	s.t.Helper()
 	var got []string
 	isStart := func(m string) bool { return strings.HasPrefix(m, "started") }
+	next := func() {
+		s.t.Helper()
+		select {
+		case m := <-s.msgs:
+			got = append(got, m)
+		case <-time.After(5 * time.Second):
+			s.t.Fatalf("got %q, want %q and a sentinel", got, want)
+		}
+	}
 	if slices.ContainsFunc(want, isStart) { // sent after the file is open: a sentinel before it could be before the start
 		for !slices.ContainsFunc(got, isStart) {
-			select {
-			case m := <-s.msgs:
-				got = append(got, m)
-			case <-time.After(5 * time.Second):
-				s.t.Fatalf("no start: %q", got)
-			}
+			next()
 		}
 	}
 	appendTo(s.t, f.log, opened(s.t, f.st.Decoys[sentinel].Path, "sentinel")+"\n")
-	end := fmt.Sprintf("decoy %d touched", f.st.Decoys[sentinel].Number)
-	for {
+	want = append(slices.Clone(want), fmt.Sprintf("decoy %d touched", f.st.Decoys[sentinel].Number))
+	for len(got) < len(want) || !slices.Contains(got, want[len(want)-1]) {
+		next()
+	}
+	for wait := time.After(20 * time.Millisecond); wait != nil; {
 		select {
 		case m := <-s.msgs:
-			if m == end {
-				slices.Sort(got)
-				w := slices.Clone(want)
-				slices.Sort(w)
-				if !same(got, w) {
-					s.t.Fatalf("got %q, want %q", got, w)
-				}
-				return
-			}
 			got = append(got, m)
-		case <-time.After(5 * time.Second):
-			s.t.Fatalf("got %q, want %q and then %q", got, want, end)
+		case <-wait:
+			wait = nil
 		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !same(got, want) {
+		s.t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
@@ -299,15 +307,15 @@ func TestRunStartedBeforeLaurelKeepsNoPlace(t *testing.T) {
 	clk := &clock{t: at(3, 9, 0, 0)}
 	must(t, os.Remove(f.log))
 	s := startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread) // louder than the start
 	waitFor(t, s.msgs, "started")
-	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	s.stop()
 	if c := cursorNow(t, dir); c.Ino != 0 {
 		t.Fatalf("a place without a file: %+v", c)
 	}
-	s = startStint(t, f, dir, clk) // again before the file: the same gap, no place
+	s = startStint(t, f, dir, clk)                        // again before the file: the same gap, no place
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread) // louder than the start
 	waitFor(t, s.msgs, "started")
-	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	s.stop()
 	appendTo(t, f.log, opened(t, f.st.Decoys[1].Path, "cat")+"\n") // Laurel's first file, while stopped
 	clk.add(time.Hour)
@@ -331,8 +339,8 @@ func TestRunUnreadableAtTheStartReadsBackLater(t *testing.T) {
 	must(t, os.Chmod(f.log, 0))
 	clk.add(time.Hour)
 	s = startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread) // louder than the start
 	waitFor(t, s.msgs, "started")
-	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
 	s.expect(f, 2, "decoy 2 touched")
 	s.stop()
@@ -341,8 +349,8 @@ func TestRunUnreadableAtTheStartReadsBackLater(t *testing.T) {
 // failing is a Sender that ntfy never answers; it hands each try to tries.
 type failing chan string
 
-func (c failing) Send(_ context.Context, text string, _ Priority) error {
-	c <- text
+func (c failing) Send(_ context.Context, m Message) error {
+	c <- m.Event
 	return errors.New("no answer")
 }
 
@@ -532,8 +540,8 @@ func TestKeepAndOweCarryEveryMessage(t *testing.T) {
 	s := newService(c)
 	s.decoys[1].suppressed = 2
 	s.unmatched.suppressed = 1
-	s.gapWins = append(s.gapWins, watched{label: "gap in laurel's file cut line", suppressed: 3}, watched{label: "gap in laurel's file x"})
-	s.failed = true
+	s.gapWins = append(s.gapWins, &watched{label: "gap in laurel's file cut line", suppressed: 3}, &watched{label: "gap in laurel's file x"})
+	s.fails = 1
 	cur := &cursor{SchemaVersion: cursorSchema}
 	s.keep(t.Context(), nil, cur)
 	want := map[string]int{"decoy 2 touched": 2, "decoy record unmatched": 1, "gap in laurel's file cut line": 3}
@@ -548,8 +556,8 @@ func TestKeepAndOweCarryEveryMessage(t *testing.T) {
 	got.Held["decoy 1 touched"] = 5 // the first message of all
 	n := newService(c)
 	n.owe(got)
-	if n.decoys[1].suppressed != 2 || n.decoys[0].suppressed != 5 || n.unmatched.suppressed != 1 || !n.failed {
-		t.Fatalf("owed %+v %+v %v", n.decoys, n.unmatched, n.failed)
+	if n.decoys[1].suppressed != 2 || n.decoys[0].suppressed != 5 || n.unmatched.suppressed != 1 || n.fails == 0 {
+		t.Fatalf("owed %+v %+v %v", n.decoys, n.unmatched, n.fails)
 	}
 	held := map[string]int{}
 	for _, w := range n.gapWins {
@@ -560,7 +568,7 @@ func TestKeepAndOweCarryEveryMessage(t *testing.T) {
 	}
 	n = newService(c)
 	n.owe(&cursor{SchemaVersion: cursorSchema})
-	if n.failed || len(n.gapWins) != 0 {
+	if n.fails != 0 || len(n.gapWins) != 0 {
 		t.Fatal("owed what nobody kept")
 	}
 }
@@ -608,7 +616,7 @@ func TestRunLogsACursorItCannotWriteOrRead(t *testing.T) {
 	s = startStint(t, f, dir, clk)
 	s.expect(f, 2, "started", gapOutageMsg)
 	s.stop()
-	if !strings.Contains(logs.String(), `"msg":"decoy: cursor","rule_version":"decoy/1","err":"decoy: cursor: not this service's"`) {
+	if !strings.Contains(logs.String(), `"msg":"decoy: cursor","rule_version":"decoy/2","err":"decoy: cursor: not this service's"`) {
 		t.Fatalf("logs: %s", logs.String())
 	}
 }
@@ -651,8 +659,8 @@ func TestRunRetryAfterUnreadableSaysWhatWasLost(t *testing.T) {
 	appendTo(t, f.log, "new generation\n")
 	must(t, os.Chmod(f.log, 0))
 	s = startStint(t, f, dir, clk)
+	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread) // louder than the start
 	waitFor(t, s.msgs, "started")
-	waitFor(t, s.msgs, "gap in laurel's file "+gapUnread)
 	must(t, os.Chmod(f.log, 0o640)) //nolint:gosec // Laurel's mode on the host
 	waitFor(t, s.msgs, gapOutageMsg)
 	s.stop()

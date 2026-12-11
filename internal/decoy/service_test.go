@@ -55,15 +55,17 @@ func (c *clock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// outbox keeps what was sent; while fail is set, every send fails as after the sender's last try.
+// outbox keeps the events sent, and the last whole message; while fail is set, every send fails as after the
+// sender's last try.
 type outbox struct {
 	texts []string
 	prios []Priority
+	last  Message
 	fail  bool
 	tries int
 }
 
-func (o *outbox) Send(ctx context.Context, text string, p Priority) error {
+func (o *outbox) Send(ctx context.Context, m Message) error {
 	if ctx == nil {
 		lostCtx.Store(true)
 	}
@@ -71,7 +73,7 @@ func (o *outbox) Send(ctx context.Context, text string, p Priority) error {
 	if o.fail {
 		return errors.New("no answer")
 	}
-	o.texts, o.prios = append(o.texts, text), append(o.prios, p)
+	o.texts, o.prios, o.last = append(o.texts, m.Event), append(o.prios, m.Priority), m
 	return nil
 }
 
@@ -120,6 +122,13 @@ const (
 	wantMaxNamed  = 3                // pairs a persistence window names after its first
 )
 
+// startedSays and decoySays are the phone's words, spelled out apart from the code.
+const startedSays = "Hlídání se spustilo."
+
+func decoySays(decoys string) string {
+	return "Na " + decoys + " sáhl neznámý program. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
+}
+
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
 type unit struct {
 	f      *fixture
@@ -156,8 +165,16 @@ func newUnit(t *testing.T) *unit {
 	return u
 }
 
-func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)) }
-func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()) }
+func (u *unit) record(t *testing.T, line string) { u.s.record(t.Context(), []byte(line)); u.deliver(t) }
+func (u *unit) tick(t *testing.T)                { u.s.tick(t.Context()); u.deliver(t) }
+
+// deliver sends all that waits, one after the other, as Run does between its polls.
+func (u *unit) deliver(t *testing.T) {
+	t.Helper()
+	for u.s.pump(t.Context()); u.s.flight != nil; u.s.pump(t.Context()) {
+		u.s.landed(t.Context(), <-u.s.sent)
+	}
+}
 
 // proofs records the probe's attempt on each decoy but those numbered in skip.
 func (u *unit) proofs(t *testing.T, nonce string, skip ...int) {
@@ -173,6 +190,7 @@ func (u *unit) proofs(t *testing.T, nonce string, skip ...int) {
 func (u *unit) gap(t *testing.T, cause string, sent bool) {
 	t.Helper()
 	u.s.gap(t.Context(), cause)
+	u.deliver(t)
 	want := []string{"gap in laurel's file " + cause}
 	if !sent {
 		want = nil
@@ -226,7 +244,7 @@ func TestDecoyTouchedAtMostEveryTenMinutes(t *testing.T) {
 	u.record(t, opened(t, two, "cat"))
 	u.clock.add(wantSpacing)
 	u.record(t, opened(t, two, "cat")) // the window ended, but no tick ran before this read
-	expect("a read before the window's end was sent", "decoy 2 touched 3 more times")
+	expect("a read before the window's end was sent", "decoy 2 touched", "decoy 2 touched 2 more times")
 }
 
 // byExe is rec with the process's executable in SYSCALL, as Laurel writes it.
@@ -247,16 +265,16 @@ func TestAPersistenceRecordIsAPhoneMessage(t *testing.T) {
 	}
 }
 
-// A labelled reader's reads of several decoys share one window: a file dialog listing a folder with decoys 1 and 2
-// makes one message at once and one count at the window's end, while an unlabelled read of each decoy goes out at once.
-func TestALabelledReaderSharesOneWindowAcrossDecoys(t *testing.T) {
+// A labelled reader has a window of its own for each decoy, so a dialog open over one decoy hides neither its first
+// read of another nor a program's read of the same one, which rings (Codex on #371, H1).
+func TestALabelledReaderHidesNoOtherRead(t *testing.T) {
 	u := newUnit(t)
 	one, two := u.f.st.Decoys[0].Path, u.f.st.Decoys[1].Path
 	portal := "/usr/lib/xdg-desktop-portal-gtk"
 	u.record(t, byExe(opened(t, one, "x"), portal))
 	u.record(t, byExe(opened(t, two, "x"), portal))
 	u.record(t, byExe(opened(t, one, "x"), portal))
-	if got := u.out.take(); !same(got, []string{"file dialog read decoy 1 (did you just open a file?)"}) {
+	if got := u.out.take(); !same(got, []string{"file dialog read decoy 1", "file dialog read decoy 2"}) {
 		t.Fatalf("the dialog's reads: %q", got)
 	}
 	u.record(t, opened(t, one, "cat"))
@@ -264,13 +282,16 @@ func TestALabelledReaderSharesOneWindowAcrossDecoys(t *testing.T) {
 	if got := u.out.take(); !same(got, []string{"decoy 1 touched", "decoy 2 touched"}) {
 		t.Fatalf("unlabelled reads: %q", got)
 	}
+	if p := u.out.prios; !slices.Equal(p, []Priority{PriorityDefault, PriorityDefault, PriorityHigh, PriorityHigh}) {
+		t.Fatalf("priorities %v", p)
+	}
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"file dialog read 2 more times"}) {
+	if got := u.out.take(); !same(got, []string{"file dialog read decoy 1 1 more time"}) {
 		t.Fatalf("the window's end: %q", got)
 	}
 	u.record(t, byExe(opened(t, two, "x"), "/usr/bin/nautilus"))
-	if got := u.out.take(); !same(got, []string{"file manager read decoy 2 (did you just browse your files?)"}) {
+	if got := u.out.take(); !same(got, []string{"file manager read decoy 2"}) {
 		t.Fatalf("the file manager, a window of its own: %q", got)
 	}
 }
@@ -278,7 +299,7 @@ func TestALabelledReaderSharesOneWindowAcrossDecoys(t *testing.T) {
 // A file dialog's read of a decoy alarms like any other, labelled, in the dialog's own window; only the exact portal
 // executables get the label, and a window's count of held reads carries none.
 func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
-	const labelled = "file dialog read decoy 1 (did you just open a file?)"
+	const labelled = "file dialog read decoy 1"
 	for _, tc := range []struct{ exe, want string }{
 		{"/usr/lib/xdg-desktop-portal-gtk", labelled},
 		{"/usr/lib/xdg-desktop-portal-gnome", labelled},
@@ -318,7 +339,7 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		}
 		u.clock.add(wantSpacing)
 		u.tick(t)
-		if got := u.out.take(); !same(got, []string{"file dialog read 1 more time"}) {
+		if got := u.out.take(); !same(got, []string{"file dialog read decoy 1 1 more time"}) {
 			t.Fatalf("the window's end: got %q", got)
 		}
 		u.clock.add(wantSpacing)
@@ -326,8 +347,8 @@ func TestAFileDialogsReadIsLabelledNotPassed(t *testing.T) {
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk"))
 		u.clock.add(wantSpacing)
-		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: the count, then named
-		if got := u.out.take(); !same(got, []string{labelled, "file dialog read 1 more time", labelled}) {
+		u.record(t, byExe(opened(t, one, "x"), "/usr/lib/xdg-desktop-portal-gtk")) // ended, no tick ran: named, louder than the count
+		if got := u.out.take(); !same(got, []string{labelled, labelled, labelled + " 1 more time"}) {
 			t.Fatalf("a count after a labelled read: got %q", got)
 		}
 	})
@@ -355,7 +376,7 @@ func TestAReaderWindowsHeldReadsSurviveARestart(t *testing.T) {
 		t.Fatalf("a reader window came back as its own message: %+v", v.s.gapWins)
 	}
 	v.record(t, byExe(opened(t, v.f.st.Decoys[0].Path, "x"), portal))
-	want := []string{"file dialog read 1 more time", "file dialog read decoy 1 (did you just open a file?)"}
+	want := []string{"file dialog read decoy 1", "file dialog read decoy 1 1 more time"}
 	if got := v.out.take(); !same(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -529,7 +550,7 @@ func TestADecoyRecordOfNoDecoyIsUnmatched(t *testing.T) {
 			}
 			u.clock.add(wantSpacing)
 			u.record(t, line(u))
-			if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "decoy record unmatched") {
+			if got := u.out.take(); !same(got, []string{"decoy record unmatched", "decoy record unmatched 1 more time"}) {
 				t.Fatalf("after the spacing: %q", got)
 			}
 		})
@@ -886,17 +907,16 @@ func TestRunEndToEnd(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	expect("started, no cursor")
+	expect(startedSays)
 	clk.set(at(1, 11, 0, 0))
-	var nonce string
 	select {
-	case nonce = <-nonces:
+	case <-nonces:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no test at 11:00")
 	}
-	expect("test passed " + nonce + " (restarted)")
+	expect("Denní kontrola prošla, hlídání funguje.")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
-	expect("decoy 1 touched")
+	expect(decoySays("falešný klíč č. 1"))
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -907,7 +927,14 @@ func TestRunEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendTo(t, f.log, opened(t, f.st.Decoys[2].Path, "rg")+"\n")
-	expect("decoy 2 touched", "decoy 3 touched")
+	for seen := ""; !strings.Contains(seen, "2") || !strings.Contains(seen, "3"); { // one poll may read both: one message
+		select {
+		case m := <-p.ch:
+			seen += m
+		case <-time.After(5 * time.Second):
+			t.Fatalf("after the rotation: %q", seen)
+		}
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -948,7 +975,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	line := opened(t, f.st.Decoys[0].Path, "cat") + "\n"
 	p.mu.Lock()
 	p.hook = func(body string) {
-		if body != "started, no cursor" {
+		if body != startedSays {
 			return
 		}
 		l, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
@@ -966,7 +993,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{"started, no cursor", "decoy 1 touched"} {
+	for _, want := range []string{startedSays, decoySays("falešný klíč č. 1")} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -1001,10 +1028,10 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 		}
 		return ""
 	}
-	if m := next(); m != "started, no cursor" {
+	if m := next(); !strings.HasPrefix(m, "Hlídání mělo výpadek: záznamy systému nejdou otevřít.") { // louder than the start
 		t.Fatalf("first %q", m)
 	}
-	if m := next(); m != "gap in laurel's file record unreadable" {
+	if m := next(); m != startedSays {
 		t.Fatalf("then %q", m)
 	}
 	writeFile(t, f.log, "", 0o640)
@@ -1018,7 +1045,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 		}
 		break
 	}
-	if got != "decoy 1 touched" {
+	if got != decoySays("falešný klíč č. 1") {
 		t.Fatalf("once the file appeared: %q", got)
 	}
 	cancel()
@@ -1036,7 +1063,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	if m := <-p.ch; m != "started, no cursor" {
+	if m := <-p.ch; m != startedSays {
 		t.Fatalf("first %q", m)
 	}
 	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
@@ -1049,7 +1076,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	}
 	select {
 	case m := <-p.ch:
-		if m != "gap in laurel's file record silent" {
+		if !strings.HasPrefix(m, "Hlídání mělo výpadek: záznamy systému přestaly přicházet.") {
 			t.Fatalf("after the bytes stopped: %q", m)
 		}
 	case <-time.After(5 * time.Second):
@@ -1076,7 +1103,7 @@ func TestAFailedSendFailsTheNextTest(t *testing.T) {
 	u.out.fail = false
 	u.clock.add(wantSpacing)
 	u.tick(t)
-	take("the touch at its window's end", "decoy 1 touched 1 more time")
+	take("the touch at its window's end", "decoy 1 touched")
 	u.startTest(t)
 	u.tick(t)
 	take("the test after a recovered failure", "test failed "+u.execs[0]+" unsent message (restarted)")
@@ -1113,6 +1140,7 @@ func TestFailedAlertsKeepTheirCountsAndPostOnceEachPerTick(t *testing.T) {
 		u.record(t, opened(t, u.f.st.Decoys[1].Path, "cat"))
 	}
 	u.s.gap(t.Context(), gapCut)
+	u.deliver(t)
 	if u.out.tries != 3 {
 		t.Fatalf("%d tries for three alerts", u.out.tries)
 	}
@@ -1129,8 +1157,7 @@ func TestFailedAlertsKeepTheirCountsAndPostOnceEachPerTick(t *testing.T) {
 	}
 	u.clock.add(time.Second)
 	u.tick(t)
-	want := []string{"decoy 1 touched 5 more times", "decoy 2 touched 3 more times",
-		"gap in laurel's file cut line 1 more time"}
+	want := []string{"decoy 1 touched 4 more times", "decoy 2 touched 2 more times", "gap in laurel's file cut line"}
 	if got := u.out.take(); !same(got, want) {
 		t.Fatalf("after the outage: %q, want %q", got, want)
 	}
@@ -1147,6 +1174,7 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 	u.record(t, rec(auditKey, "x", 99, superDev, "cat"))
 	u.out.fail = true
 	u.s.gap(t.Context(), gapCut)
+	u.deliver(t)
 	u.out.fail = false
 	u.startTest(t)
 	u.tick(t)
@@ -1177,7 +1205,7 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 			t.Errorf("the test's own record logged as outside it")
 		}
 		if msg == "decoy: message sent" {
-			text, _ := raw["text"].(string)
+			text, _ := raw["event"].(string)
 			sent[text] = true
 		}
 	}
@@ -1187,7 +1215,7 @@ func TestEveryDecisionIsLoggedWithTheRuleVersion(t *testing.T) {
 		}
 	}
 	for _, text := range []string{"decoy 1 touched", "decoy record unmatched",
-		"gap in laurel's file cut line 1 more time", "test passed " + u.execs[1]} {
+		"gap in laurel's file cut line", "test passed " + u.execs[1]} {
 		if !sent[text] {
 			t.Errorf("no sent line for %q", text)
 		}
@@ -1218,7 +1246,7 @@ func TestSilenceIsAGap(t *testing.T) {
 	}
 	u.clock.add(wantSpacing - wantSilence) // one silence held back, and one more as the window ends
 	u.tick(t)
-	if got := u.out.take(); !same(got, []string{"gap in laurel's file record silent 2 more times"}) {
+	if got := u.out.take(); !same(got, []string{"gap in laurel's file record silent", "gap in laurel's file record silent 1 more time"}) {
 		t.Fatalf("the window's end: %q", got)
 	}
 }
@@ -1483,7 +1511,7 @@ func TestRunStopsWithItsContextAndClosesLaurelsFile(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	if m := <-p.ch; m != "started, no cursor" {
+	if m := <-p.ch; m != startedSays {
 		t.Fatalf("first %q", m)
 	}
 	time.Sleep(50 * time.Millisecond) // into the wait for the next poll
@@ -1512,7 +1540,8 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{"started, no cursor", "gap in laurel's file overlong line"} {
+	for _, want := range []string{startedSays,
+		"Hlídání mělo výpadek: jeden záznam byl moc dlouhý. Co se v té době stalo, jsem nemusel vidět."} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -1521,7 +1550,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no %q", want)
 		}
-		if want == "started, no cursor" {
+		if want == startedSays {
 			appendTo(t, f.log, string(marker)+strings.Repeat("x", maxLine)+"\n")
 		}
 	}
@@ -1539,7 +1568,7 @@ func TestRunStopsOnAFileItCannotFollow(t *testing.T) {
 		Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
 	done := make(chan error, 1)
 	go func() { done <- Run(t.Context(), c) }()
-	if m := <-p.ch; m != "started, no cursor" {
+	if m := <-p.ch; m != startedSays {
 		t.Fatalf("first %q", m)
 	}
 	rename(t, f.log, f.log+".1")
@@ -1562,6 +1591,7 @@ func TestDecoysLivePersistenceInShadow(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, opened(t, u.f.st.Decoys[0].Path, "cat"))
 	u.s.persisted(t.Context(), map[string]any{}, "rc")
+	u.deliver(t)
 	got := u.out.take()
 	if len(got) != 2 || got[0] != "decoy 1 touched" || !strings.HasPrefix(got[1], "shadow: persistence rc") {
 		t.Fatalf("got %q", got)

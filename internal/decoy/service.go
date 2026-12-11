@@ -37,7 +37,7 @@ var PersistTechniques = []string{"rc", "unit", "autostart", "authorized-keys", "
 
 const (
 	persistLabel = "persistence "
-	// maxShown caps a program path in a message: the record carries what the process chose.
+	// maxShown caps a path in the journal: the record carries what the process chose.
 	maxShown = 80
 )
 
@@ -84,11 +84,14 @@ type watched struct {
 	number     int
 	label      string
 	rule       detect.Rule
+	about      said      // what a count of it counts
 	last       time.Time // zero until its first message, which is past any spacing
 	suppressed int
-	unsent     string   // the note of a message ntfy did not accept, which its retry carries
-	named      []string // a persistence window's program and parent pairs sent since it opened; never in a label or the cursor
-	tries      int      // the window's sends of another pair, tried since it opened: maxNamed caps them, sent or not
+	unsent     *said    // the occurrence of a message ntfy did not accept, which its retry names
+	owedLoud   bool     // the last run could not send an occurrence of it: its count sounds like one
+	opened     int      // counts its windows, so a late result finds the window it belongs to gone
+	named      []string // a persistence window's program and parent pairs named since it opened; never in a label or the cursor
+	tries      int      // the window's messages of another pair since it opened: maxNamed caps them, sent or not
 }
 
 type pending struct {
@@ -113,29 +116,32 @@ type service struct {
 	c          Config
 	decoys     []watched
 	unmatched  watched
-	gapWins    []watched        // one per cause seen, of the four a gap has
-	persist    []watched        // one per technique, unknown included: no label carries what a writer chose (T20)
-	readerWins []watched        // one per labelled reader, in readers' order, shared by its reads of every decoy
-	removed    []watched        // one per technique, for a removal of its rule
-	sizes      map[string]int64 // per target: its size when the service last saw it, the explanation's base
-	home       string           // where the decoys lie, shown as ~
+	gapWins    []*watched // one per cause seen; pointers, since a message under way holds its window
+	persist    []watched  // one per technique, unknown included: no label carries what a writer chose (T20)
+	keyTools   watched    // reads of the SSH key by SSH's own programs: they use up no name of another program's window
+	readerWins []watched  // one per labelled reader and decoy, so no window of one hides another's first read
+	removed    []watched  // one per technique, for a removal of its rule
+	home       string     // where the decoys lie, shown as ~
 	keyOnly    detect.Rule
 	own        detect.Rule // a record of the decoy rules made by the service's uid
 	testPath   detect.Rule // a record of the test decoy's path
 	next       time.Time   // the next test, wall clock
 	restarted  bool        // no test finished since the service started
 	test       *pending
-	gaps       []string  // since the last test
-	failed     bool      // a send failed since the last test message ntfy accepted
-	lastByte   time.Time // when Laurel's file last gave a byte, or the start
-	saved      time.Time // when the cursor was last written
+	gaps       []string // since the last test
+	fails      int      // sends that failed since the last test message ntfy accepted
+	queue      []*outgoing
+	flight     *outgoing  // the one message under way
+	sent       chan error // its result
+	lastByte   time.Time  // when Laurel's file last gave a byte, or the start
+	saved      time.Time  // when the cursor was last written
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
 const SilenceLimit = 60 * time.Second
 
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
-const ruleVersion = "decoy/1"
+const ruleVersion = "decoy/2"
 
 // Run opens Laurel's file where its cursor stopped, or at its end, sends "started", then follows the file
 // until ctx ends: the reads it missed while stopped, and those its last run still owed the phone, are reported after
@@ -159,9 +165,9 @@ func Run(ctx context.Context, c Config) error {
 	}
 	fl, cause, _ := openFollowerAt(c.Log, resume) // nil when it cannot open; the loop's retry makes that the gap
 	if c.Cursor == "" {
-		s.send(ctx, "started, no cursor", PriorityLow) // a restart of this run will not read back what it missed
+		s.say(ctx, "started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
 	} else {
-		s.send(ctx, "started", PriorityLow)
+		s.say(ctx, "started", startedText, PriorityLow)
 	}
 	s.flush(ctx, c.Now()) // what the last run owed, at once: its windows ended with it
 	switch {
@@ -176,6 +182,7 @@ func Run(ctx context.Context, c Config) error {
 	}
 	s.keep(ctx, fl, keep)
 	defer func() {
+		s.stop(ctx)
 		if fl != nil {
 			s.keep(ctx, fl, keep)
 			fl.close()
@@ -208,9 +215,12 @@ func Run(ctx context.Context, c Config) error {
 			}
 		}
 		s.tick(ctx)
+		s.pump(ctx)
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-s.sent:
+			s.landed(ctx, err)
 		case <-t.C:
 		}
 	}
@@ -219,25 +229,28 @@ func Run(ctx context.Context, c Config) error {
 func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
-		unmatched: watched{label: "decoy record unmatched"}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
+		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
+		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, technique: "key-read", tool: true}}, next: nextTest(c.Now()), restarted: true, lastByte: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
-		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number), rule: decoyRule(d.Ino)})
+		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
+			rule: decoyRule(d.Ino), about: said{kind: kindDecoy, decoys: []int{d.Number}}})
 	}
 	for _, d := range c.State.Decoys {
 		s.home = filepath.Dir(d.Path) // the installer puts every decoy in the home
 	}
 	for _, t := range append(slices.Clone(PersistTechniques), "unknown") {
-		s.persist = append(s.persist, watched{label: persistLabel + t})
-		s.removed = append(s.removed, watched{label: persistLabel + "rule removed " + t})
+		k := kindPersist
+		if t == "key-read" {
+			k = kindKeyRead
+		}
+		s.persist = append(s.persist, watched{label: persistLabel + t, about: said{kind: k, technique: t}})
+		s.removed = append(s.removed, watched{label: persistLabel + "rule removed " + t, about: said{kind: kindRemoved, technique: t}})
 	}
-	for _, r := range readers {
-		s.readerWins = append(s.readerWins, watched{label: r.label})
-	}
-	s.sizes = map[string]int64{}
-	for _, t := range c.State.Persist {
-		if fi, err := os.Lstat(t.Path); err == nil {
-			s.sizes[t.Path] = fi.Size()
+	for i, r := range readers {
+		for _, d := range c.State.Decoys {
+			s.readerWins = append(s.readerWins, watched{number: d.Number, label: fmt.Sprintf("%s decoy %d", r.label, d.Number),
+				about: said{kind: kindReader, reader: i, decoys: []int{d.Number}}})
 		}
 	}
 	return s
@@ -253,13 +266,6 @@ func uidLeaf(uid int) detect.Leaf {
 
 func nameLeaf(path string) detect.Leaf {
 	return detect.Leaf{Field: []string{"PATH", "name"}, Op: detect.OpEq, Value: path}
-}
-
-// recordExe is a record's program as a message may carry it.
-func recordExe(ev map[string]any) string {
-	sc, _ := ev["SYSCALL"].(map[string]any)
-	exe, _ := sc["exe"].(string)
-	return shown(exe)
 }
 
 // placeholderRule holds on a call that failed with EEXIST: an exclusive create (O_CREAT|O_EXCL), a mkdir or a link
@@ -300,16 +306,22 @@ var managerRule = func() detect.Rule {
 
 // labelled is a reader that gets a label and a question instead of being passed.
 type labelled struct {
-	rule       detect.Rule
-	label, ask string
+	rule                detect.Rule
+	label, subject, ask string
 }
 
-// readers are the labelled readers: one listing a folder touches each decoy in it, so their reads of every decoy share
-// one window, named by the decoy it opened with and a question, never a path. Each still alarms (ADR 0090).
+// readers are the labelled readers. One listing a folder touches each decoy in it: each decoy has its own window, so
+// a dialog hides neither another decoy's first read nor another program's (Codex on #371, H1), and the walk's messages
+// join on the way out. Each still alarms (ADR 0090).
 var readers = []labelled{
-	{dialogRule, "file dialog read", " (did you just open a file?)"},
-	{managerRule, "file manager read", " (did you just browse your files?)"},
+	{dialogRule, "file dialog read", "Dialog pro výběr souborů", "Pokud jsi teď nevybíral soubor ty"},
+	{managerRule, "file manager read", "Správce souborů", "Pokud jsi teď neprohlížel soubory ty"},
 }
+
+// sshTools are SSH's own programs at their packaged paths, which read the key in the maintainer's ordinary work: their
+// reads are told without a sound. The path is the kernel's, never the name a process gives itself. What stays open: a
+// process that uses the key through ssh itself, and a bind mount over such a path in a user namespace.
+var sshTools = []string{"/usr/bin/ssh", "/usr/bin/ssh-add", "/usr/bin/ssh-agent", "/usr/bin/ssh-keygen", "/usr/lib/gcr-ssh-agent"}
 
 // decoyRule holds on a record of the decoy audit rules for inode ino, by whatever name the process opened it: a
 // relative name (`cd ~; cat .x`) is the kernel's record too. No device: on btrfs the record carries the
@@ -368,30 +380,34 @@ func (s *service) record(ctx context.Context, line []byte) {
 	if removed := removedRules(ev); removed != nil {
 		for _, technique := range removed {
 			slog.WarnContext(ctx, "decoy: persistence rule removed", "rule_version", ruleVersion, "technique", technique)
-			s.touched(ctx, techniqueWindow(s.removed, technique), "")
+			w := techniqueWindow(s.removed, technique)
+			s.touched(ctx, w, w.about)
 		}
 		return
 	}
 	if technique, ok := persistKey(ev); ok {
 		if placeholderRule.Holds(ev) {
 			slog.InfoContext(ctx, "decoy: a create that found the file, not counted", "rule_version", ruleVersion, "technique", technique,
-				"exe", recordExe(ev))
+				"exe", shown(saidBy(ev).exe))
 			return
 		}
 		s.persisted(ctx, ev, technique)
 		return
 	}
-	matched := false
+	matched, by := false, saidBy(ev)
 	reader := slices.IndexFunc(readers, func(r labelled) bool { return r.rule.Holds(ev) })
 	for i := range s.decoys {
 		if s.decoys[i].rule.Holds(ev) {
 			matched = true
-			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
-			if reader < 0 {
-				s.touched(ctx, &s.decoys[i], "")
-			} else {
-				s.touched(ctx, &s.readerWins[reader], fmt.Sprintf(" decoy %d%s", s.decoys[i].number, readers[reader].ask))
+			w, class := &s.decoys[i], "other"
+			if reader >= 0 {
+				w, class = &s.readerWins[reader*len(s.decoys)+i], readers[reader].label
 			}
+			a := w.about
+			a.exe, a.comm, a.parent, a.refused = by.exe, by.comm, by.parent, by.refused
+			counted := !s.touched(ctx, w, a)
+			slog.InfoContext(ctx, "decoy: touched", "rule_version", ruleVersion, "decoy", s.decoys[i].number, "reader", class,
+				"counted", counted, "exe", shown(by.exe), "comm", shown(by.comm), "parent", shown(by.parent), "refused", by.refused, "ids", recordIDs(ev))
 		}
 	}
 	switch {
@@ -400,8 +416,34 @@ func (s *service) record(ctx context.Context, line []byte) {
 		slog.WarnContext(ctx, "decoy: a read of the test decoy outside its test", "rule_version", ruleVersion)
 	case s.keyOnly.Holds(ev):
 		slog.WarnContext(ctx, "decoy: a record of the decoy rules names no decoy", "rule_version", ruleVersion)
-		s.touched(ctx, &s.unmatched, "")
+		by.kind = kindUnmatched
+		s.touched(ctx, &s.unmatched, by)
 	}
+}
+
+// saidBy is who made a record: the fields of a message that a process chose.
+func saidBy(ev map[string]any) said {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	var a said
+	a.exe, _ = sc["exe"].(string)
+	a.comm, _ = sc["comm"].(string)
+	if by, ok := sc["SPAWNED_BY"].(map[string]any); ok {
+		a.parent, _ = by["exe"].(string)
+	}
+	a.refused = sc["success"] == "no"
+	return a
+}
+
+// recordIDs are a record's process and user numbers, for the journal only.
+func recordIDs(ev map[string]any) map[string]string {
+	sc, _ := ev["SYSCALL"].(map[string]any)
+	ids := map[string]string{}
+	for _, k := range []string{"pid", "ppid", "uid", "auid"} {
+		if n, ok := sc[k].(json.Number); ok {
+			ids[k] = n.String()
+		}
+	}
+	return ids
 }
 
 // persistKey is the technique of a persistence rule's record.
@@ -464,50 +506,56 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 // process can choose both (dialogRule). A program and parent the open window has not named get their own message, up
 // to maxNamed; the window and its count go on.
 func (s *service) persisted(ctx context.Context, ev map[string]any, technique string) {
-	sc, _ := ev["SYSCALL"].(map[string]any)
-	exe := recordExe(ev)
-	rawExe, _ := sc["exe"].(string)
-	parent, rawParent := "?", "\x00none"
-	if by, ok := sc["SPAWNED_BY"].(map[string]any); ok {
-		if p, ok := by["exe"].(string); ok {
-			parent, rawParent = shown(p), p
-		}
+	w, a := techniqueWindow(s.persist, technique), saidBy(ev)
+	if technique == "key-read" && slices.Contains(sshTools, a.exe) {
+		w = &s.keyTools
 	}
+	by := a
+	a = w.about
+	a.exe, a.comm, a.parent, a.refused, a.file = by.exe, by.comm, by.parent, by.refused, s.target(ev, technique)
 	// A pair is its recorded fields, not their display: two programs whose shown paths are cut alike stay two (Codex
 	// on #374, MED 4). The digest bounds what a window keeps of a program the writer chose.
-	pair := fmt.Sprintf("%x", sha256.Sum256([]byte(rawExe+"\x00"+rawParent)))
-	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "exe", exe, "parent", parent)
-	w, now := techniqueWindow(s.persist, technique), s.c.Now()
-	by, base := " by "+exe+" (from "+parent+")", maps.Clone(s.sizes) // only a named message moves the size base
-	if now.Sub(w.last) < spacing {
-		if slices.Contains(w.named, pair) || w.tries >= maxNamed {
-			w.suppressed++
-			return
-		}
-		w.tries++
-		if !s.send(ctx, w.message(by+s.explain(ev, technique)), priorityOf(w, 0, by)) {
-			w.suppressed++ // counted for the window's end; its next write may try again, within maxNamed
-			s.sizes = base
-			return
-		}
-		w.named = append(w.named, pair)
-		return
-	}
-	if s.touched(ctx, w, by+s.explain(ev, technique)) {
+	pair := fmt.Sprintf("%x", sha256.Sum256([]byte(a.exe+"\x00"+a.parent)))
+	counted := false
+	switch {
+	case s.c.Now().Sub(w.last) >= spacing:
+		s.touched(ctx, w, a)
 		w.named = []string{pair}
-		return
+	case slices.Contains(w.named, pair) || w.tries >= maxNamed:
+		w.suppressed++
+		counted = true
+	default:
+		w.tries++
+		w.named = append(w.named, pair)
+		s.enqueue(ctx, &outgoing{about: a, prio: a.priority(), owes: []owed{{w.label, 1}},
+			done: []func(bool){w.owedBy(1, &a, true)}})
 	}
-	s.sizes = base
+	slog.InfoContext(ctx, "decoy: persistence", "rule_version", ruleVersion, "technique", technique, "counted", counted,
+		"exe", shown(a.exe), "parent", shown(a.parent))
 }
 
-// checks is the command per technique that shows a hit on the host; a key read has none to show.
-// A tree's command names the tree, never the file in it: a file's name is the writer's and would be shell syntax.
-var checks = map[string]string{"rc": "tail -n 5 ", "unit": "ls -la ", "autostart": "ls -la ", "authorized-keys": "ssh-keygen -lf "}
+// owedBy is what d owes when a message of its window now open is not sent: n occurrences, and the first of them that
+// is named, a, by name at the window's end, as loud as it would have been. A later one is counted behind it. With
+// again, or behind another, a's program may be named by its next write too, within maxNamed.
+func (d *watched) owedBy(n int, a *said, again bool) func(ok bool) {
+	window := d.opened
+	return func(ok bool) {
+		if ok {
+			return
+		}
+		d.suppressed += n
+		if a != nil && d.opened == window && (again || d.unsent != nil) {
+			d.named = nil
+		}
+		if d.unsent == nil {
+			d.unsent = a
+		}
+	}
+}
 
-// explain is a persistence record's evidence for the phone, never content (the channel is a third party's server and
-// startup files hold tokens): the watched file the record names, its size change since the service last saw it, and a
-// command that shows it on the host. "" when the record names none of the targets.
-func (s *service) explain(ev map[string]any, technique string) string {
+// target is the watched file a persistence record names, as a message shows it, or "" when it names none. Never its
+// content: the channel is a third party's server and startup files hold tokens.
+func (s *service) target(ev map[string]any, technique string) string {
 	cwdv, _ := ev["CWD"].(map[string]any)
 	cwd, _ := cwdv["cwd"].(string)
 	items, _ := ev["PATH"].([]any)
@@ -523,33 +571,9 @@ func (s *service) explain(ev map[string]any, technique string) string {
 		name = filepath.Clean(name)
 		for _, t := range s.c.State.Persist {
 			if t.Technique == technique && (name == t.Path || t.Kind == "dir" && strings.HasPrefix(name, t.Path+"/")) {
-				return " " + shown(s.tilde(name)) + s.sizeChange(name, t.Kind) + s.check(technique, t.Path)
+				return s.tilde(name)
 			}
 		}
-	}
-	return ""
-}
-
-// sizeChange is the file's size against the last one seen for a "path" target, or its size for a file in a tree.
-func (s *service) sizeChange(name, kind string) string {
-	fi, err := os.Lstat(name) //nolint:gosec,nolintlint // a stat of the record's cleaned name inside a target; G703 comes and goes
-	if err != nil || !fi.Mode().IsRegular() || kind == "open" {
-		return ""
-	}
-	if kind != "path" {
-		return fmt.Sprintf(" %d B", fi.Size())
-	}
-	prev, seen := s.sizes[name]
-	s.sizes[name] = fi.Size() // a path target's name is the target's: the map stays within the targets
-	if !seen {
-		return fmt.Sprintf(" %d B", fi.Size())
-	}
-	return fmt.Sprintf(" %+d B", fi.Size()-prev)
-}
-
-func (s *service) check(technique, name string) string {
-	if c, ok := checks[technique]; ok {
-		return "; check: " + c + shown(s.tilde(name))
 	}
 	return ""
 }
@@ -590,80 +614,46 @@ func shown(p string) string {
 	return string(b)
 }
 
-// touched counts one occurrence of d: its message goes out at once, or within its window counted for the window's end.
-// note labels a message that reports this occurrence alone; a count of held reads may mix readers, so it has none.
-// It reports whether note went out or waits in unsent, so a caller knows the occurrence was not merely counted.
-func (s *service) touched(ctx context.Context, d *watched, note string) bool {
+// touched takes one occurrence a of d: its message goes to the queue, or within d's window it is counted for the
+// window's end. It reports whether a has a message of its own.
+func (s *service) touched(ctx context.Context, d *watched, a said) bool {
 	now := s.c.Now()
 	if now.Sub(d.last) < spacing {
 		d.suppressed++
 		return false
 	}
-	if d.suppressed > 0 { // a window that ended before a tick sent it
-		if note == "" {
-			s.notify(ctx, d, now, d.suppressed+1, "")
-			return false
-		}
-		s.held(ctx, d, now)   // its message first, then this occurrence named
-		if d.suppressed > 0 { // not sent: this occurrence waits for flush too, named when nothing else is
-			d.suppressed++
-			if d.unsent == "" {
-				d.unsent = note
-				return true
-			}
-			return false
-		}
+	if d.suppressed > 0 { // a window that ended before a tick sent it: its count first, then this occurrence
+		s.held(ctx, d, now)
 	}
-	s.notify(ctx, d, now, 0, note)
-	return note != ""
+	s.notify(ctx, d, now, 0, &a)
+	return true
 }
 
-// held sends the message d's ended window still owes: its unsent note with the reads after it, or their count.
+// held sends what d's ended window still owes: its unsent occurrence with the ones after it, or their count.
 func (s *service) held(ctx context.Context, d *watched, now time.Time) {
-	if d.unsent != "" {
+	if d.unsent != nil {
 		s.notify(ctx, d, now, d.suppressed-1, d.unsent)
 		return
 	}
-	s.notify(ctx, d, now, d.suppressed, "")
+	s.notify(ctx, d, now, d.suppressed, nil)
 }
 
-// message is d's label and note as the phone shows it.
-func (d *watched) message(note string) string {
-	if strings.HasPrefix(d.label, persistLabel) { // persistence stays in shadow for its own week (ADR 0094, 0097)
-		return "shadow: " + d.label + note
+// notify queues d's message, occurrence a and then n more when n is not 0, or the count n alone when a is nil, and
+// opens its window. One not sent is owed again: the window's end sends it, by flush.
+func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, a *said) {
+	m := &outgoing{about: d.about, n: n, count: a == nil, recent: now.Sub(d.last) < 2*spacing, unsent: d.owedLoud}
+	all := n
+	if a != nil {
+		m.about, m.unsent, all = *a, false, n+1
 	}
-	return d.label + note
-}
-
-// priorityOf is how a message of d sounds: a read of a decoy or of a key high, a count of more times low, the rest
-// (a persistence write, a labelled reader, a gap) the default. Nothing is dropped for its priority.
-func priorityOf(d *watched, n int, note string) Priority {
-	switch {
-	case n > 0 && note == "":
-		return PriorityLow
-	case strings.HasPrefix(d.label, "decoy ") || d.label == persistLabel+"key-read":
-		return PriorityHigh
+	m.owes, m.prio = []owed{{d.label, all}}, m.about.priority()
+	if m.count && !m.unsent { // each was told once already; a count of ones never told sounds as they would have
+		m.prio = PriorityLow
 	}
-	return PriorityDefault
-}
-
-// notify sends d's message, note and then n more reads when n is not 0, and opens its window.
-func (s *service) notify(ctx context.Context, d *watched, now time.Time, n int, note string) {
-	text := d.message(note)
-	switch n {
-	case 0:
-	case 1:
-		text += " 1 more time"
-	default:
-		text += fmt.Sprintf(" %d more times", n)
-	}
-	d.last, d.suppressed, d.unsent, d.named, d.tries = now, 0, "", nil, 0
-	if !s.send(ctx, text, priorityOf(d, n, note)) { // sent again at the window's end, by flush
-		d.suppressed = max(n, 1)
-		if note != "" {
-			d.suppressed, d.unsent = n+1, note
-		}
-	}
+	d.last, d.suppressed, d.unsent, d.owedLoud, d.named, d.tries = now, 0, nil, false, nil, 0
+	d.opened++
+	m.done = []func(bool){d.owedBy(all, a, false), func(ok bool) { d.owedLoud = d.owedLoud || !ok && m.unsent }}
+	s.enqueue(ctx, m)
 }
 
 // flush sends the reads held back in each window that has ended.
@@ -676,7 +666,7 @@ func (s *service) flush(ctx context.Context, now time.Time) {
 }
 
 // keep writes the cursor at fl's place with what the lines before it still owe the phone: reads held back in a
-// window or not sent, and a failed send. Lines handed on after the last write are read again by the next start. A
+// window, messages waiting or not sent, and a failed send. Lines handed on after the last write are read again by the next start. A
 // failed write is logged; the next start then resumes from the last one written.
 func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if s.c.Cursor == "" {
@@ -685,13 +675,25 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	if fl != nil {
 		c.Ino, c.Offset = fl.committed()
 	}
-	c.Held, c.Failed = nil, s.failed
+	c.Held, c.Unsent, c.Failed = nil, nil, s.fails > 0
+	owe := func(label string, n int, loud bool) {
+		if c.Held == nil {
+			c.Held = map[string]int{}
+		}
+		c.Held[label] += n
+		if loud && !slices.Contains(c.Unsent, label) {
+			c.Unsent = append(c.Unsent, label)
+		}
+	}
 	for _, d := range s.watchedAll() { // unique labels: the decoys, the unmatched record, gap causes, persistence windows
 		if d.suppressed > 0 {
-			if c.Held == nil {
-				c.Held = map[string]int{}
-			}
-			c.Held[d.label] = d.suppressed
+			owe(d.label, d.suppressed, d.unsent != nil || d.owedLoud)
+		}
+	}
+	for _, m := range s.waiting() {
+		c.Failed = c.Failed || m.event != "" // a message no window owes: the next test says it was not sent
+		for _, o := range m.owes {
+			owe(o.label, o.n, !m.count || m.unsent)
 		}
 	}
 	s.saved = s.c.Now()
@@ -707,9 +709,8 @@ func (s *service) watchedAll() []*watched {
 		all = append(all, &s.decoys[i])
 	}
 	all = append(all, &s.unmatched)
-	for i := range s.gapWins {
-		all = append(all, &s.gapWins[i])
-	}
+	all = append(all, s.gapWins...)
+	all = append(all, &s.keyTools)
 	for i := range s.persist {
 		all = append(all, &s.persist[i])
 	}
@@ -726,16 +727,28 @@ func (s *service) watchedAll() []*watched {
 // stays failed for the next test. A label this run does not know (the state changed) is kept as its own
 // message.
 func (s *service) owe(c *cursor) {
-	s.failed = c.Failed // a fresh service has sent nothing yet
+	if c.Failed { // a fresh service has sent nothing yet
+		s.fails = 1
+	}
 	for _, label := range slices.Sorted(maps.Keys(c.Held)) {
 		all := s.watchedAll()
 		if i := slices.IndexFunc(all, func(w *watched) bool { return w.label == label }); i >= 0 {
-			all[i].suppressed = c.Held[label] // labels are unique and a fresh window holds nothing
+			all[i].suppressed, all[i].owedLoud = c.Held[label], slices.Contains(c.Unsent, label) // a fresh window holds nothing
 			continue
 		}
-		s.gapWins = append(s.gapWins, watched{label: label, suppressed: c.Held[label]})
+		w := &watched{label: label, about: said{kind: kindOther}, suppressed: c.Held[label], owedLoud: slices.Contains(c.Unsent, label)}
+		if cause, ok := strings.CutPrefix(label, gapLabel); ok && gapReasons[cause] != "" {
+			w.about = said{kind: kindGap, cause: cause}
+		}
+		s.gapWins = append(s.gapWins, w)
 	}
 }
+
+const (
+	gapLabel    = "gap in laurel's file "
+	startedText = "Hlídání se spustilo."
+	healthyText = "Denní kontrola prošla, hlídání funguje."
+)
 
 // gap fails the next test and is sent at once: a restart is read back from the cursor (ADR 0087 point 4).
 func (s *service) gap(ctx context.Context, cause string) {
@@ -743,13 +756,12 @@ func (s *service) gap(ctx context.Context, cause string) {
 		slog.WarnContext(ctx, "decoy: gap in laurel's file", "rule_version", ruleVersion, "cause", cause)
 		s.gaps = append(s.gaps, cause)
 	}
-	label := "gap in laurel's file " + cause
-	i := slices.IndexFunc(s.gapWins, func(w watched) bool { return w.label == label })
+	i := slices.IndexFunc(s.gapWins, func(w *watched) bool { return w.label == gapLabel+cause })
 	if i < 0 {
-		s.gapWins = append(s.gapWins, watched{label: label})
+		s.gapWins = append(s.gapWins, &watched{label: gapLabel + cause, about: said{kind: kindGap, cause: cause}})
 		i = len(s.gapWins) - 1
 	}
-	s.touched(ctx, &s.gapWins[i], "")
+	s.touched(ctx, s.gapWins[i], s.gapWins[i].about)
 }
 
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
@@ -975,8 +987,14 @@ func (s *service) finish(ctx context.Context) {
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
-	if s.failed {
+	before := s.fails
+	if before > 0 {
 		causes = append(causes, "unsent message")
+	}
+	told := func(ok bool) { // the test's own accepted message alone clears the failures it named
+		if ok {
+			s.fails -= before
+		}
 	}
 	s.gaps = nil
 	// Nothing before the start was read: the first test after it says so.
@@ -986,29 +1004,17 @@ func (s *service) finish(ctx context.Context) {
 	}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
-		s.failed = !s.post(ctx, "test passed "+t.nonce+suffix, PriorityLow)
+		s.say(ctx, "test passed "+t.nonce+suffix, healthyText, PriorityLow, told)
 		return
 	}
 	cause := strings.Join(causes, ", ")
 	slog.WarnContext(ctx, "decoy: test failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause, "restarted", suffix != "")
-	s.failed = !s.post(ctx, "test failed "+t.nonce+" "+cause+suffix, PriorityDefault)
+	s.say(ctx, "test failed "+t.nonce+" "+cause+suffix, testFailed(causes), PriorityDefault, told)
 }
 
-// send sends text at p; a failure fails the next test, whose own accepted message alone clears it.
-func (s *service) send(ctx context.Context, text string, p Priority) bool {
-	ok := s.post(ctx, text, p)
-	s.failed = s.failed || !ok
-	return ok
-}
-
-// post sends text at p and reports whether ntfy took it.
-func (s *service) post(ctx context.Context, text string, p Priority) bool {
-	if err := s.c.Send.Send(ctx, text, p); err != nil {
-		slog.ErrorContext(ctx, "decoy: message not sent", "rule_version", ruleVersion, "text", text, "err", err)
-		return false
-	}
-	slog.InfoContext(ctx, "decoy: message sent", "rule_version", ruleVersion, "text", text)
-	return true
+// say queues a message of the service itself, which no window owes.
+func (s *service) say(ctx context.Context, event, text string, p Priority, done ...func(bool)) {
+	s.enqueue(ctx, &outgoing{event: event, text: text, prio: p, done: done})
 }
 
 // heard resets the silence: Laurel's file gave a byte.
