@@ -525,6 +525,8 @@ func TestRemovedRulesShapes(t *testing.T) {
 		{`[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `unit"},{"ses":"1op=remove_rule","key":"` + PersistPrefix + `unit"}]`, []string{"unit"}},
 		{`[{"ses":"1op=add_rule","key":"` + PersistPrefix + `rc"}]`, nil},
 		{`[{"ses":"1","op":"remove_rule","key":"` + PersistPrefix + `rc"}]`, []string{"rc"}},
+		// a watched tree removed with its directory, kernel 7.3.7: no ses, the tree under dir
+		{`[{"op":"remove_rule","dir":"/h/.local/share/dbus-1","key":"` + PersistPrefix + `unit","list":4,"res":1}]`, []string{"unit"}},
 		{`{"op":"remove_rule","key":"` + PersistPrefix + `rc"}`, nil},
 	} {
 		ev := map[string]any{}

@@ -17,10 +17,11 @@ const usage = "usage: balistid-install verify recorder|decoy <dir> [<fingerprint
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
 // asks the same after every install, as a run that stopped may have drawn a topic it never announced. The decoys are
-// the user's from the install on, and no rule sees a read of them before the reboot loads the rules.
+// the user's from the install on, and no rule sees a read of them before the reboot loads the rules; a reboot also ends
+// every program that had a file open before its lock (ADR 0099).
 const decoyDone = "installed and enabled, nothing started. Reboot to load the decoys' audit rules. The topic is in " +
 	install.DecoyTopic + ": as root, with the phone in hand, check that the phone is subscribed to the topic in this file." +
-	"\nreboot now: the decoys are readable without an alert until the rules load"
+	"\nreboot now: until then new rules are not loaded, and a file locked just now can still be written by a program that has it open"
 
 // decoyLoaded follows a reinstall that kept a rules file older than the last boot, which loaded it; restart, as a
 // running service keeps its old binary and unit otherwise.

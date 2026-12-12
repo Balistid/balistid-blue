@@ -60,7 +60,7 @@ func TestDecoyDoneNamesTheTopicsFile(t *testing.T) {
 	if install.DecoyTopic != "/var/lib/balistid-decoy/topic" || !strings.Contains(decoyDone, " "+install.DecoyTopic) ||
 		!strings.Contains(decoyDone, "nothing started") ||
 		!strings.Contains(decoyDone, "check that the phone is subscribed to the topic in this file") ||
-		!strings.HasSuffix(decoyDone, "\nreboot now: the decoys are readable without an alert until the rules load") {
+		!strings.HasSuffix(decoyDone, "\nreboot now: until then new rules are not loaded, and a file locked just now can still be written by a program that has it open") {
 		t.Fatalf("%q", decoyDone)
 	}
 }

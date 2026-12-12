@@ -17,11 +17,12 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 ## Decision
 
-1. The installer writes `01-balistid-persist.rules` from the user's home alone, when it differs: `-F path=` with
-   `perm=wa` for eight shell startup files and authorized_keys, `-F dir=` for the three user unit directories in the
-   home and `~/.config/autostart`, and an open of either ABI for each `~/.ssh/id_*` private key (`perm=r` would add
-   every stat, kernel 7.3.6). One key per technique, `balistid-decoy-persist-<technique>`, so the decoy service's
-   marker passes them and their gaps. A FIFO, link or over-long listing at `~/.ssh` refuses the install before a write.
+1. The installer writes `01-balistid-persist.rules` from the user's home alone, when it differs: `-F path=` with `perm=wa`
+   for eight shell startup files and authorized_keys, `-F dir=` for `~/.config/{systemd,environment.d,autostart}` and
+   `~/.local/share/{systemd/user,dbus-1}`, and an open of either ABI for each `~/.ssh/id_*` private key (`perm=r` would add
+   every stat, kernel 7.3.6). One key per technique, `balistid-decoy-persist-<technique>`, so the decoy service's marker
+   passes them and their gaps. Refused before a write: a FIFO, link or over-long listing at `~/.ssh`, a key no rule can
+   name, a watched directory missing (no rule loads for it) or without `o+x` (the daily test proves nothing there).
 2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": Laurel's `exe` and
    `SPAWNED_BY.exe`, printable ASCII without `:`, at most 80 bytes. One fixed ten-minute window per technique, counted
    and resumed like a decoy's; its first message names the program, and each other program and parent inside it get
@@ -49,12 +50,11 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 - Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged, local fs.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
-  file loads at the next boot (`-e 2`); a new key waits for a reinstall.
+  file loads at the next boot (`-e 2`); a new key waits for a reinstall, a watched directory deleted and made again for a reboot.
 - Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
   fails the next daily test. For `dir=` targets an actor who knows the rules still gets past: move the tree's ancestor,
   plant a new tree, and reboot before the test, which reattaches the rule (a target never there is skipped, not failed).
   Proposed shape: `path=` rules on each ancestor between the home and a tree. A test shows only whether a rule is
   attached now, never a write made while it was not. Traverse on `~/.ssh` lets the service open its world-readable files
   (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.
-- Unwatched: `~/.local/bin` first on PATH, `environment.d`, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files.
-  Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.
+- Unwatched: `~/.local/bin` first on PATH, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files. Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.

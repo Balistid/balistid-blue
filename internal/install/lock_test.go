@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The install has systemd-tmpfiles lock the shell's startup files and authorized_keys that exist as the user's
@@ -120,5 +121,22 @@ func TestDecoyLockRefusesAHomeTmpfilesRewrites(t *testing.T) {
 		if _, err := lockTargets(nil, Account{Home: home}); err == nil || !strings.Contains(err.Error(), "tmpfiles would not read") {
 			t.Errorf("%s: %v", home, err)
 		}
+	}
+}
+
+// A startup file locked for the first time may be open for writing in a running process: the advice is a reboot. The
+// same locks again need only the service's restart.
+func TestANewLockAsksForAReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil }
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o644)
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a file locked only now, and no reboot asked for")
+	}
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded {
+		t.Fatal("nothing new locked, and a reboot asked for")
 	}
 }

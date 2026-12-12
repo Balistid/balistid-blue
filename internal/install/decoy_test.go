@@ -58,7 +58,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 		h.put(t, prog, []byte("#!/bin/sh\n"), 0o755)
 	}
 	h.mkdir(t, "home", 0o755)
-	h.mkdir(t, strings.TrimPrefix(fakeHome, "/"), 0o700)
+	h.homeWithTrees(t, fakeHome)
 	files := decoyFiles(h.key.signers)
 	m := manifestFor("decoy", files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
@@ -104,6 +104,17 @@ func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 	loaded, err := Decoy(context.WithValue(t.Context(), installCtx{}, true), h.cfg, h.dir, maint, "")
 	s.rulesLoaded = loaded
 	return err
+}
+
+// homeWithTrees makes a home with the watched directories, which the installer does not make.
+func (h *fakeHost) homeWithTrees(t *testing.T, home string) {
+	t.Helper()
+	for _, target := range persistTargets(home, nil) {
+		if target.Kind == "dir" {
+			h.mkdir(t, strings.TrimPrefix(target.Path, "/"), 0o755)
+		}
+	}
+	h.mkdir(t, strings.TrimPrefix(home, "/"), 0o700)
 }
 
 // installCtx marks the context installDecoys passes: every command, unit query and decision gets the caller's.
@@ -753,8 +764,8 @@ func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
 	}
 	entries, err := os.ReadDir(inHome(h, fakeHome))
 	must(t, err)
-	if len(entries) != len(first.Decoys) {
-		t.Fatalf("%d files in the home for %d decoys", len(entries), len(first.Decoys))
+	if n := len(entries) - 2; n != len(first.Decoys) { // .config and .local
+		t.Fatalf("%d files in the home for %d decoys", n, len(first.Decoys))
 	}
 }
 

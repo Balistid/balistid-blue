@@ -68,7 +68,7 @@ type PersistTarget struct {
 	Kind      string `json:"kind"`
 }
 
-// maxPersistTargets bounds the targets: eight startup files, three unit directories, autostart, authorized_keys, keys.
+// maxPersistTargets bounds the targets: eight startup files, four directories services start from, autostart, authorized_keys, keys.
 const maxPersistTargets = 32
 
 // maxLocks bounds the locked files: eight shell startup files and authorized_keys (ADR 0099).
