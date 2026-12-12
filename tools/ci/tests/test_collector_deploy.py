@@ -213,6 +213,15 @@ class CollectorDeployTest(unittest.TestCase):
         self.assertEqual(drop_in["Service"]["NoExecPaths"], [store])  # a writable mount skips the noexec of /
         self.assertEqual(64 << 20, int(want[want.index("-headroom") + 1]))
 
+    def test_auditd_writes_no_raw_log_and_keeps_the_state_group(self):
+        # No reader of /var/log/audit exists and Laurel's file holds the events (2026-12-08); auditd still chowns
+        # auditd.state to log_group, which the collector reads (ADR 0038 point 2).
+        conf = dict(l.split(" = ", 1) for l in (REPO / "deploy" / "auditd" / "auditd.conf").read_text().splitlines()
+                    if " = " in l and not l.startswith("#"))
+        self.assertEqual(conf["write_logs"], "no")
+        self.assertEqual(conf["log_group"], "balistid-auditlog")
+        self.assertEqual(conf["report_interval"], "5")
+
     def test_paths_agree_across_files(self):
         service = deployed_service()
         argv = shlex.split(service["ExecStart"][0])

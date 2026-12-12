@@ -13,7 +13,7 @@ without auditd, `enabled` 2 when locked) and needs `CAP_AUDIT_CONTROL`, which ca
 counts no dispatcher drop: an overflow sets a flag (audisp/queue.c:278) that only a SIGHUP raising `q_depth` (:593) or
 the queue's end (:670: exit, or no plugins left) clears, shown only in `/run/audit/auditd.state`, truncated and
 rewritten in place as root:`log_group` 0640 on SIGCONT or every `report_interval`, unlinked at a clean exit
-(src/auditd.c:230-264, :1230). auditd.service restarts it on failure, flag cleared. `log_group` owns audit.log too.
+(src/auditd.c:230-264, :1230). auditd.service restarts it on failure, flag cleared. `log_group` owned audit.log too, unwritten since 2026-12-08 (`write_logs = no`).
 
 ## Decision
 
