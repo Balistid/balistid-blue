@@ -161,6 +161,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return fmt.Errorf("persistence rules: %w", err)
 	}
 	p.targets = persistTargets(acct.Home, keys)
+	if err := treesReady(home, acct.Home, p.targets); err != nil {
+		return err
+	}
 	p.persist = persistRulesText(p.targets)
 	if p.locks, err = lockTargets(home, acct); err != nil {
 		return err
@@ -177,7 +180,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
 	}
-	*rulesLoaded = p.loaded && persistLoaded
+	// A file locked only now may still be open for writing in a running process, which a reboot ends (ADR 0099).
+	newLock := slices.ContainsFunc(p.locks, func(l string) bool { return !slices.Contains(p.wasLocked, l) })
+	*rulesLoaded = p.loaded && persistLoaded && !newLock
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
@@ -190,6 +195,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return err
 	}
 	if err := p.place(cfg, host, home); err != nil {
+		if !p.keep {
+			err = fmt.Errorf("%w; up to %d new files are left in the home that no state names and nothing watches", err, len(p.decoys))
+		}
 		return err
 	}
 	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
@@ -497,7 +505,7 @@ func persistInstalled(cfg Config, host *os.Root, want []byte) (same, loaded bool
 }
 
 // maxSSHEntries bounds the listing of ~/.ssh; a longer one is refused, not cut. maxKeys keeps the state's persistence
-// targets (13 besides the keys) within the 32 the service reads.
+// targets (14 besides the keys) within the 32 the service reads.
 const (
 	maxSSHEntries = 256
 	maxKeys       = 16
@@ -526,8 +534,12 @@ func sshKeys(home *os.Root) ([]string, error) {
 	}
 	var keys []string
 	for _, e := range entries {
-		if e.Type().IsRegular() && keyName.MatchString(e.Name()) && !strings.HasSuffix(e.Name(), ".pub") {
-			keys = append(keys, e.Name())
+		switch name := e.Name(); {
+		case !e.Type().IsRegular() || !strings.HasPrefix(name, "id_") || strings.HasSuffix(name, ".pub"):
+		case !keyName.MatchString(name): // left out in silence, its reads would reach no one
+			return nil, errors.New("~/.ssh: a private key id_* has a name no rule can carry: rename it to at most 64 of A-Z, a-z, 0-9, dot, _ and - after id_")
+		default:
+			keys = append(keys, name)
 		}
 	}
 	if len(keys) > maxKeys {
@@ -538,8 +550,9 @@ func sshKeys(home *os.Root) ([]string, error) {
 }
 
 // persistTargets are the persistence rules' paths in the home (ADR 0097), one technique each
-// (decoy.PersistTechniques): the shell's startup files, the user's unit directories, autostart, authorized_keys and the
-// private keys. The rules and the daily test's state are both made from them.
+// (decoy.PersistTechniques): the shell's startup files, what the user's service manager and bus start programs from,
+// autostart, authorized_keys and the private keys. The rules and the daily test's state are both made from them.
+// ~/.config/systemd is one tree: its user.control, user.attached and user.conf.d are watched once made, too.
 func persistTargets(home string, keys []string) []decoy.PersistTarget {
 	var t []decoy.PersistTarget
 	add := func(rel, technique, kind string) {
@@ -548,7 +561,7 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 	for _, rc := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"} {
 		add(rc, "rc", "path")
 	}
-	for _, d := range []string{".config/systemd/user", ".config/systemd/user.control", ".local/share/systemd/user"} {
+	for _, d := range []string{".config/systemd", ".local/share/systemd/user", ".config/environment.d", ".local/share/dbus-1"} {
 		add(d, "unit", "dir")
 	}
 	add(".config/autostart", "autostart", "dir")
@@ -557,6 +570,29 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 		add(".ssh/"+k, "key-read", "open")
 	}
 	return t
+}
+
+// treesReady stops the install before its first write at a watched directory that is missing, whose rule the kernel
+// refuses at every boot, or closed to the service, whose daily test then proves nothing there (ADR 0097).
+func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget) error {
+	for _, t := range targets {
+		if t.Kind != "dir" {
+			continue
+		}
+		rel := strings.TrimPrefix(t.Path, abs+"/")
+		fi, err := home.Lstat(rel)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("watched directory ~/%s is missing: as the user, mkdir -p -m 755 ~/%s; then install again and reboot", rel, rel)
+		case err != nil:
+			return fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
+		case !fi.IsDir():
+			return fmt.Errorf("watched directory ~/%s: not a directory", rel)
+		case fi.Mode().Perm()&0o001 == 0:
+			return fmt.Errorf("watched directory ~/%s is closed to the service: as the user, chmod o+x ~/%s; then install again", rel, rel)
+		}
+	}
+	return nil
 }
 
 // lockNames are the shell's startup files and authorized_keys, relative to the home (ADR 0099). No directory: its

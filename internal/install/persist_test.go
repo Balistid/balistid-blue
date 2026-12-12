@@ -1,6 +1,8 @@
 package install
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -32,8 +34,8 @@ func TestPersistRulesText(t *testing.T) {
 		return "-a always,exit -F arch=" + arch + " -S open,openat,openat2 -F path=" + fakeHome + "/.ssh/" + k +
 			" -k balistid-decoy-persist-key-read"
 	}
-	want = append(want, w("dir", ".config/systemd/user", "wa", "unit"), w("dir", ".config/systemd/user.control", "wa", "unit"),
-		w("dir", ".local/share/systemd/user", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
+	want = append(want, w("dir", ".config/systemd", "wa", "unit"), w("dir", ".local/share/systemd/user", "wa", "unit"),
+		w("dir", ".config/environment.d", "wa", "unit"), w("dir", ".local/share/dbus-1", "wa", "unit"), w("dir", ".config/autostart", "wa", "autostart"),
 		w("path", ".ssh/authorized_keys", "wa", "authorized-keys"), open("b64", "id_ed25519"), open("b32", "id_ed25519"),
 		open("b64", "id_rsa"), open("b32", "id_rsa"))
 	if !slices.Equal(lines[2:], want) {
@@ -58,7 +60,7 @@ func TestSSHKeys(t *testing.T) {
 	}
 	ssh := filepath.Join(home, ".ssh")
 	must(t, os.Mkdir(ssh, 0o700))
-	for _, f := range []string{"id_rsa", "id_ed25519", "id_ed25519.pub", "known_hosts", "authorized_keys", "id_a b", "id_x\n", "id_"} {
+	for _, f := range []string{"id_rsa", "id_ed25519", "id_ed25519.pub", "known_hosts", "authorized_keys", "id_a b.pub"} {
 		must(t, os.WriteFile(filepath.Join(ssh, f), nil, 0o600))
 	}
 	must(t, os.Mkdir(filepath.Join(ssh, "id_dir"), 0o700))
@@ -83,6 +85,69 @@ func TestSSHKeys(t *testing.T) {
 	}
 	if keys, err := sshKeys(r); err == nil {
 		t.Fatalf("a listing over its cap: %q", keys)
+	}
+}
+
+// A private key by a name no rule can carry stops the install: left out in silence, its reads reach no one.
+func TestSSHKeysRefusesAKeyNoRuleCanName(t *testing.T) {
+	for _, name := range []string{"id_a b", "id_x\n", "id_", "id_" + strings.Repeat("k", 65)} {
+		home := t.TempDir()
+		must(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
+		must(t, os.WriteFile(filepath.Join(home, ".ssh", name), nil, 0o600))
+		r, err := os.OpenRoot(home)
+		must(t, err)
+		if keys, err := sshKeys(r); err == nil || !strings.Contains(err.Error(), "a name no rule can carry") {
+			t.Errorf("%q: keys %q, %v", name, keys, err)
+		}
+		must(t, r.Close())
+	}
+}
+
+// A watched directory the kernel would take no rule for, or the daily test could not prove, stops the install before
+// its first write and says what to run.
+func TestDecoyInstallRefusesATreeNoRuleWatches(t *testing.T) {
+	trees := 0
+	for _, target := range persistTargets(fakeHome, nil) {
+		if target.Kind != "dir" {
+			continue
+		}
+		trees++
+		for want, spoil := range map[string]func(p string){
+			"is missing: as the user, mkdir -p -m 755 ~/": func(p string) { must(t, os.Remove(p)) },
+			"is closed to the service: as the user, chmod o+x ~/": func(p string) {
+				must(t, os.Chmod(p, 0o750)) //nolint:gosec // umask 027's mode
+			},
+			"not a directory": func(p string) { must(t, os.Remove(p)); must(t, os.WriteFile(p, nil, 0o600)) },
+		} {
+			h, s := newDecoyHost(t)
+			spoil(filepath.Join(h.cfg.Root, target.Path))
+			err := h.installDecoys(t, s)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), strings.TrimPrefix(target.Path, fakeHome)) {
+				t.Errorf("%s: %v, want %q", target.Path, err, want)
+			}
+			if len(s.cmds) != 0 {
+				t.Errorf("%s: commands ran before the refusal: %q", target.Path, s.cmds)
+			}
+		}
+	}
+	if trees != 5 {
+		t.Fatalf("%d watched trees", trees)
+	}
+}
+
+// A first install that stops while it places its files says what it left behind.
+func TestAStoppedFirstInstallSaysWhatItLeft(t *testing.T) {
+	h, s := newDecoyHost(t)
+	run := h.cfg.Run
+	h.cfg.Run = func(ctx context.Context, argv []string) error {
+		err := run(ctx, argv)
+		if filepath.Base(argv[0]) == "systemd-tmpfiles" { // after the checks the state's name turns into a directory
+			err = errors.Join(err, os.MkdirAll(filepath.Join(h.cfg.Root, decoyState, "x"), 0o750))
+		}
+		return err
+	}
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "new files are left in the home that no state names") {
+		t.Fatalf("%v", err)
 	}
 }
 
@@ -118,7 +183,7 @@ func TestDecoyInstallRefusesAStateTooLongBeforeWriting(t *testing.T) {
 	for range 15 {
 		long += "/" + strings.Repeat("h", 200)
 	}
-	h.mkdir(t, long, 0o700)
+	h.homeWithTrees(t, "/"+long)
 	acct := Account{UID: s.uid, GID: s.gid, Home: "/" + long}
 	h.cfg.LookupAccount = func(string) (Account, error) { s.noWriteYet(); return acct, nil }
 	before := snapshot(t, h.cfg.Root)

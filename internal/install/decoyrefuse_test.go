@@ -141,7 +141,8 @@ func TestDecoyReinstallRefusesAStateItCannotTrust(t *testing.T) {
 func TestDecoyRefusesAHomeItCannotOpen(t *testing.T) {
 	h, s := newDecoyHost(t)
 	h.chmod(t, fakeHome[1:], 0)
-	t.Cleanup(func() { h.chmod(t, fakeHome[1:], 0o700) })
+	closed := h
+	t.Cleanup(func() { closed.chmod(t, fakeHome[1:], 0o700) })
 	before := snapshot(t, h.cfg.Root)
 	if err := h.installDecoys(t, s); err == nil || !strings.HasPrefix(err.Error(), "the home: ") || !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("a home of mode 0: %v", err)
