@@ -157,10 +157,13 @@ func readStore(ctx context.Context, before, after func(rawrecord.Record) error) 
 // storeReader is the guest's read of the collector's store. Its barrier waits for an idle audit first
 // (auditIdle); after, when not nil, runs once that wait returned: a rate trial samples the collector
 // there, once the drain is over.
-func storeReader(after func()) rangeguest.StoreRead {
+func storeReader(after func()) rangeguest.StoreRead { return storeReaderWithin(idleWait, after) }
+
+// storeReaderWithin is storeReader whose wait for an idle audit ends after idle.
+func storeReaderWithin(idle time.Duration, after func()) rangeguest.StoreRead {
 	return rangeguest.StoreRead{
 		Dir: storeDir, Scratch: shard.Scratch{Dir: shardCopyDir, Max: shardCopyMax}, Collector: collectorUnit{}, Clock: rangeguest.WallClock, Settle: time.Second, Poll: 100 * time.Millisecond,
-		Idle: idleThen(func(ctx context.Context) error { return auditIdle(ctx, "store read", idleWait) }, after),
+		Idle: idleThen(func(ctx context.Context) error { return auditIdle(ctx, "store read", idle) }, after),
 		Mark: func(ctx context.Context, token string) error {
 			return exec.CommandContext(ctx, "/usr/bin/true", token).Run() //nolint:gosec // our own random token
 		},
@@ -301,8 +304,13 @@ func lossLine(x rawrecord.Record) string {
 // laurelLines reads the store once and returns its Laurel lines, one per line, at most limit bytes of
 // them: the self-test's few thousand records.
 func laurelLines(ctx context.Context, limit int) ([]byte, error) {
+	return laurelLinesWithin(ctx, limit, idleWait, waitLimit)
+}
+
+// laurelLinesWithin is laurelLines whose waits end after idle and wait; the stop and the read of the seals follow them.
+func laurelLinesWithin(ctx context.Context, limit int, idle, wait time.Duration) ([]byte, error) {
 	var buf bytes.Buffer
-	err := readStore(ctx, func(r rawrecord.Record) error {
+	err := storeReaderWithin(idle, nil).Read(ctx, wait, func(r rawrecord.Record) error {
 		if r.Provider != store.SensorProvider {
 			return nil
 		}

@@ -60,6 +60,10 @@ func TestSelftest(t *testing.T) {
 			"ledger_sock": "mode=0660,owner=balistid-ledger,group=balistid-ledgerlink,job=open"}), Fail},
 		{"the decoy's second read missed", passing(map[string]string{"decoy_read": "caught,missed,quiet,quiet"}), Fail},
 		{"the walk of the decoy alarmed", passing(map[string]string{"decoy_read": "caught,caught,alarmed,quiet"}), Fail},
+		{"the same user undid a freeze", passing(map[string]string{"freeze": "frozen=5/5,thawed=5/5,refused=2/3"}), Fail},
+		{"a freeze slower than 10 s", passing(map[string]string{"freeze": "frozen=4/5,thawed=5/5,refused=3/3"}), Fail},
+		{"a child frozen with its worker", passing(map[string]string{"freeze_escape": "worker=frozen,child=frozen,child_in=unit"}), Fail},
+		{"an escape that did not run", passing(map[string]string{"freeze_escape": "error: no child pid"}), Fail},
 		{"the old two-verdict form", passing(map[string]string{"decoy_read": "caught,quiet"}), Fail},
 		{"a fifth verdict", passing(map[string]string{"decoy_read": "caught,caught,quiet,quiet,quiet"}), Fail},
 		{"other kernel", passing(map[string]string{FactKernel: "7.2.8-hardened1-2-hardened"}), Unknown},
@@ -98,7 +102,7 @@ func TestRequiredFactsArePinned(t *testing.T) {
 		"collector_cap_prm", "collector_cap_eff", "collector_cap_amb", "auditstat_user", "auditstat_cap_prm",
 		"auditstat_cap_eff", "auditstat_cap_amb", "auditstat_report", "audit_rules", "collector_canary", "ledger_anchored", "ledger_cosigned", "fork_refused", "shard_cosigned",
 		"announce_cosigned", "suspend_announced", "pi_verified", "pi_reach", "ledger_sock", "ledger_net", "canary",
-		"audit_enabled_after_e0", "e0_recorded", "decoy_read", "io_uring_sysctl", "io_uring_off",
+		"audit_enabled_after_e0", "e0_recorded", "decoy_read", "freeze", "freeze_escape", "io_uring_sysctl", "io_uring_off",
 		"io_uring_on", FactTracks, "overflow_before", "overflow_after", "overflow_journal", "audit_lost_after",
 	}
 	got := make([]string, 0, len(expected))

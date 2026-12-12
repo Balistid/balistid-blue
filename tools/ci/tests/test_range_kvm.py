@@ -336,12 +336,14 @@ class HostLines(unittest.TestCase):
         self.assertEqual(range_kvm.host_lines(self.state), [])
         self.assertIn("could not be read", range_kvm.verdict_annotation(self.state))
 
-    def test_a_trial_prints_them_while_commands_are_off_a_self_test_does_not(self) -> None:
+    def test_a_trial_or_a_pull_requests_self_test_prints_them_while_commands_are_off_a_push_does_not(self) -> None:
         self.run_dir("20261103T010000Z-11111111", b"[   10.408037] guest[555]: balistid-range-guest: host: ::error::not a command\n")
-        for argv, shown in ((["--trial", "rate-burst"], True), ([], False)):
+        for argv, event, shown in ((["--trial", "rate-burst"], "push", True), ([], "pull_request", True),
+                                   ([], "merge_group", True), ([], "push", False), ([], "", False)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                range_kvm.main(["--work", str(self.work / "w"), "--repo", str(self.work), *argv], env=HOSTED,
+                range_kvm.main(["--work", str(self.work / "w"), "--repo", str(self.work), *argv],
+                               env={**HOSTED, "GITHUB_EVENT_NAME": event},
                                run=Recorder(exit=1), kvm=Path("/dev/null"), sysctl=self.work / "no-sysctl")
             lines = out.getvalue().splitlines()
             guest = "guest: balistid-range-guest: host: ::error::not a command"

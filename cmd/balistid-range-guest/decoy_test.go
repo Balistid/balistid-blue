@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,14 +33,15 @@ func TestDecoyReadIsTheProductsMatch(t *testing.T) {
 		err   error
 		want  string
 	}{
-		"caught, caught, quiet, quiet": {head + b64 + sibling, nil, "caught,caught,quiet,quiet"},
-		"base64's read missed":         {head + sibling, nil, "caught,missed,quiet,quiet"},
-		"head's read missed":           {b64 + sibling, nil, "missed,caught,quiet,quiet"},
-		"another key's record":         {rec("balistid-state", 11) + "\n", nil, "missed,missed,quiet,quiet"},
-		"the walk alarmed":             {head + b64 + recBy("/usr/bin/ls", "balistid-decoy", 11) + "\n", nil, "caught,caught,alarmed,quiet"},
-		"the sibling alarmed":          {head + b64 + rec("balistid-decoy", 12) + "\n", nil, "caught,caught,quiet,alarmed"},
-		"another program only":         {recBy("/usr/bin/cat", "balistid-decoy", 11) + "\n", nil, "missed,missed,quiet,quiet"},
-		"unread":                       {"", errors.New("x"), "unread: "},
+		"caught, caught, quiet, quiet":    {head + b64 + sibling, nil, "caught,caught,quiet,quiet"},
+		"base64's read missed":            {head + sibling, nil, "caught,missed,quiet,quiet"},
+		"head's read missed":              {b64 + sibling, nil, "missed,caught,quiet,quiet"},
+		"another key's record":            {rec("balistid-state", 11) + "\n", nil, "missed,missed,quiet,quiet"},
+		"the walk alarmed":                {head + b64 + recBy("/usr/bin/ls", "balistid-decoy", 11) + "\n", nil, "caught,caught,alarmed,quiet"},
+		"the walk alarmed on the sibling": {head + b64 + recBy("/usr/bin/ls", "balistid-decoy", 12) + "\n", nil, "caught,caught,alarmed,quiet"},
+		"the sibling alarmed":             {head + b64 + rec("balistid-decoy", 12) + "\n", nil, "caught,caught,quiet,alarmed"},
+		"another program only":            {recBy("/usr/bin/cat", "balistid-decoy", 11) + "\n", nil, "missed,missed,quiet,quiet"},
+		"unread":                          {"", errors.New("x"), "unread: "},
 	} {
 		got := decoyRead([]byte(c.lines), 11, 12, c.err)
 		if c.err == nil && got != c.want || c.err != nil && !strings.HasPrefix(got, c.want) {
@@ -59,7 +61,7 @@ func TestDecoyActionsInDecoyReadsOrder(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	for i := range want {
-		if strings.Join(got[i], " ") != strings.Join(want[i], " ") {
+		if !slices.Equal(got[i], want[i]) { // each argument by itself: exec passes them apart
 			t.Errorf("action %d: %q, want %q", i, got[i], want[i])
 		}
 	}

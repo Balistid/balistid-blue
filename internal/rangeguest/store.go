@@ -22,6 +22,10 @@ import (
 // known to be whole (ADR 0022, point 3).
 var ErrBarrierMissing = errors.New("barrier missing")
 
+// ErrBarrierUnverified is a read that stopped the collector and then failed before it saw its barrier: like a missing
+// one, nothing read after it is known to be whole.
+var ErrBarrierUnverified = errors.New("barrier unverified")
+
 // Collector is what a store read needs of the running collector; the guest's is systemd and the
 // journal, tests replace it.
 type Collector interface {
@@ -99,10 +103,13 @@ func (sr StoreRead) Read(ctx context.Context, wait time.Duration, before, after 
 		return fmt.Errorf("stop collector: %w", err)
 	}
 	found, err := sr.sealed(ctx, token, before, after)
-	if err == nil && !found {
-		return ErrBarrierMissing
+	switch {
+	case found:
+		return err
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrBarrierUnverified, err)
 	}
-	return err
+	return ErrBarrierMissing
 }
 
 // settle returns once a commit line came after the barrier's exec and none followed for Settle, or

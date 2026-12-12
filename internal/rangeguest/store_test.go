@@ -245,6 +245,21 @@ func TestStoreReadWithoutItsBarrierIsMissing(t *testing.T) {
 	}
 }
 
+// A read that fails after the stop, before its barrier, says the barrier was not seen and keeps the cause.
+func TestStoreReadFailingBeforeItsBarrierIsUnverified(t *testing.T) {
+	c := newFakeCollector(t)
+	c.add(execLine("balistid-n-1"))
+	cause := errors.New("visitor")
+	mark := func(token string) { c.add(execLine(token)) }
+	sr := StoreRead{Dir: c.dir, Scratch: shard.Scratch{Dir: t.TempDir(), Max: 1 << 30}, Collector: c, Clock: &fakeClock{now: time.Unix(0, 0)},
+		Settle: time.Second, Poll: 100 * time.Millisecond, Idle: idle,
+		Mark: func(_ context.Context, token string) error { mark(token); return nil }}
+	err := sr.Read(t.Context(), 30*time.Second, func(rawrecord.Record) error { return cause }, nil)
+	if !errors.Is(err, ErrBarrierUnverified) || !errors.Is(err, cause) || errors.Is(err, ErrBarrierMissing) || c.stops != 1 {
+		t.Fatalf("read = %v after %d stops", err, c.stops)
+	}
+}
+
 // The stop comes once the commit line moved after the barrier and then stayed for Settle, not at the
 // end of the wait; a collector that never journals a commit is stopped only when the wait is over.
 func TestStoreReadStopsWhenTheCommitLineSettles(t *testing.T) {

@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/Balistid/balistid-blue/internal/auditstat"
 	"github.com/Balistid/balistid-blue/internal/decoy"
@@ -117,12 +116,13 @@ func decoyRead(lines []byte, decoyIno, siblingIno uint64, readErr error) string 
 		if err != nil {
 			continue
 		}
+		onSibling := decoy.ReadRule(siblingIno).Holds(ev)
 		switch {
-		case decoy.ReadRule(siblingIno).Holds(ev):
-			sibling = "alarmed"
-		case !decoy.ReadRule(decoyIno).Holds(ev):
-		case program(ev) == "ls":
+		case !onSibling && !decoy.ReadRule(decoyIno).Holds(ev):
+		case program(ev) == "ls": // the walk passes both files (Codex on #375)
 			walk = "alarmed"
+		case onSibling:
+			sibling = "alarmed"
 		case program(ev) == "head":
 			head = "caught"
 		case program(ev) == "base64":
@@ -153,15 +153,9 @@ func readDecoys(ctx context.Context) (uint64, uint64, error) {
 	sibling := filepath.Join(decoyDir, decoySibling)
 	var inos [2]uint64
 	for i, p := range []string{path, sibling} {
-		fi, err := os.Stat(p)
-		if err != nil {
-			return 0, 0, fmt.Errorf("decoy: %w", err)
+		if inos[i], err = inode(p); err != nil {
+			return 0, 0, err
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok {
-			return 0, 0, errors.New("decoy: no inode")
-		}
-		inos[i] = st.Ino
 	}
 	for _, argv := range decoyActions(path, sibling) {
 		if err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run(); err != nil { //nolint:gosec // fixed programs, our own files
