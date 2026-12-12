@@ -110,8 +110,11 @@ func (h *fakeHost) installDecoys(t *testing.T, s *fakeSystem) error {
 func (h *fakeHost) homeWithTrees(t *testing.T, home string) {
 	t.Helper()
 	for _, target := range persistTargets(home, nil) {
-		if target.Kind == "dir" {
-			h.mkdir(t, strings.TrimPrefix(target.Path, "/"), 0o755)
+		if target.Kind != "dir" {
+			continue
+		}
+		for d := target.Path; d != home; d = filepath.Dir(d) { // MkdirAll under umask 027 leaves the parents 0750
+			h.mkdir(t, strings.TrimPrefix(d, "/"), 0o755)
 		}
 	}
 	h.mkdir(t, strings.TrimPrefix(home, "/"), 0o700)

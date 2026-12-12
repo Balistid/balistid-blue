@@ -21,7 +21,7 @@ const (
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
 	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (38 at most)
-	maxGaps     = 8  // follow.go names eight causes
+	maxGaps     = len(gapCauses)
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
 )

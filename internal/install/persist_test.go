@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -96,7 +97,7 @@ func TestSSHKeysRefusesAKeyNoRuleCanName(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(home, ".ssh", name), nil, 0o600))
 		r, err := os.OpenRoot(home)
 		must(t, err)
-		if keys, err := sshKeys(r); err == nil || !strings.Contains(err.Error(), "a name no rule can carry") {
+		if keys, err := sshKeys(r); err == nil || !strings.Contains(err.Error(), "name no rule can carry") || !strings.Contains(err.Error(), strconv.Quote(name)) {
 			t.Errorf("%q: keys %q, %v", name, keys, err)
 		}
 		must(t, r.Close())
@@ -113,7 +114,7 @@ func TestDecoyInstallRefusesATreeNoRuleWatches(t *testing.T) {
 		}
 		trees++
 		for want, spoil := range map[string]func(p string){
-			"is missing: as the user, mkdir -p -m 755 ~/": func(p string) { must(t, os.Remove(p)) },
+			"is missing: as the user, mkdir -p ~/": func(p string) { must(t, os.Remove(p)) },
 			"is closed to the service: as the user, chmod o+x ~/": func(p string) {
 				must(t, os.Chmod(p, 0o750)) //nolint:gosec // umask 027's mode
 			},
@@ -132,6 +133,13 @@ func TestDecoyInstallRefusesATreeNoRuleWatches(t *testing.T) {
 	}
 	if trees != 5 {
 		t.Fatalf("%d watched trees", trees)
+	}
+	for _, parent := range []string{".config", ".local", ".local/share", ".local/share/systemd"} { // mkdir -p left it closed
+		h, s := newDecoyHost(t)
+		must(t, os.Chmod(filepath.Join(h.cfg.Root, fakeHome, parent), 0o750)) //nolint:gosec // umask 027's mode
+		if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "closed to the service: as the user, chmod o+x ~/"+parent+";") {
+			t.Errorf("%s closed: %v", parent, err)
+		}
 	}
 }
 
@@ -193,5 +201,25 @@ func TestDecoyInstallRefusesAStateTooLongBeforeWriting(t *testing.T) {
 	}
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, before) {
 		t.Fatal("wrote before refusing")
+	}
+}
+
+// A watched tree made after boot has no rule until a reboot: the install asks for one, not a restart (critic F3).
+func TestATreeMadeSinceBootAsksForAReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	boot := time.Now()
+	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded {
+		t.Fatal("nothing made since boot, and a reboot asked for")
+	}
+	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
+	must(t, os.RemoveAll(tree))
+	must(t, os.Mkdir(tree, 0o700))
+	must(t, os.Chmod(tree, 0o755)) //nolint:gosec // the mode the service needs
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a tree made since boot, and only a restart asked for")
 	}
 }

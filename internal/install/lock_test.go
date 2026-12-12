@@ -1,6 +1,8 @@
 package install
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -103,7 +105,7 @@ func TestDecoyInstallStopsOnALockNotHeld(t *testing.T) {
 	}
 	h.stoppedDecoys(t, s, "a lock not held", "step lock .profile: not immutable after tmpfiles", errNotHeld)
 	want := []string{filepath.Join(h.cfg.Root, fakeHome, ".zshrc"), filepath.Join(h.cfg.Root, fakeHome, ".profile")}
-	if !slices.Equal(asked, want) {
+	if len(asked) < len(want) || !slices.Equal(asked[len(asked)-len(want):], want) { // after tmpfiles, each in order
 		t.Errorf("checked %q, want %q", asked, want)
 	}
 	if !slices.Equal(s.cmds, wantDecoyCmds) { // detection is enabled before the locks
@@ -138,5 +140,34 @@ func TestANewLockAsksForAReboot(t *testing.T) {
 	must(t, h.installDecoys(t, s))
 	if !s.rulesLoaded {
 		t.Fatal("nothing new locked, and a reboot asked for")
+	}
+}
+
+// A run stopped after its state named a new lock and before tmpfiles set it: the next run sets it now, so it asks for
+// a reboot as well (critic F2).
+func TestALockAStoppedRunNeverSetAsksForAReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil }
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o644)
+	set, reload := false, errors.New("daemon-reload failed")
+	h.cfg.Immutable = func(p string) (bool, error) { return set || !strings.HasSuffix(p, "/.zshrc"), nil }
+	run := h.cfg.Run
+	h.cfg.Run = func(ctx context.Context, argv []string) error {
+		switch {
+		case slices.Contains(argv, "daemon-reload") && reload != nil:
+			return reload
+		case slices.Contains(argv, "/"+lockConf):
+			set = true
+		}
+		return run(ctx, argv)
+	}
+	if err := h.installDecoys(t, s); !errors.Is(err, reload) {
+		t.Fatalf("the stopped run: %v", err)
+	}
+	reload = nil
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a lock set only by this run, and no reboot asked for")
 	}
 }

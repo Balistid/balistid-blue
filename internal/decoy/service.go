@@ -794,6 +794,9 @@ func (s *service) watchedAll() []*watched {
 // message.
 func (s *service) owe(c *cursor) {
 	for _, cause := range c.Gaps { // the next daily test still names them
+		if !slices.Contains(gapCauses[:], cause) { // renamed since: a gap all the same, and maxGaps holds
+			cause = gapOutage
+		}
 		if !slices.Contains(s.gaps, cause) {
 			s.gaps = append(s.gaps, cause)
 		}
@@ -920,9 +923,9 @@ func (s *service) start(ctx context.Context, now time.Time) {
 
 // persistProofs are the proofs the probe's attempts on the present targets make: the target's key, the attempt's
 // name, the nonce in the title, the service's uid and a refusal. An absent target makes no record, so none is expected.
-// A target never there is skipped (a file's creation is recorded, and the installer takes no missing directory); one that was there and is gone is a cause, as a moved
-// tree takes its rule along (ADR 0097). Any other failure to stat it is a cause too: the test cannot tell its rule is
-// attached (Codex F3 on #361).
+// A file never there is skipped, as its creation is recorded. A tree that is gone is a cause, as a moved tree takes its
+// rule along (ADR 0097), and so is one never seen: the installer took none missing, so it went before the first start.
+// Any other failure to stat it is a cause too: the test cannot tell its rule is attached (Codex F3 on #361).
 func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 	var proofs []persistProof
 	var causes []string
@@ -930,7 +933,7 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 		_, err := os.Lstat(t.Path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			if slices.Contains(s.present, targetID(t)) {
+			if t.Kind == "dir" || slices.Contains(s.present, targetID(t)) {
 				causes = append(causes, fmt.Sprintf("persistence %s %d gone", t.Technique, i+1))
 			}
 			continue
