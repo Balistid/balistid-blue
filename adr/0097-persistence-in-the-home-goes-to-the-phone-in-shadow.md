@@ -22,7 +22,7 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
    `~/.local/share/{systemd/user,dbus-1}`, and an open of either ABI for each `~/.ssh/id_*` private key (`perm=r` would add
    every stat, kernel 7.3.6). One key per technique, `balistid-decoy-persist-<technique>`, so the decoy service's marker
    passes them and their gaps. Refused before a write: a FIFO, link or over-long listing at `~/.ssh`, a key no rule can
-   name, a watched directory missing (no rule loads for it) or without `o+x` (the daily test proves nothing there).
+   name, a watched directory missing (no rule loads for it) or it or one above it without `o+x` (no test proves it).
 2. The decoy service sends "shadow: persistence <technique> by <program> (from <parent>)": Laurel's `exe` and
    `SPAWNED_BY.exe`, printable ASCII without `:`, at most 80 bytes. One fixed ten-minute window per technique, counted
    and resumed like a decoy's; its first message names the program, and each other program and parent inside it get
@@ -35,8 +35,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
-   targets; the printed `setfacl` gives traverse on `~/.ssh` too. One once there and now gone fails as "gone" every day
-   (2026-12-11) until it is back, or root, who deleted it on purpose, removes the stopped service's `cursor.json`.
+   targets; the printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a
+   file once there and gone, until it is back or root removes the stopped service's `cursor.json` (2026-12-11).
 
 ## Alternatives considered
 

@@ -44,6 +44,8 @@ const (
 	gapStorm    = "restart storm"        // stormStarts starts within stormWindow: the start resumes nothing
 )
 
+var gapCauses = [...]string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm}
+
 // follower reads Laurel's file from its end when opened, or from a cursor, across Laurel's rotation: audit.log
 // becomes audit.log.1 and a new audit.log is created (deploy/laurel/host.toml).
 type follower struct {

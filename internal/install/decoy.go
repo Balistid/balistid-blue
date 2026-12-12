@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Balistid/balistid-blue/internal/buildinfo"
 	"github.com/Balistid/balistid-blue/internal/decoy"
 	"github.com/Balistid/balistid-blue/internal/wholefile"
@@ -161,7 +163,12 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return fmt.Errorf("persistence rules: %w", err)
 	}
 	p.targets = persistTargets(acct.Home, keys)
-	if err := treesReady(home, acct.Home, p.targets); err != nil {
+	var boot time.Time
+	if cfg.BootTime != nil {
+		boot, _ = cfg.BootTime() // without it nothing counts as loaded
+	}
+	newTree, err := treesReady(home, acct.Home, p.targets, boot)
+	if err != nil {
 		return err
 	}
 	p.persist = persistRulesText(p.targets)
@@ -180,9 +187,15 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
 	}
-	// A file locked only now may still be open for writing in a running process, which a reboot ends (ADR 0099).
-	newLock := slices.ContainsFunc(p.locks, func(l string) bool { return !slices.Contains(p.wasLocked, l) })
-	*rulesLoaded = p.loaded && persistLoaded && !newLock
+	// A file this run locks may still be open for writing in a running process, and a tree made since boot has no rule:
+	// a reboot ends the one and attaches the other (ADR 0097, 0099). The attribute counts, as a stopped run's state
+	// names locks tmpfiles never set.
+	newLock := false
+	for _, l := range p.locks {
+		held, err := cfg.Immutable(filepath.Join(cfg.Root, l))
+		newLock = newLock || err != nil || !held || !slices.Contains(p.wasLocked, l)
+	}
+	*rulesLoaded = p.loaded && persistLoaded && !newLock && !newTree
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
@@ -537,7 +550,7 @@ func sshKeys(home *os.Root) ([]string, error) {
 		switch name := e.Name(); {
 		case !e.Type().IsRegular() || !strings.HasPrefix(name, "id_") || strings.HasSuffix(name, ".pub"):
 		case !keyName.MatchString(name): // left out in silence, its reads would reach no one
-			return nil, errors.New("~/.ssh: a private key id_* has a name no rule can carry: rename it to at most 64 of A-Z, a-z, 0-9, dot, _ and - after id_")
+			return nil, fmt.Errorf("~/.ssh/%q: a private key whose name no rule can carry: rename it to id_ and at most 64 of A-Z, a-z, 0-9, dot, _ and -, or move it out of ~/.ssh", name)
 		default:
 			keys = append(keys, name)
 		}
@@ -573,26 +586,65 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 }
 
 // treesReady stops the install before its first write at a watched directory that is missing, whose rule the kernel
-// refuses at every boot, or closed to the service, whose daily test then proves nothing there (ADR 0097).
-func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget) error {
+// refuses at every boot, or that the service cannot reach through each directory from the home down, whose daily test
+// then proves nothing there (ADR 0097). It says too whether one was made after boot, which no rule watches yet.
+// mkdir -p under umask 027 leaves its parents closed, so the advice opens each.
+func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget, boot time.Time) (bool, error) {
+	made := false
 	for _, t := range targets {
 		if t.Kind != "dir" {
 			continue
 		}
 		rel := strings.TrimPrefix(t.Path, abs+"/")
-		fi, err := home.Lstat(rel)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("watched directory ~/%s is missing: as the user, mkdir -p -m 755 ~/%s; then install again and reboot", rel, rel)
-		case err != nil:
-			return fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
-		case !fi.IsDir():
-			return fmt.Errorf("watched directory ~/%s: not a directory", rel)
-		case fi.Mode().Perm()&0o001 == 0:
-			return fmt.Errorf("watched directory ~/%s is closed to the service: as the user, chmod o+x ~/%s; then install again", rel, rel)
+		parts := strings.Split(rel, "/")
+		var each, closed []string
+		for i := range parts {
+			each = append(each, "~/"+path.Join(parts[:i+1]...))
+		}
+		fix := fmt.Sprintf("mkdir -p ~/%s && chmod o+x %s", rel, strings.Join(each, " "))
+		for i, p := range each {
+			fi, err := home.Lstat(path.Join(parts[:i+1]...))
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				return false, fmt.Errorf("watched directory ~/%s is missing: as the user, %s; then install again", rel, fix)
+			case err != nil:
+				return false, fmt.Errorf("watched directory %s: %w", p, unnamed(err))
+			case !fi.IsDir():
+				return false, fmt.Errorf("watched directory %s is a link or not a directory: as the user, move it aside, %s; then install again", p, fix)
+			case fi.Mode().Perm()&0o001 == 0:
+				closed = append(closed, p)
+			}
+		}
+		if len(closed) > 0 {
+			return false, fmt.Errorf("watched directory ~/%s is closed to the service: as the user, chmod o+x %s; then install again", rel, strings.Join(closed, " "))
+		}
+		if !boot.IsZero() {
+			born, err := bornAt(home, rel)
+			if err != nil {
+				return false, fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
+			}
+			made = made || born.After(boot)
 		}
 	}
-	return nil
+	return made, nil
+}
+
+// bornAt is when a directory was made, or its last change where the file system keeps no birth: never earlier.
+func bornAt(home *os.Root, rel string) (time.Time, error) {
+	f, err := home.Open(rel)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("open: %w", err)
+	}
+	defer f.Close() //nolint:errcheck // read only
+	var st unix.Statx_t
+	if err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BTIME|unix.STATX_CTIME, &st); err != nil {
+		return time.Time{}, fmt.Errorf("statx: %w", err)
+	}
+	ts := st.Ctime
+	if st.Mask&unix.STATX_BTIME != 0 {
+		ts = st.Btime
+	}
+	return time.Unix(ts.Sec, int64(ts.Nsec)), nil
 }
 
 // lockNames are the shell's startup files and authorized_keys, relative to the home (ADR 0099). No directory: its

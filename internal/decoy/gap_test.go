@@ -96,13 +96,14 @@ func TestPlaceNow(t *testing.T) {
 }
 
 // A watched tree that was there and is gone fails the daily test by its number, before a restart and after it, until
-// it is back; one never there does not (the host's audit, Codex 2026-12-10, H3; ADR 0097's moved ancestor).
+// it is back; so does one never there, as the installer took none missing (critic F4). A file never there does not
+// (the host's audit, Codex 2026-12-10, H3; ADR 0097's moved ancestor).
 func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	units, never := filepath.Join(home, "config", "user"), filepath.Join(home, "never")
 	must(t, os.MkdirAll(units, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{never, "autostart", "dir"}, {units, "unit", "dir"}}
+	u.s.c.State.Persist = []PersistTarget{{never, "rc", "path"}, {units, "unit", "dir"}, {never, "autostart", "dir"}}
 	u.s.c.Cursor = t.TempDir()
 	u.s = newService(u.s.c)
 	must(t, os.Rename(filepath.Dir(units), filepath.Join(home, "moved")))
@@ -118,7 +119,8 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 		}
 		return got[0]
 	}
-	if got := verdict(2); !strings.HasPrefix(got, "test failed ") || !strings.Contains(got, "persistence unit 2 gone") || strings.Contains(got, "autostart") {
+	if got := verdict(2); !strings.HasPrefix(got, "test failed ") || !strings.Contains(got, "persistence unit 2 gone") ||
+		!strings.Contains(got, "persistence autostart 3 gone") || strings.Contains(got, "persistence rc") {
 		t.Fatalf("a moved tree: %q", got)
 	}
 	if want := " (první po restartu) selhala, nefunguje: hlídání samospouštění. Řekni to Claudovi."; !strings.HasSuffix(u.out.last.Text, want) {
@@ -139,7 +141,7 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 		t.Fatalf("after a restart: %q", got)
 	}
 	must(t, os.Rename(filepath.Join(home, "moved"), filepath.Dir(units)))
-	if got := verdict(4); strings.Contains(got, "gone") || !strings.Contains(got, "persistence unit 2 rule not seen") {
+	if got := verdict(4); strings.Contains(got, "unit 2 gone") || !strings.Contains(got, "persistence unit 2 rule not seen") {
 		t.Fatalf("back, its rule detached: %q", got)
 	}
 	u.s = newService(u.s.c)
@@ -269,5 +271,26 @@ func TestAGapOutlivesARestartUntilATestNamesIt(t *testing.T) {
 	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
 	if c := cursorNow(t, u.s.c.Cursor); len(c.Gaps) != 0 {
 		t.Fatalf("named, and still owed: %q", c.Gaps)
+	}
+}
+
+// A cursor never carries more causes than the follower names, and one it names no longer (renamed by a later version)
+// is still a gap: the next test names it as the outage (critic F5).
+func TestTheCursorsGapsAreTheFollowersCauses(t *testing.T) {
+	dir := t.TempDir()
+	c := &cursor{SchemaVersion: cursorSchema, Gaps: gapCauses[:]}
+	must(t, c.save(dir))
+	if _, err := loadCursor(dir); err != nil {
+		t.Fatalf("every cause once: %v", err)
+	}
+	c.Gaps = append(c.Gaps, "one more")
+	must(t, c.save(dir))
+	if _, err := loadCursor(dir); err == nil {
+		t.Fatal("more causes than the follower names, and taken")
+	}
+	u := newUnit(t)
+	u.s.owe(&cursor{SchemaVersion: cursorSchema, Gaps: []string{"renamed cause", gapCut}})
+	if !same(u.s.gaps, []string{gapOutage, gapCut}) {
+		t.Fatalf("owed %q", u.s.gaps)
 	}
 }
