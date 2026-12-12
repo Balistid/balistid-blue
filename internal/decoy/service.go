@@ -739,7 +739,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 	}
 	s.see()
 	c.Present = s.present
-	c.Held, c.Unsent, c.Failed = nil, nil, s.fails > 0
+	c.Held, c.Unsent, c.Gaps, c.Failed = nil, nil, s.gaps, s.fails > 0
 	owe := func(label string, n int, loud bool) {
 		if c.Held == nil {
 			c.Held = map[string]int{}
@@ -793,6 +793,11 @@ func (s *service) watchedAll() []*watched {
 // stays failed for the next test. A label this run does not know (the state changed) is kept as its own
 // message.
 func (s *service) owe(c *cursor) {
+	for _, cause := range c.Gaps { // the next daily test still names them
+		if !slices.Contains(s.gaps, cause) {
+			s.gaps = append(s.gaps, cause)
+		}
+	}
 	for _, t := range s.c.State.Persist { // only this state's targets: a reinstall may watch others
 		if id := targetID(t); slices.Contains(c.Present, id) && !slices.Contains(s.present, id) {
 			s.present = append(s.present, id)
@@ -915,7 +920,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 
 // persistProofs are the proofs the probe's attempts on the present targets make: the target's key, the attempt's
 // name, the nonce in the title, the service's uid and a refusal. An absent target makes no record, so none is expected.
-// A target never there is skipped (its creation is recorded); one that was there and is gone is a cause, as a moved
+// A target never there is skipped (a file's creation is recorded, and the installer takes no missing directory); one that was there and is gone is a cause, as a moved
 // tree takes its rule along (ADR 0097). Any other failure to stat it is a cause too: the test cannot tell its rule is
 // attached (Codex F3 on #361).
 func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
