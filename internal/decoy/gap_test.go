@@ -242,3 +242,32 @@ func TestRunNamesATargetGoneSinceTheLastRun(t *testing.T) {
 		}
 	}
 }
+
+// A gap whose own message left before a restart still fails the next daily test, once.
+func TestAGapOutlivesARestartUntilATestNamesIt(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Cursor = t.TempDir()
+	u.s.gap(t.Context(), gapCut)
+	u.deliver(t)
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	v := newUnit(t)
+	v.s.gaps = []string{gapCut} // met again before the cursor was taken over: one cause, not two
+	v.s.owe(cursorNow(t, u.s.c.Cursor))
+	if !same(v.s.gaps, []string{gapCut}) {
+		t.Fatalf("taken over: %q", v.s.gaps)
+	}
+	v.s.gaps = nil
+	v.s.owe(cursorNow(t, u.s.c.Cursor))
+	v.startTest(t)
+	v.s.test.seen = true
+	v.s.finish(t.Context())
+	v.deliver(t)
+	if got := v.out.take(); len(got) != 1 || !strings.Contains(got[0], "gap: "+gapCut) {
+		t.Fatalf("the test after the restart: %q", got)
+	}
+	v.s.c.Cursor = u.s.c.Cursor
+	v.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	if c := cursorNow(t, u.s.c.Cursor); len(c.Gaps) != 0 {
+		t.Fatalf("named, and still owed: %q", c.Gaps)
+	}
+}

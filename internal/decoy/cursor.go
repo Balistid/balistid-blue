@@ -21,6 +21,7 @@ const (
 	cursorEvery = 10 * time.Second // a crash re-reads at most this much: a message twice, never one lost
 	keepStarts  = 5
 	maxHeld     = 64 // labels held back: decoys, the unmatched record, gaps, persistence, labelled readers (38 at most)
+	maxGaps     = 8  // follow.go names eight causes
 	stormStarts = 3
 	stormWindow = 10 * time.Minute
 )
@@ -36,6 +37,7 @@ type cursor struct {
 	Held          map[string]int `json:"held,omitempty"`
 	Unsent        []string       `json:"unsent,omitempty"`  // the labels in Held whose own message never went out
 	Present       []string       `json:"present,omitempty"` // the persistence targets seen there, by targetID
+	Gaps          []string       `json:"gaps,omitempty"`    // causes no daily test has named yet
 	Failed        bool           `json:"failed,omitempty"`
 	Starts        []int64        `json:"starts"` // unix seconds, the newest last
 }
@@ -56,7 +58,7 @@ func loadCursor(dir string) (*cursor, error) {
 	}
 	var c cursor
 	if err := json.Unmarshal(b, &c); err != nil || c.SchemaVersion != cursorSchema || c.Offset < 0 ||
-		len(c.Starts) > keepStarts || len(c.Held) > maxHeld {
+		len(c.Starts) > keepStarts || len(c.Held) > maxHeld || len(c.Gaps) > maxGaps {
 		return nil, errors.New("decoy: cursor: not this service's")
 	}
 	for i, label := range c.Unsent { // each names one label of Held, once
