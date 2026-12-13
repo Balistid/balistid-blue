@@ -53,7 +53,7 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   file loads at the next boot (`-e 2`); a new key waits for a reinstall, and so does a watched directory made anew.
 - Closed for one swap (was HIGH): a `dir=` tree swapped, itself or by an ancestor, then a reboot that moves its rule to the
   new tree, fails the test as "replaced" (point 5); the probe makes its attempt only in the tree it found to be the
-  installed one (an `O_PATH` open, then the path: two calls apart), and a reinstall stops at a swapped tree until root clears its identity. Both device and inode count: btrfs repeats inode numbers across subvolumes. Residual, reasoned,
+  installed one (an `O_PATH` open, then the path: two calls apart; an `openat` on that open with the target's number in the probe's name would close it, once Lab measures the record it makes), and a reinstall stops at a swapped tree until root clears its identity. Both device and inode count: btrfs repeats inode numbers across subvolumes. Residual, reasoned,
   not measured: swap, plant, reboot, put the original back and reboot again, all before the test, passes, as a moved
   ancestor leaves no record; a FUSE mount on a subdirectory of a tree, for one boot. `path=` rules on ancestors would see the move at once but every save in `~/.local/share` too (to measure). A test never shows a write made while no rule was attached. Traverse on `~/.ssh` lets the service open its world-readable files
   (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.
