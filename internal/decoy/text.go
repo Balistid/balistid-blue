@@ -320,6 +320,9 @@ var testParts = []struct{ prefix, part string }{
 	{"", "the check itself"},
 }
 
+// beatFailedTitle is a heartbeat's failed check: the daily test's says "Daily".
+const beatFailedTitle = "Watch check FAILED"
+
 // testText is the daily test's title and body: the first eight digits of the journal's nonce, whether it is the first
 // since a start, and on a failure which part, never a code.
 func testText(nonce string, restarted bool, causes []string) (string, string) {

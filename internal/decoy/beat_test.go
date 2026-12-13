@@ -1,0 +1,188 @@
+package decoy
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+)
+
+const beat = 15 * time.Minute
+
+// beatUnit is a unit whose service checks itself every beat between the daily tests.
+func beatUnit(t *testing.T) *unit {
+	t.Helper()
+	u := newUnit(t)
+	u.s.c.Beat = beat
+	u.s = newService(u.s.c)
+	return u
+}
+
+// runTest ends the test that tick started: the probe's records came during the tick, the wait passes.
+func (u *unit) runTest(t *testing.T) []string {
+	t.Helper()
+	u.clock.add(wantWait)
+	u.tick(t)
+	return u.out.take()
+}
+
+// The service runs the daily test's checks every beat between the daily tests and says nothing when they pass; a gap,
+// an unsent message and the restart stay for the daily test to name (ADR 0102). A long jump of the clock, a suspend,
+// starts one check, not the ones it skipped.
+func TestTheHeartbeatChecksQuietlyBetweenDailyTests(t *testing.T) {
+	u := beatUnit(t)
+	u.tick(t)
+	u.clock.add(beat - time.Second)
+	u.tick(t)
+	if len(u.execs) != 0 {
+		t.Fatalf("a check before its beat: %q", u.execs)
+	}
+	u.clock.add(time.Second)
+	u.tick(t)
+	if len(u.execs) != 1 {
+		t.Fatalf("no check at its beat: %q", u.execs)
+	}
+	if got := u.runTest(t); len(got) != 0 {
+		t.Fatalf("a passed check said %q", got)
+	}
+	u.gap(t, gapSilent, true)
+	u.clock.add(beat)
+	u.tick(t)
+	if got := u.runTest(t); len(got) != 0 || len(u.execs) != 2 {
+		t.Fatalf("a check after a gap: %q, %d checks", got, len(u.execs))
+	}
+	u.clock.add(70 * time.Minute) // to 10:42: one check, not four
+	u.tick(t)
+	if got := u.runTest(t); len(got) != 0 || len(u.execs) != 3 {
+		t.Fatalf("after a jump: %q, %d checks", got, len(u.execs))
+	}
+	u.clock.set(at(1, 11, 0, 0))
+	u.tick(t)
+	got := u.runTest(t)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "test failed "+u.execs[3]+" gap: "+gapSilent) || !strings.HasSuffix(got[0], " (restarted)") {
+		t.Fatalf("the daily test: %q", got)
+	}
+}
+
+// A check that fails says so once, by the daily test's event and the title "Watch check FAILED"; the same failure at
+// the next beat says nothing, another does, and after a check that passes the same one is said again.
+func TestAHeartbeatFailureIsSentOnce(t *testing.T) {
+	u := beatUnit(t)
+	skip := []int{1}
+	u.onExec = func(nonce string) error {
+		u.record(t, opened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce, skip...)
+		return nil
+	}
+	check := func(label string, want string) {
+		t.Helper()
+		u.clock.add(beat)
+		u.tick(t)
+		got := u.runTest(t)
+		n := u.execs[len(u.execs)-1]
+		switch {
+		case want == "" && len(got) != 0:
+			t.Fatalf("%s: %q", label, got)
+		case want != "" && (len(got) != 1 || got[0] != "test failed "+n+" "+want):
+			t.Fatalf("%s: %q, want %q", label, got, want)
+		case want != "" && (u.out.last.Title != "Watch check FAILED" || u.out.last.Priority != PriorityDefault):
+			t.Fatalf("%s: title %q, priority %d", label, u.out.last.Title, u.out.last.Priority)
+		}
+	}
+	check("a failure", "decoy 1 rule not seen")
+	check("the same again", "")
+	skip = []int{1, 2}
+	check("another", "decoy 1 rule not seen, decoy 2 rule not seen")
+	skip = nil
+	check("a pass", "")
+	skip = []int{1, 2}
+	check("the same after a pass", "decoy 1 rule not seen, decoy 2 rule not seen")
+}
+
+// The daily test runs at its hour as before; a check running then puts it off until the check ends, and a check is
+// due a beat after the daily test's start, not sooner.
+func TestTheDailyTestWaitsForARunningCheck(t *testing.T) {
+	u := beatUnit(t)
+	u.clock.set(at(1, 10, 59, 30))
+	u.tick(t) // a check, the clock past a beat since the start
+	if len(u.execs) != 1 {
+		t.Fatalf("checks %q", u.execs)
+	}
+	u.clock.set(at(1, 11, 0, 0))
+	u.tick(t)
+	if len(u.execs) != 1 {
+		t.Fatalf("the daily test ran over a check: %q", u.execs)
+	}
+	u.clock.set(at(1, 11, 0, 30))
+	u.tick(t) // the check ends
+	u.tick(t) // the daily test starts
+	if got := u.runTest(t); len(got) != 1 || got[0] != "test passed "+u.execs[1]+" (restarted)" {
+		t.Fatalf("the daily test: %q, checks %q", got, u.execs)
+	}
+	u.clock.add(beat - wantWait - time.Second)
+	u.tick(t)
+	if len(u.execs) != 2 {
+		t.Fatalf("a check sooner than a beat after the daily test: %q", u.execs)
+	}
+}
+
+// A check's proofs are journal lines below Info, the daily test's at Info: ninety-six checks a day would bury the rest.
+func TestAHeartbeatsProofsStayOutOfTheJournal(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	u := beatUnit(t)
+	u.clock.add(beat)
+	u.tick(t)
+	u.runTest(t)
+	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`); n != 0 || !strings.Contains(logs.String(), `"msg":"decoy: check passed"`) {
+		t.Fatalf("a check logged %d proofs at Info:\n%s", n, logs.String())
+	}
+	u.clock.set(at(1, 11, 0, 0))
+	u.tick(t)
+	u.runTest(t)
+	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`); n != len(u.decoys) {
+		t.Fatalf("the daily test logged %d proofs, want %d", n, len(u.decoys))
+	}
+}
+
+// A failure the daily test came between is sent again: a daily test that passed said the service sees, so the same
+// failure after it is news (code review on ADR 0102). One the phone never got is sent at the next check, not dropped.
+func TestAHeartbeatFailureAfterTheDailyTestOrUnsentIsSentAgain(t *testing.T) {
+	u := beatUnit(t)
+	var skip []int
+	u.onExec = func(nonce string) error {
+		u.record(t, opened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce, skip...)
+		return nil
+	}
+	check := func(label string, sent bool) {
+		t.Helper()
+		u.clock.add(beat)
+		u.tick(t)
+		got := u.runTest(t)
+		if want := "test failed " + u.execs[len(u.execs)-1] + " decoy 1 rule not seen"; sent != (len(got) == 1 && got[0] == want) || !sent && len(got) != 0 {
+			t.Fatalf("%s: %q", label, got)
+		}
+	}
+	skip = []int{1}
+	u.clock.set(at(1, 10, 30, 0))
+	check("before the daily test", true)
+	skip = nil
+	u.clock.set(at(1, 11, 0, 0))
+	u.tick(t)
+	if got := u.runTest(t); len(got) != 1 || !strings.HasPrefix(got[0], "test passed ") {
+		t.Fatalf("the daily test: %q", got)
+	}
+	skip = []int{1}
+	check("after a daily test that passed", true)
+	u.out.fail = true
+	skip = nil
+	check("a pass, the phone away", false)
+	skip = []int{1}
+	check("a failure the phone never got", false)
+	u.out.fail = false
+	check("the same at the next check", true)
+}
