@@ -122,7 +122,9 @@ func TestDecoyInstallRefusesATreeNoRuleWatches(t *testing.T) {
 		} {
 			h, s := newDecoyHost(t)
 			spoil(filepath.Join(h.cfg.Root, target.Path))
+			before := snapshot(t, h.cfg.Root)
 			err := h.installDecoys(t, s)
+			unchanged(t, target.Path, h.cfg.Root, before)
 			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), strings.TrimPrefix(target.Path, fakeHome)) {
 				t.Errorf("%s: %v, want %q", target.Path, err, want)
 			}
@@ -137,9 +139,11 @@ func TestDecoyInstallRefusesATreeNoRuleWatches(t *testing.T) {
 	for _, parent := range []string{".config", ".local", ".local/share", ".local/share/systemd"} { // mkdir -p left it closed
 		h, s := newDecoyHost(t)
 		must(t, os.Chmod(filepath.Join(h.cfg.Root, fakeHome, parent), 0o750)) //nolint:gosec // umask 027's mode
+		before := snapshot(t, h.cfg.Root)
 		if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "closed to the service: as the user, chmod o+x ~/"+parent+";") {
 			t.Errorf("%s closed: %v", parent, err)
 		}
+		unchanged(t, parent, h.cfg.Root, before)
 	}
 }
 
