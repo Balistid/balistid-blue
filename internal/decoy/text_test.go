@@ -288,4 +288,9 @@ func TestAJoinedMessageIsBlockedOnlyIfEveryAccessWas(t *testing.T) {
 	if w := u.s.waiting(); len(w) != 2 || w[1].about.title() != "Fake keys 3 and 4: access blocked" {
 		t.Fatalf("both refused: %d", len(w))
 	}
+	u.s.enqueue(one(6, false))
+	u.s.enqueue(one(7, true))
+	if w := u.s.waiting(); len(w) != 3 || w[2].about.title() != "Fake keys 6 and 7 were touched" {
+		t.Fatalf("the second refused: %d", len(w))
+	}
 }
