@@ -176,6 +176,7 @@ func TestALockAStoppedRunNeverSetAsksForAReboot(t *testing.T) {
 // for a reboot again, as its state now names the lock (Codex HIGH 2 on 5b20ceb). After a reboot, a restart suffices.
 func TestALockSetThisBootAsksForARebootOnEveryRun(t *testing.T) {
 	h, s := newDecoyHost(t)
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.profile", []byte("x\n"), 0o644) // an old lock after the new one
 	must(t, h.installDecoys(t, s))
 	time.Sleep(20 * time.Millisecond)
 	boot := time.Now()

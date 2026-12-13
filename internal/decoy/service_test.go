@@ -123,7 +123,7 @@ const (
 )
 
 // startedSays and decoySays are the phone's words, spelled out apart from the code.
-const startedSays = "Balistid is watching\nFake keys and startup files are watched."
+const startedSays = startedTitle + "\n" + startedText
 
 func decoySays(title string) string {
 	return title + "\nBy an unknown program.\nNot you? Stop your agent (Ctrl+C)."
@@ -918,7 +918,7 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 	expect("Daily check passed\nCheck " + nonce[:8] + ", first since restart: all watched.")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
-	expect(decoySays("Fake key 1 was read"))
+	expect(decoySays("Fake key 1 was touched"))
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -995,7 +995,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{startedSays, decoySays("Fake key 1 was read")} {
+	for _, want := range []string{startedSays, decoySays("Fake key 1 was touched")} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -1038,7 +1038,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 	}
 	writeFile(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n", 0o640) // all of it came after the start
 	got := next()
-	if got != decoySays("Fake key 1 was read") {
+	if got != decoySays("Fake key 1 was touched") {
 		t.Fatalf("once the file appeared: %q", got)
 	}
 	cancel()
@@ -1588,5 +1588,31 @@ func TestDecoysLivePersistenceInShadow(t *testing.T) {
 	got := u.out.take()
 	if len(got) != 2 || got[0] != "decoy 1 touched" || !strings.HasPrefix(got[1], "shadow: persistence rc") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A gap the phone hears of reaches the cursor at once, though no record comes: an abrupt stop then leaves it for the next
+// daily test to name (Codex MED 8 on 5b20ceb).
+func TestAGapReachesTheCursorWithoutRecords(t *testing.T) {
+	f := newFixture(t)
+	p := newPhone(t)
+	dir := t.TempDir()
+	c := Config{State: f.st, Log: f.log, Bin: bin, Now: time.Now, Poll: 2 * time.Millisecond, Silence: 300 * time.Millisecond, Send: p.sender(t),
+		Cursor: dir, Exec: func(context.Context, string, string) ([]int, error) { return nil, nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, c) }()
+	var gaps []string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && len(gaps) == 0; time.Sleep(10 * time.Millisecond) {
+		if cur, err := loadCursor(dir); err == nil && cur != nil {
+			gaps = cur.Gaps
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(gaps) == 0 {
+		t.Fatal("the gap never reached the cursor")
 	}
 }

@@ -149,7 +149,7 @@ var places = map[string]place{
 	"rc":              {"shell startup file", "Not you? Read the end of that file."},
 	"unit":            {"background service", "Not you? Delete that file, then reboot."},
 	"autostart":       {"login startup app", "Not you? Delete that file."},
-	"authorized-keys": {"allowed SSH logins", "Not you? Remove the new line in it now."},
+	"authorized-keys": {"allowed SSH logins", "Not you? Look in it for a key you did not add."},
 }
 
 func placeOf(technique string) place {
@@ -198,28 +198,34 @@ func fit(t, short string) string {
 
 // title is what happened, in words fixed here: numbers are its only part a record decides, never a name or a path.
 func (a said) title() string {
-	verb := " was read"
+	// The rule sees an open, a write and an attribute change, refused or not: "touched", never "read" (Codex MED 10).
+	verb := " was touched"
 	if len(slices.Compact(slices.Sorted(slices.Values(a.decoys)))) > 1 {
-		verb = " were read"
+		verb = " were touched"
 	}
 	p := placeOf(a.technique)
 	switch a.kind {
 	case kindDecoy:
-		if len(a.decoys) == 0 {
-			return "Fake keys were read"
+		switch {
+		case a.refused && len(a.decoys) == 0:
+			return "Fake keys: access blocked"
+		case a.refused:
+			return fit("F"+keys(a.decoys)[1:]+": access blocked", "Fake keys: access blocked")
+		case len(a.decoys) == 0:
+			return "Fake keys were touched"
 		}
-		return fit("F"+keys(a.decoys)[1:]+verb, "Fake keys were read")
+		return fit("F"+keys(a.decoys)[1:]+verb, "Fake keys were touched")
 	case kindReader:
 		r := readers[a.reader]
 		return fit(r.title+keys(a.decoys), r.title+"fake keys")
 	case kindUnmatched:
-		return "Fake keys' folder was read"
+		return "Fake keys' folder was touched"
 	case kindKeyRead:
 		switch {
-		case a.tool:
-			return "SSH used your key"
 		case a.refused:
 			return "Blocked read of your SSH key"
+		case a.tool:
+			return "SSH used your key"
 		}
 		return "Your SSH key was read"
 	case kindPersist:
@@ -260,6 +266,9 @@ func (a said) lines() (string, string) {
 	case kindPersist:
 		if a.refused {
 			return at, "Nothing changed. Not you? Find what ran it."
+		}
+		if a.file == "" { // advice on "that file" needs its name (Codex MED 11)
+			return at, "Not you? Find which file: journalctl -u balistid-decoy -n 50"
 		}
 		return at, placeOf(a.technique).advice
 	case kindRemoved:

@@ -175,8 +175,9 @@ func TestStatePersistTargets(t *testing.T) {
 		"a tree's identity":  {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1, Ino: 2}}, true},
 		"half an identity":   {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Ino: 2}}, false},
 		"a file system only": {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1}}, false},
+		"a file's identity":  {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", FS: 1, Ino: 2}}, false},
 		"a tree without":     {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir"}}, true},
-		"a file's identity":  {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", Ino: 2}}, false},
+		"a file's inode":     {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", Ino: 2}}, false},
 		"a key's device":     {[]PersistTarget{{Path: "/h/x", Technique: "key-read", Kind: "open", FS: 1}}, false},
 		"a 64-bit inode":     {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1, Ino: 1<<64 - 1}}, true},
 		"relative":           {[]PersistTarget{{Path: "h/x", Technique: "rc", Kind: "path"}}, false},
@@ -382,5 +383,24 @@ func TestADecoyIsKnownByItsFileSystemID(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("opening a FIFO at the decoy blocked")
+	}
+}
+
+// A startup file that is a link proves nothing about what it points to, as the install says: the daily test makes no
+// proof of it, so a link-only rule never counts as coverage (Codex MED 14 on 5b20ceb).
+func TestALinkedStartupFileIsNoProof(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	real, rc := filepath.Join(home, "zshrc.real"), filepath.Join(home, ".zshrc")
+	writeFile(t, real, "", 0o600)
+	must(t, os.Symlink(real, rc))
+	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}}
+	if proofs, causes := u.s.persistProofs("n"); len(proofs) != 0 || len(causes) != 0 {
+		t.Fatalf("a linked startup file: %d proofs, causes %q", len(proofs), causes)
+	}
+	must(t, os.Remove(rc))
+	writeFile(t, rc, "", 0o600)
+	if proofs, _ := u.s.persistProofs("n"); len(proofs) != 1 {
+		t.Fatalf("the file itself: %d proofs", len(proofs))
 	}
 }

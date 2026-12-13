@@ -15,19 +15,21 @@ func TestSentences(t *testing.T) {
 		title, body string
 	}{
 		{with(cat, func(a *said) { a.kind, a.decoys = kindDecoy, []int{1} }),
-			"Fake key 1 was read", "By cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
+			"Fake key 1 was touched", "By cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindDecoy, decoys: []int{3, 1, 2}, exe: "/tmp/x", comm: "kworker"},
-			"Fake keys 1, 2 and 3 were read", "By /tmp/x as kworker.\nNot you? Stop your agent (Ctrl+C)."},
+			"Fake keys 1, 2 and 3 were touched", "By /tmp/x as kworker.\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindReader, reader: 0, decoys: []int{1, 2}},
 			"A file dialog showed fake keys 1 and 2", "Usually you, picking a file.\nNot you? Check which app opened it."},
 		{said{kind: kindReader, reader: 1, decoys: []int{2}},
 			"The file manager showed fake key 2", "Usually you, browsing files.\nNot you? Check who uses your desktop."},
 		{said{kind: kindUnmatched},
-			"Fake keys' folder was read", "By an unknown program; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."},
+			"Fake keys' folder was touched", "By an unknown program; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."},
 		{with(cat, func(a *said) { a.kind, a.file = kindKeyRead, "~/.ssh/id_ed25519" }),
 			"Your SSH key was read", "Trial alert. ~/.ssh/id_ed25519 by cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindKeyRead, tool: true, exe: "/usr/bin/ssh", parent: "/usr/bin/zsh"},
 			"SSH used your key", "Trial alert. By ssh (from zsh).\nNot you connecting? Check what ran ssh."},
+		{said{kind: kindKeyRead, tool: true, refused: true, exe: "/usr/bin/ssh", parent: "/usr/bin/zsh"}, // refused, though by SSH (Codex MED 10)
+			"Blocked read of your SSH key", "Trial alert. By ssh (from zsh).\nNot you connecting? Check what ran ssh."},
 		{said{kind: kindKeyRead, refused: true, exe: "/usr/bin/cat"},
 			"Blocked read of your SSH key", "Trial alert. By cat.\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindPersist, technique: "rc", exe: "/usr/bin/nano", parent: "/usr/bin/zsh", file: "~/.zshrc"},
@@ -35,16 +37,20 @@ func TestSentences(t *testing.T) {
 		{said{kind: kindPersist, technique: "unit", exe: "/usr/bin/cp", refused: true},
 			"Blocked change: background service", "Trial alert. By cp.\nNothing changed. Not you? Find what ran it."},
 		{said{kind: kindPersist, technique: "rc", parent: "/usr/bin/zsh"},
-			"Shell startup file changed", "Trial alert. By an unknown program.\nNot you? Read the end of that file."},
+			"Shell startup file changed", "Trial alert. By an unknown program.\nNot you? Find which file: journalctl -u balistid-decoy -n 50"},
 		{said{kind: kindPersist, technique: "unknown", exe: "/usr/bin/cp"},
-			"Startup place changed", "Trial alert. By cp.\nNot you? Check that file."},
+			"Startup place changed", "Trial alert. By cp.\nNot you? Find which file: journalctl -u balistid-decoy -n 50"},
 		{said{kind: kindRemoved, technique: "authorized-keys"},
 			"Stopped watching: allowed SSH logins", "Trial alert. A watched place was moved or deleted.\nPut it back and reboot to watch it again."},
 		{said{kind: kindGap, cause: gapSilent},
 			"Watch gap: records unread", "System records stopped arriving; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
 		{said{}, "Unnamed event from before restart", "This version cannot name it.\nSee: journalctl -u balistid-decoy -n 50"},
 		{said{kind: kindGap, cause: "renamed"}, "Watch gap: records unread", "Some records were not read; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
-		{said{kind: kindDecoy}, "Fake keys were read", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
+		{said{kind: kindDecoy}, "Fake keys were touched", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
+		// A refused call read and changed nothing: the title says so (Codex MED 10).
+		{said{kind: kindDecoy, decoys: []int{2}, refused: true}, "Fake key 2: access blocked", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
+		{said{kind: kindDecoy, refused: true}, "Fake keys: access blocked", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
+		{said{kind: kindDecoy, decoys: []int{1, 3}}, "Fake keys 1 and 3 were touched", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
 	} {
 		if got := c.a.title(); got != c.title {
 			t.Errorf("title got  %s\n      want %s", got, c.title)
@@ -159,7 +165,7 @@ func TestPlaces(t *testing.T) {
 		"rc":              {"Shell startup file changed", "Not you? Read the end of that file."},
 		"unit":            {"Background service changed", "Not you? Delete that file, then reboot."},
 		"autostart":       {"Login startup app changed", "Not you? Delete that file."},
-		"authorized-keys": {"Allowed SSH logins changed", "Not you? Remove the new line in it now."},
+		"authorized-keys": {"Allowed SSH logins changed", "Not you? Look in it for a key you did not add."},
 		"unknown":         {"Startup place changed", "Not you? Check that file."},
 	} {
 		a := said{kind: kindPersist, technique: technique, exe: "/usr/bin/cp", file: "~/f"}
@@ -170,8 +176,8 @@ func TestPlaces(t *testing.T) {
 			t.Errorf("%s: %q", technique, got)
 		}
 		a.file = ""
-		if got := a.body(0); got != "Trial alert. By cp.\n"+want[1] {
-			t.Errorf("%s without a file: %q", technique, got)
+		if got := a.body(0); got != "Trial alert. By cp.\nNot you? Find which file: journalctl -u balistid-decoy -n 50" {
+			t.Errorf("%s without a file: %q", technique, got) // no advice on "that file" without its name (Codex MED 11)
 		}
 	}
 }

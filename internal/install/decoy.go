@@ -196,10 +196,11 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	// A tree's rule hangs on what its path named at boot: restarting suffices only for a tree the installed state
 	// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
 	// or by hand, recorded nothing the boot saw.
+	// The loop above refused every recorded identity that is not the tree's.
 	newTree := !p.keep || !stateBefore(host, boot)
 	for _, t := range p.targets {
 		newTree = newTree || t.Kind == "dir" && !slices.ContainsFunc(p.wasTrees, func(w decoy.PersistTarget) bool {
-			return w.Path == t.Path && w.Ino != 0 && w.FS == t.FS && w.Ino == t.Ino
+			return w.Path == t.Path && w.Ino != 0
 		})
 	}
 	p.persist = persistRulesText(p.targets)
@@ -703,13 +704,13 @@ func forgetTree(abs string) string {
 // that boot's rules saw.
 func stateBefore(host *os.Root, boot time.Time) bool {
 	fi, err := host.Lstat(decoyState)
-	return err == nil && !boot.IsZero() && fi.ModTime().Before(boot)
+	return err == nil && fi.ModTime().Before(boot) // a zero boot is before every file
 }
 
 // changedBefore is whether the file at p last changed, contents or attributes, before boot.
 func changedBefore(p string, boot time.Time) bool {
 	var st unix.Stat_t
-	return unix.Lstat(p, &st) == nil && !boot.IsZero() && time.Unix(st.Ctim.Sec, st.Ctim.Nsec).Before(boot)
+	return unix.Lstat(p, &st) == nil && time.Unix(st.Ctim.Sec, st.Ctim.Nsec).Before(boot)
 }
 
 // treesReady stops the install before its first write at a watched directory that is missing, whose rule the kernel

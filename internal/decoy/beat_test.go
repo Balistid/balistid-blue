@@ -320,3 +320,30 @@ func TestAFailureUnderWayIsNotQueuedAgain(t *testing.T) {
 		t.Fatalf("%d messages waiting for one fault", n)
 	}
 }
+
+// A failed send frees the memory only of its own causes: a different failure queued since stays remembered (Codex MED 7).
+func TestAFailedSendFreesOnlyItsOwnFailure(t *testing.T) {
+	u := beatUnit(t)
+	skip := []int{1}
+	u.quietExec(t, &skip)
+	u.clock.add(beat)
+	u.s.tick(t.Context())
+	u.clock.add(wantWait)
+	u.s.tick(t.Context()) // decoy 1's failure, under way
+	first := u.s.waiting()[0]
+	skip = []int{2}
+	u.clock.add(beat)
+	u.s.tick(t.Context())
+	u.clock.add(wantWait)
+	u.s.tick(t.Context()) // decoy 2's failure, queued too
+	for _, done := range first.done {
+		done(false) // the first one's send fails
+	}
+	u.clock.add(beat)
+	u.s.tick(t.Context())
+	u.clock.add(wantWait)
+	u.s.tick(t.Context()) // decoy 2's failure again
+	if n := len(u.s.waiting()); n != 2 {
+		t.Fatalf("%d messages waiting, want the two failures", n)
+	}
+}
