@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -102,10 +104,12 @@ func Probe(ctx context.Context, statePath string, owner Owner, nonce string, out
 // probePersist makes the failed attempt whose record proves t's rule attached (ADR 0097): a write-open of a file, a
 // new file in a tree, a read of a key. The user's files refuse the service, so each fails with EACCES; a path that
 // does not exist is skipped, as no attempt on it is recorded. One that succeeds leaves no proof, so the test fails; a
-// file it made is its own and goes.
-func probePersist(t PersistTarget, nonce string) {
+// file it made is its own and goes. A tree is first opened by O_PATH, which needs no read, and its device and inode
+// compared with the state's: a tree swapped in after the service's own check proves nothing. It reports whether it
+// made an attempt.
+func probePersist(t PersistTarget, nonce string) bool {
 	if _, err := os.Lstat(t.Path); err != nil {
-		return
+		return false
 	}
 	const flags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 	switch t.Kind {
@@ -114,6 +118,9 @@ func probePersist(t PersistTarget, nonce string) {
 			_ = f.Close() // nothing written
 		}
 	case "dir":
+		if !installedTree(t) {
+			return false
+		}
 		name := PersistProbeName(t.Path, nonce)
 		if f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|flags, 0o600); err == nil { //nolint:gosec // G304: the installer's target
 			_ = f.Close()
@@ -124,6 +131,21 @@ func probePersist(t PersistTarget, nonce string) {
 			_ = f.Close() // nothing read
 		}
 	}
+	return true
+}
+
+// installedTree reports whether the tree at t's path is the one the state names, or the state names none.
+func installedTree(t PersistTarget) bool {
+	fd, err := unix.Open(t.Path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false
+	}
+	return t.Ino == 0 || st.Dev == t.Dev && st.Ino == t.Ino
 }
 
 // PersistProbeName is the file the daily test tries to make in a watched tree: the nonce makes it the test's alone.

@@ -217,7 +217,14 @@ func TestATreeMadeSinceBootAsksForAReboot(t *testing.T) {
 	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
 	must(t, os.RemoveAll(tree))
 	must(t, os.Mkdir(tree, 0o700))
-	must(t, os.Chmod(tree, 0o755)) //nolint:gosec // the mode the service needs
+	must(t, os.Chmod(tree, 0o755))             //nolint:gosec // the mode the service needs
+	editState(t, h, s, func(st *decoy.State) { // the maintainer clears the tree's identity, as the refusal asks
+		for i := range st.Persist {
+			if st.Persist[i].Path == fakeHome+"/.config/environment.d" {
+				st.Persist[i].Dev, st.Persist[i].Ino = 0, 0
+			}
+		}
+	})
 	must(t, h.installDecoys(t, s))
 	if s.rulesLoaded {
 		t.Fatal("a tree made since boot, and only a restart asked for")
@@ -225,7 +232,9 @@ func TestATreeMadeSinceBootAsksForAReboot(t *testing.T) {
 }
 
 // The state names each watched tree's device and inode as installed, which the daily test compares (ADR 0097); a file
-// or key has none. A reinstall after the tree was made anew records the new one.
+// or key has none. A reinstall stops before its first write at a tree that is not the one installed, as a planted tree
+// would be blessed otherwise (critic F2); the maintainer removes its identity from the state as root, and the next
+// install records the tree as it is.
 func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	h, s := newDecoyHost(t)
 	check := func(label string) {
@@ -251,10 +260,42 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	}
 	must(t, h.installDecoys(t, s))
 	check("first install")
+	other := func(dev uint64) {
+		editState(t, h, s, func(st *decoy.State) {
+			for i := range st.Persist {
+				if strings.HasSuffix(st.Persist[i].Path, "/autostart") {
+					st.Persist[i].Dev += dev
+				}
+			}
+		})
+	}
+	other(1) // the same inode on another device is another tree
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "~/.config/autostart is not the one installed") {
+		t.Fatalf("another device: %v", err)
+	}
+	other(^uint64(0)) // back: minus one
+	must(t, h.installDecoys(t, s))
 	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
 	must(t, os.Rename(tree, tree+".old"))
 	must(t, os.Mkdir(tree, 0o700))
 	must(t, os.Chmod(tree, 0o755)) //nolint:gosec // the mode the service needs
+	before := snapshot(t, h.cfg.Root)
+	err := h.installDecoys(t, s)
+	unchanged(t, "a new tree", h.cfg.Root, before)
+	if err == nil || !strings.Contains(err.Error(), "watched directory ~/.config/environment.d is not the one installed") ||
+		!strings.Contains(err.Error(), "as root, remove its dev and ino from the state") {
+		t.Fatalf("a new tree: %v", err)
+	}
+	if len(s.cmds) != 0 {
+		t.Fatalf("ran before refusing: %q", s.cmds)
+	}
+	editState(t, h, s, func(st *decoy.State) {
+		for i := range st.Persist {
+			if strings.HasSuffix(st.Persist[i].Path, "/environment.d") {
+				st.Persist[i].Dev, st.Persist[i].Ino = 0, 0
+			}
+		}
+	})
 	must(t, h.installDecoys(t, s))
-	check("reinstall after a new tree")
+	check("reinstall after the maintainer cleared it")
 }
