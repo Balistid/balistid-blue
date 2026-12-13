@@ -6,7 +6,7 @@
 [meta]
 floor = 4
 status = "proposed"          # approved with the pull request that adds this file
-note = "Shadow: every message says shadow until the gate after seven days; the table of who touched which decoy is the gate's main output."
+note = "Live since ADR 0094: a decoy's message carries no trial word (ADR 0100, 0101); the table of who touched which decoy is the gate's main output."
 
 [[metric]]
 id = "daily_test_passed"
