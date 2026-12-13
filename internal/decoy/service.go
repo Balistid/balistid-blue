@@ -65,7 +65,10 @@ type Config struct {
 	Poll  time.Duration
 	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
 	Silence time.Duration
-	Send    Sender
+	// Beat is how often, on the monotonic clock, the daily test's checks run quietly between the daily tests: BeatEvery;
+	// zero runs none (ADR 0102).
+	Beat time.Duration
+	Send Sender
 	// Drain is how long a stop still sends what waits, the loudest first.
 	Drain time.Duration
 	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
@@ -109,6 +112,7 @@ type pending struct {
 	proven []bool
 	// persist: per persistence target present at the start, the probe's failed attempt that proves its rule attached
 	persist []persistProof
+	beat    bool // a heartbeat's check: quiet when it passes, and it names only its own causes
 }
 
 type persistProof struct {
@@ -131,6 +135,8 @@ type service struct {
 	own        detect.Rule // a record of the decoy rules made by the service's uid
 	testPath   detect.Rule // a record of the test decoy's path
 	next       time.Time   // the next test, wall clock
+	lastTest   time.Time   // when the last test or check started, monotonic: the next check is a beat after it
+	beatFailed string      // the causes the last check's failure sent, so the same failure is sent once
 	restarted  bool        // no test finished since the service started
 	test       *pending
 	gaps       []string // since the last test
@@ -146,6 +152,9 @@ type service struct {
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
 const SilenceLimit = 60 * time.Second
+
+// BeatEvery is the heartbeat: a blind service is found within it and the daily test's wait, not within a day (ADR 0102).
+const BeatEvery = 15 * time.Minute
 
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
 const ruleVersion = "decoy/2"
@@ -246,7 +255,7 @@ func newService(c Config) *service {
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
 		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
-		next:     nextTest(c.Now()), restarted: true, lastByte: c.Now(),
+		next:     nextTest(c.Now()), restarted: true, lastByte: c.Now(), lastTest: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
@@ -404,7 +413,7 @@ func (s *service) record(ctx context.Context, line []byte) {
 		proven := false
 		for i := range s.decoys {
 			if s.test != nil && s.test.proofs[i].Holds(ev) {
-				slog.InfoContext(ctx, "decoy: rule seen", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
+				slog.Log(ctx, s.test.level(), "decoy: rule seen", "rule_version", ruleVersion, "decoy", s.decoys[i].number)
 				s.test.proven[i], proven = true, true
 			}
 		}
@@ -534,7 +543,7 @@ func (s *service) persistProof(ctx context.Context, ev map[string]any) {
 		for i := range s.test.persist {
 			if p := &s.test.persist[i]; p.rule.Holds(ev) {
 				p.proven = true
-				slog.InfoContext(ctx, "decoy: persistence rule seen", "rule_version", ruleVersion, "target", p.label)
+				slog.Log(ctx, s.test.level(), "decoy: persistence rule seen", "rule_version", ruleVersion, "target", p.label)
 				return
 			}
 		}
@@ -862,7 +871,9 @@ func (s *service) tick(ctx context.Context) {
 		s.next = nextTest(now)
 	case !wall.Before(s.next):
 		s.next = nextTest(now)
-		s.start(ctx, now)
+		s.start(ctx, now, false)
+	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.c.Beat: // one check after a suspend, not the ones it skipped
+		s.start(ctx, now, true)
 	}
 }
 
@@ -876,12 +887,13 @@ func nextTest(t time.Time) time.Time {
 	return n
 }
 
-func (s *service) start(ctx context.Context, now time.Time) {
+func (s *service) start(ctx context.Context, now time.Time, beat bool) {
+	s.lastTest = now
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
 	t := &pending{nonce: nonce, rule: testRule(s.c.State.TestPath, s.c.State.TestIno, nonce), start: now,
-		proven: make([]bool, len(s.decoys))}
+		proven: make([]bool, len(s.decoys)), beat: beat}
 	// Only a process of the service's uid with this nonce in its title makes the proof: the probe's child, whose open
 	// the decoy's mode refuses. An open that succeeded proves the rule but not the decoy.
 	for _, d := range s.decoys {
@@ -895,7 +907,7 @@ func (s *service) start(ctx context.Context, now time.Time) {
 	t.causes = append(t.causes, unreachable...)
 	t.causes = append(t.causes, s.locksNotHeld(ctx)...)
 	s.test = t
-	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce)
+	slog.InfoContext(ctx, "decoy: test started", "rule_version", ruleVersion, "nonce", t.nonce, "beat", beat)
 	for _, d := range s.c.State.Decoys {
 		if why := changed(d); why != "" {
 			slog.WarnContext(ctx, "decoy: "+why, "rule_version", ruleVersion, "decoy", d.Number)
@@ -1067,6 +1079,11 @@ func (s *service) finish(ctx context.Context) {
 			causes = append(causes, p.label+" rule not seen")
 		}
 	}
+	if t.beat {
+		s.beaten(ctx, t, causes)
+		return
+	}
+	s.beatFailed = "" // the daily test said what it sees: a check's failure after it is news again
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
@@ -1095,6 +1112,37 @@ func (s *service) finish(ctx context.Context) {
 		}}
 	}
 	s.enqueue(m)
+}
+
+// beaten ends a heartbeat's check: a pass is a journal line, a failure a message once per set of causes the phone got
+// since the last pass or daily test. The gaps, the unsent messages and the restart stay for the daily test, which a
+// quiet pass would otherwise use up (ADR 0102).
+func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
+	if len(causes) == 0 {
+		slog.InfoContext(ctx, "decoy: check passed", "rule_version", ruleVersion, "nonce", t.nonce)
+		s.beatFailed = ""
+		return
+	}
+	cause := strings.Join(causes, ", ")
+	slog.WarnContext(ctx, "decoy: check failed", "rule_version", ruleVersion, "nonce", t.nonce, "cause", cause)
+	if cause == s.beatFailed {
+		return
+	}
+	_, text := testText(t.nonce, false, causes)
+	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause, title: beatFailedTitle, text: text, prio: PriorityDefault,
+		done: []func(bool){func(ok bool) { // only a failure the phone got is not sent again
+			if ok {
+				s.beatFailed = cause
+			}
+		}}})
+}
+
+// level is the journal level of a proof's line: a heartbeat's every quarter hour would bury the rest.
+func (t *pending) level() slog.Level {
+	if t.beat {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
 }
 
 // say queues a message of the service itself, which no window owes.

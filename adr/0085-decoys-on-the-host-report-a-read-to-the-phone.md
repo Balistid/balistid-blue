@@ -4,7 +4,8 @@
 - Date: 2026-12-01
 - Decided-by: jvc0n (2026-12-01: the roadmap's step S2 in session, the plan approved; this change by approving it)
 - Agent: claude/opus-5.5
-- The host's first detection (R9, R10): step S2 of the roadmap the maintainer approved on 2026-11-27.
+- The host's first detection (R9, R10): step S2 of the roadmap the maintainer approved on 2026-11-27. Point 3 amended by
+  ADR 0102 (the test's checks also run quietly every quarter hour).
 
 ## Context
 

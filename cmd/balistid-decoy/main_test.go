@@ -118,8 +118,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Errorf("config %+v", c)
 	case c.UID != os.Getuid(): // the probe's records are told apart by the service's own uid
 		t.Errorf("uid %d, runs as %d", c.UID, os.Getuid())
-	case c.Poll != time.Second, c.Silence != decoy.SilenceLimit:
-		t.Errorf("poll %v, silence %v", c.Poll, c.Silence)
+	case c.Poll != time.Second, c.Silence != decoy.SilenceLimit, c.Beat != decoy.BeatEvery:
+		t.Errorf("poll %v, silence %v, beat %v", c.Poll, c.Silence, c.Beat)
 	case c.Now == nil || time.Since(c.Now()).Abs() > time.Minute:
 		t.Error("no wall clock")
 	case c.Exec == nil || reflect.ValueOf(c.Exec).Pointer() != reflect.ValueOf(decoy.RunProbe).Pointer():
