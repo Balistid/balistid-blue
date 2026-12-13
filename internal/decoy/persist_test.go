@@ -205,7 +205,7 @@ func TestPersistenceLateNoteUnderFailure(t *testing.T) {
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	rc := filepath.Join(home, ".zshrc")
 	writeFile(t, rc, "", 0o600)
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}}
 	u.s = newService(u.s.c)
 	rec := func(exe string) string {
 		return fmt.Sprintf(`{"ID":"1.2:3","SYSCALL":{"key":%q,"exe":%q},"CWD":{"cwd":"/"},"PATH":[{"name":%q,"nametype":"NORMAL"}]}`,
@@ -544,9 +544,9 @@ func TestRemovedRulesShapes(t *testing.T) {
 func TestPersistenceExplainedFromThePilotsRecords(t *testing.T) {
 	const h = "/var/lib/pilot"
 	u := newUnit(t)
-	u.s.c.State.Persist = []PersistTarget{{h + "/.zshrc", "rc", "path"}, {h + "/.config/systemd/user", "unit", "dir"},
-		{h + "/.config/autostart", "autostart", "dir"}, {h + "/.ssh/authorized_keys", "authorized-keys", "path"},
-		{h + "/.ssh/id_ed25519", "key-read", "open"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: h + "/.zshrc", Technique: "rc", Kind: "path"}, {Path: h + "/.config/systemd/user", Technique: "unit", Kind: "dir"},
+		{Path: h + "/.config/autostart", Technique: "autostart", Kind: "dir"}, {Path: h + "/.ssh/authorized_keys", Technique: "authorized-keys", Kind: "path"},
+		{Path: h + "/.ssh/id_ed25519", Technique: "key-read", Kind: "open"}}
 	u.s = newService(u.s.c)
 	b, err := os.ReadFile("testdata/persist-pilot.jsonl")
 	if err != nil {
@@ -578,7 +578,7 @@ func TestPersistenceNamesTheRightFile(t *testing.T) {
 	writeFile(t, rc, "", 0o600)
 	writeFile(t, key, "k", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: tree, Technique: "autostart", Kind: "dir"}, {Path: key, Technique: "key-read", Kind: "open"}}
 	u.s = newService(u.s.c)
 	n := 0
 	rec := func(technique string, items ...string) string {
@@ -616,7 +616,7 @@ func TestPersistenceNamesNoOtherFile(t *testing.T) {
 	tree, outside := filepath.Join(home, "autostart"), filepath.Join(u.f.dir, "lib", "units")
 	must(t, os.MkdirAll(filepath.Join(tree, "sub"), 0o700))
 	must(t, os.Mkdir(outside, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{tree, "autostart", "dir"}, {outside, "unit", "dir"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: tree, Technique: "autostart", Kind: "dir"}, {Path: outside, Technique: "unit", Kind: "dir"}}
 	u.s = newService(u.s.c)
 	ev := func(technique, cwd, name string) map[string]any {
 		var m map[string]any

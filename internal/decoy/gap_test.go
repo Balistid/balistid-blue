@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -103,7 +104,7 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	units, never := filepath.Join(home, "config", "user"), filepath.Join(home, "never")
 	must(t, os.MkdirAll(units, 0o700))
-	u.s.c.State.Persist = []PersistTarget{{never, "rc", "path"}, {units, "unit", "dir"}, {never, "autostart", "dir"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: never, Technique: "rc", Kind: "path"}, {Path: units, Technique: "unit", Kind: "dir"}, {Path: never, Technique: "autostart", Kind: "dir"}}
 	u.s.c.Cursor = t.TempDir()
 	u.s = newService(u.s.c)
 	must(t, os.Rename(filepath.Dir(units), filepath.Join(home, "moved")))
@@ -155,7 +156,7 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 func TestATargetMadeLaterIsRemembered(t *testing.T) {
 	u := newUnit(t)
 	p := filepath.Join(filepath.Dir(u.f.st.Decoys[0].Path), ".zlogin")
-	u.s.c.State.Persist = []PersistTarget{{p, "rc", "path"}}
+	u.s.c.State.Persist = []PersistTarget{{Path: p, Technique: "rc", Kind: "path"}}
 	u.s.c.Cursor = t.TempDir()
 	u.s = newService(u.s.c)
 	if len(u.s.present) != 0 {
@@ -199,7 +200,7 @@ func TestRunNamesATargetGoneSinceTheLastRun(t *testing.T) {
 	f, dir, clk := newFixture(t), t.TempDir(), &clock{t: at(3, 9, 0, 0)}
 	units := filepath.Join(filepath.Dir(f.st.Decoys[0].Path), "units")
 	must(t, os.MkdirAll(units, 0o700))
-	f.st.Persist = []PersistTarget{{units, "unit", "dir"}}
+	f.st.Persist = []PersistTarget{{Path: units, Technique: "unit", Kind: "dir"}}
 	first := startStint(t, f, dir, clk)
 	first.expect(f, 0, "started")
 	first.stop()
@@ -292,5 +293,42 @@ func TestTheCursorsGapsAreTheFollowersCauses(t *testing.T) {
 	u.s.owe(&cursor{SchemaVersion: cursorSchema, Gaps: []string{"renamed cause", gapCut}})
 	if !same(u.s.gaps, []string{gapOutage, gapCut}) {
 		t.Fatalf("owed %q", u.s.gaps)
+	}
+}
+
+// A watched tree swapped for another, by its own move or its ancestor's, fails the daily test as replaced even after a
+// restart, when the boot's rule hangs on the new tree and its probe is proven (ADR 0097's open HIGH); the original moved
+// back is not replaced. A tree whose identity the state lacks (a state before it) is a cause until a reinstall.
+func TestASwappedTreeFailsTheDailyTest(t *testing.T) {
+	u := newUnit(t)
+	home := filepath.Dir(u.f.st.Decoys[0].Path)
+	units := filepath.Join(home, "config", "systemd")
+	must(t, os.MkdirAll(units, 0o700))
+	var st syscall.Stat_t
+	must(t, syscall.Lstat(units, &st))
+	u.s.c.State.Persist = []PersistTarget{{Path: units, Technique: "unit", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
+	u.s = newService(u.s.c)
+	if proofs, causes := u.s.persistProofs("n"); len(causes) != 0 || len(proofs) != 1 {
+		t.Fatalf("the installed tree: causes %q, %d proofs", causes, len(proofs))
+	}
+	u.s.c.State.Persist[0].Dev++ // the same inode number on another device is another tree
+	if _, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 replaced"}) {
+		t.Fatalf("another device: %q", causes)
+	}
+	u.s.c.State.Persist[0].Dev--
+	must(t, os.Rename(filepath.Join(home, "config"), filepath.Join(home, "aside")))
+	must(t, os.MkdirAll(units, 0o700))
+	u.s = newService(u.s.c) // the reboot: its rule is on the new tree, so the probe would be proven
+	if proofs, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 replaced"}) || len(proofs) != 1 {
+		t.Fatalf("a swapped ancestor: causes %q, %d proofs", causes, len(proofs))
+	}
+	must(t, os.Remove(units))
+	must(t, os.Rename(filepath.Join(home, "aside", "systemd"), units))
+	if _, causes := u.s.persistProofs("n"); len(causes) != 0 {
+		t.Fatalf("the original moved back: %q", causes)
+	}
+	u.s.c.State.Persist[0].Dev, u.s.c.State.Persist[0].Ino = 0, 0
+	if _, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 identity unknown, reinstall"}) {
+		t.Fatalf("no identity in the state: %q", causes)
 	}
 }

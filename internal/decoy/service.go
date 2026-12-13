@@ -931,7 +931,7 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 	var proofs []persistProof
 	var causes []string
 	for i, t := range s.c.State.Persist {
-		_, err := os.Lstat(t.Path)
+		fi, err := os.Lstat(t.Path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			if t.Kind == "dir" || slices.Contains(s.present, targetID(t)) {
@@ -945,6 +945,9 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (%s)", t.Technique, i+1, errnoName(err)))
 			continue
 		}
+		if t.Kind == "dir" {
+			causes = append(causes, swapped(t, fi, i+1)...)
+		}
 		name := t.Path
 		if t.Kind == "dir" {
 			name = PersistProbeName(t.Path, nonce)
@@ -956,6 +959,20 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 				{Field: []string{"SYSCALL", "success"}, Op: detect.OpEq, Value: "no"}}}})
 	}
 	return proofs, causes
+}
+
+// swapped is the daily test's cause for a tree that is not the one installed: the boot attaches a dir= rule by path,
+// so after a swap of the tree or an ancestor and a reboot its probe is proven on the new tree, and only the identity
+// tells (ADR 0097). A state without one was written before it; a reinstall records it.
+func swapped(t PersistTarget, fi fs.FileInfo, n int) []string {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case t.Ino == 0:
+		return []string{fmt.Sprintf("persistence %s %d identity unknown, reinstall", t.Technique, n)}
+	case !ok || st.Dev != t.Dev || st.Ino != t.Ino:
+		return []string{fmt.Sprintf("persistence %s %d replaced", t.Technique, n)}
+	}
+	return nil
 }
 
 // errnoName is the errno's name of a stat failure ("ENOTDIR"); Lstat's failures all carry one.
