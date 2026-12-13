@@ -137,7 +137,7 @@ type service struct {
 	next       time.Time   // the next test, wall clock
 	lastTest   time.Time   // when the last test or check started, monotonic: the next check is a beat after it
 	beatFailed string      // the causes the last check's failure sent, so the same failure is sent once
-	beatEpoch  int         // raised by each daily test and passing check: a late-accepted failure from before is no memory
+	beatEra    *byte       // new at each daily test and passing check: a late-accepted failure from before is no memory
 	restarted  bool        // no test finished since the service started
 	test       *pending
 	gaps       []string // since the last test
@@ -873,7 +873,7 @@ func (s *service) tick(ctx context.Context) {
 	case !wall.Before(s.next):
 		s.next = nextTest(now)
 		s.start(ctx, now, false)
-	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.c.Beat: // one check after a suspend, not the ones it skipped
+	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.c.Beat: // one check after a long stretch, not the ones it skipped
 		s.start(ctx, now, true)
 	}
 }
@@ -1084,7 +1084,7 @@ func (s *service) finish(ctx context.Context) {
 		s.beaten(ctx, t, causes)
 		return
 	}
-	s.beatFailed, s.beatEpoch = "", s.beatEpoch+1 // the daily test said what it sees: a check's failure after it is news
+	s.beatFailed, s.beatEra = "", new(byte) // the daily test said what it sees: a check's failure after it is news
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
@@ -1121,7 +1121,7 @@ func (s *service) finish(ctx context.Context) {
 func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: check passed", "rule_version", ruleVersion, "nonce", t.nonce)
-		s.beatFailed, s.beatEpoch = "", s.beatEpoch+1
+		s.beatFailed, s.beatEra = "", new(byte)
 		return
 	}
 	cause := strings.Join(causes, ", ")
@@ -1130,11 +1130,11 @@ func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 		return
 	}
 	_, text := testText(t.nonce, false, causes)
-	epoch := s.beatEpoch
+	era := s.beatEra
 	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause, title: beatFailedTitle, text: text, prio: PriorityDefault,
 		verdict: true, // waiting at a stop, it is owed to the next daily test
 		done: []func(bool){func(ok bool) { // only a failure the phone got, before anything since said all is well
-			if ok && s.beatEpoch == epoch {
+			if ok && s.beatEra == era {
 				s.beatFailed = cause
 			}
 		}}})
@@ -1142,10 +1142,11 @@ func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 
 // level is the journal level of a proof's line: a heartbeat's every quarter hour would bury the rest.
 func (t *pending) level() slog.Level {
+	level := slog.LevelInfo
 	if t.beat {
-		return slog.LevelDebug
+		level = slog.LevelDebug
 	}
-	return slog.LevelInfo
+	return level
 }
 
 // say queues a message of the service itself, which no window owes.
