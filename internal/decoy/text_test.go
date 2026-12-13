@@ -25,24 +25,26 @@ func TestSentences(t *testing.T) {
 		{said{kind: kindUnmatched},
 			"Fake keys' folder was read", "By an unknown program; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."},
 		{with(cat, func(a *said) { a.kind, a.file = kindKeyRead, "~/.ssh/id_ed25519" }),
-			"Your SSH key was read", "~/.ssh/id_ed25519 by cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
+			"Your SSH key was read", "Trial alert. ~/.ssh/id_ed25519 by cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindKeyRead, tool: true, exe: "/usr/bin/ssh", parent: "/usr/bin/zsh"},
-			"SSH used your key", "By ssh (from zsh).\nNot you connecting? Check what ran ssh."},
+			"SSH used your key", "Trial alert. By ssh (from zsh).\nNot you connecting? Check what ran ssh."},
 		{said{kind: kindKeyRead, refused: true, exe: "/usr/bin/cat"},
-			"Blocked read of your SSH key", "By cat.\nNot you? Stop your agent (Ctrl+C)."},
+			"Blocked read of your SSH key", "Trial alert. By cat.\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindPersist, technique: "rc", exe: "/usr/bin/nano", parent: "/usr/bin/zsh", file: "~/.zshrc"},
-			"Shell startup file changed", "~/.zshrc by nano (from zsh).\nNot you? Read the end of that file."},
+			"Shell startup file changed", "Trial alert. ~/.zshrc by nano (from zsh).\nNot you? Read the end of that file."},
 		{said{kind: kindPersist, technique: "unit", exe: "/usr/bin/cp", refused: true},
-			"Blocked change: background service", "By cp.\nNothing changed. Not you? Find what ran it."},
+			"Blocked change: background service", "Trial alert. By cp.\nNothing changed. Not you? Find what ran it."},
 		{said{kind: kindPersist, technique: "rc", parent: "/usr/bin/zsh"},
-			"Shell startup file changed", "By an unknown program.\nNot you? Read the end of that file."},
+			"Shell startup file changed", "Trial alert. By an unknown program.\nNot you? Read the end of that file."},
 		{said{kind: kindPersist, technique: "unknown", exe: "/usr/bin/cp"},
-			"Startup place changed", "By cp.\nNot you? Check that file."},
+			"Startup place changed", "Trial alert. By cp.\nNot you? Check that file."},
 		{said{kind: kindRemoved, technique: "authorized-keys"},
-			"Stopped watching: allowed SSH logins", "A watched place was moved or deleted.\nPut it back and reboot to watch it again."},
+			"Stopped watching: allowed SSH logins", "Trial alert. A watched place was moved or deleted.\nPut it back and reboot to watch it again."},
 		{said{kind: kindGap, cause: gapSilent},
 			"Watch gap: records unread", "System records stopped arriving; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
 		{said{}, "Unnamed event from before restart", "This version cannot name it.\nSee: journalctl -u balistid-decoy -n 50"},
+		{said{kind: kindGap, cause: "renamed"}, "Watch gap: records unread", "Some records were not read; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
+		{said{kind: kindDecoy}, "Fake keys were read", "By an unknown program.\nNot you? Stop your agent (Ctrl+C)."},
 	} {
 		if got := c.a.title(); got != c.title {
 			t.Errorf("title got  %s\n      want %s", got, c.title)
@@ -69,7 +71,7 @@ func TestCounts(t *testing.T) {
 			t.Errorf("got  %q\nwant %q", got, c.want)
 		}
 	}
-	for n, want := range map[int]string{0: "By cat.\n", 1: "By cat. Then 1 more time.\n", 3: "By cat. Then 3 more times.\n"} {
+	for n, want := range map[int]string{0: "Trial alert. By cat.\n", 1: "Trial alert. By cat. Then 1 more time.\n", 3: "Trial alert. By cat. Then 3 more times.\n"} {
 		m := outgoing{about: said{kind: kindKeyRead, exe: "/usr/bin/cat"}, n: n, owes: []owed{{"persistence key-read", n + 1}}}
 		if got := m.message(); !strings.HasPrefix(got.Text, want) || got.Title != "Your SSH key was read" {
 			t.Errorf("a named read and %d more: %q %q", n, got.Title, got.Text)
@@ -105,7 +107,7 @@ func TestPlain(t *testing.T) {
 	}
 	long := strings.Repeat("a", 100)
 	a := said{kind: kindKeyRead, exe: "/" + long, comm: strings.Repeat("b", 100), parent: "/" + long, file: "/" + long}
-	want := "/" + long[:24] + "… by /" + long[:20] + "… as " + strings.Repeat("b", 13) + "… (from /" + long[:12] + "…).\nNot you? Stop your agent (Ctrl+C)."
+	want := "Trial alert. …" + long[:25] + " by /" + long[:20] + "… as " + strings.Repeat("b", 13) + "… (from /" + long[:12] + "…).\nNot you? Stop your agent (Ctrl+C)."
 	if got := a.body(0); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -144,11 +146,11 @@ func TestPlaces(t *testing.T) {
 		if got := a.title(); got != want[0] {
 			t.Errorf("%s: %s", technique, got)
 		}
-		if got := a.body(0); got != "~/f by cp.\n"+want[1] {
+		if got := a.body(0); got != "Trial alert. ~/f by cp.\n"+want[1] {
 			t.Errorf("%s: %q", technique, got)
 		}
 		a.file = ""
-		if got := a.body(0); got != "By cp.\n"+want[1] {
+		if got := a.body(0); got != "Trial alert. By cp.\n"+want[1] {
 			t.Errorf("%s without a file: %q", technique, got)
 		}
 	}

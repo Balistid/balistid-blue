@@ -71,6 +71,7 @@ const (
 	maxTitle = 40 // what a locked phone shows of a title
 	stopIt   = "Not you? Stop your agent (Ctrl+C)."
 	seeLog   = "See: journalctl -u balistid-decoy -n 50"
+	onTrial  = "Trial alert. " // what is still in shadow says so, as acceptance/5.toml asks
 )
 
 // plain is s as one word of a sentence: letters, digits and ._/~+@- only, no dot at its end, cut at limit bytes with "…".
@@ -157,6 +158,14 @@ func placeOf(technique string) place {
 	return place{"startup place", "Not you? Check that file."}
 }
 
+// reason is a gap's cause for a person; one this version does not know is a gap all the same.
+func reason(cause string) string {
+	if r, ok := gapReasons[cause]; ok {
+		return r
+	}
+	return "Some records were not read"
+}
+
 // gapReasons are the gaps' causes for a person.
 var gapReasons = map[string]string{
 	gapOverlong: "A record was too long",
@@ -167,6 +176,15 @@ var gapReasons = map[string]string{
 	gapSilent:   "System records stopped arriving",
 	gapOutage:   "Records from while it was stopped are gone",
 	gapStorm:    "The service restarted too often",
+}
+
+// fileOnPhone is a file's path on the phone: its end, where the file's name is, cut at the front with "…" past maxPlace.
+func fileOnPhone(file string) string {
+	s := plain(file, len(file)+1)
+	if len(s) > maxPlace {
+		return "…" + s[len(s)-(maxPlace-len("…")):]
+	}
+	return s
 }
 
 // fit is t when a locked phone shows it whole, short otherwise.
@@ -186,6 +204,9 @@ func (a said) title() string {
 	p := placeOf(a.technique)
 	switch a.kind {
 	case kindDecoy:
+		if len(a.decoys) == 0 {
+			return "Fake keys were read"
+		}
 		return fit("F"+keys(a.decoys)[1:]+verb, "Fake keys were read")
 	case kindReader:
 		r := readers[a.reader]
@@ -217,7 +238,10 @@ func (a said) title() string {
 func (a said) lines() (string, string) {
 	at := "By " + a.who() + "."
 	if a.file != "" {
-		at = plain(a.file, maxPlace) + " by " + a.who() + "."
+		at = fileOnPhone(a.file) + " by " + a.who() + "."
+	}
+	if a.kind == kindPersist || a.kind == kindKeyRead || a.kind == kindRemoved {
+		at = onTrial + at
 	}
 	switch a.kind {
 	case kindDecoy:
@@ -238,9 +262,9 @@ func (a said) lines() (string, string) {
 		}
 		return at, placeOf(a.technique).advice
 	case kindRemoved:
-		return "A watched place was moved or deleted.", "Put it back and reboot to watch it again."
+		return onTrial + "A watched place was moved or deleted.", "Put it back and reboot to watch it again."
 	case kindGap:
-		return gapReasons[a.cause] + "; anything then may be unseen.", "If it repeats, see: journalctl -u balistid-decoy -n 50"
+		return reason(a.cause) + "; anything then may be unseen.", "If it repeats, see: journalctl -u balistid-decoy -n 50"
 	}
 	return "This version cannot name it.", seeLog
 }
@@ -274,7 +298,7 @@ func (a said) count(n int, recent, unsent bool) string {
 		s = more + " in the last 10 minutes."
 	}
 	if a.kind == kindGap {
-		s = gapReasons[a.cause] + ": " + s
+		s = reason(a.cause) + ": " + s
 	}
 	if unsent && a.priority() == PriorityHigh {
 		s += "\n" + stopIt

@@ -117,7 +117,7 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 	}
 	w := newUnit(t) // an agent that runs on after its package was upgraded
 	w.record(t, persistRec("key-read", "/usr/bin/ssh-agent (deleted)", ""))
-	if w.out.last.Priority != PriorityDefault || !strings.HasPrefix(w.out.last.Text, "By ssh-agent.\n") {
+	if w.out.last.Priority != PriorityDefault || !strings.HasPrefix(w.out.last.Text, "Trial alert. By ssh-agent.\n") {
 		t.Fatalf("an upgraded ssh-agent: %+v", w.out.last)
 	}
 	u.record(t, persistRec("key-read", "/usr/bin/cat", "/usr/bin/bash"))
