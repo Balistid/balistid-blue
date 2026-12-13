@@ -64,12 +64,13 @@ func (a said) priority() Priority {
 }
 
 const (
-	maxName  = 40 // a program's name or path in a sentence
+	maxName  = 24 // a program's name or path on the phone; the journal keeps it whole (ADR 0101)
+	maxFrom  = 16 // its parent's
 	maxComm  = 16 // the kernel's own cap
-	maxPlace = 60 // a file's path in a sentence
-	stopIt   = "zastav agenty a řekni to Claudovi"
-	tellIt   = "řekni to Claudovi"
-	notYou   = ". Pokud jsi to nebyl ty: "
+	maxPlace = 28 // a file's path
+	maxTitle = 40 // what a locked phone shows of a title
+	stopIt   = "Not you? Stop your agent (Ctrl+C)."
+	seeLog   = "See: journalctl -u balistid-decoy -n 50"
 )
 
 // plain is s as one word of a sentence: letters, digits and ._/~+@- only, no dot at its end, cut at limit bytes with "…".
@@ -95,42 +96,42 @@ func plain(s string, limit int) string {
 const deleted = " (deleted)"
 
 // name is a program in a sentence: its short name from the system's own directories, its whole path from any other.
-func name(exe string) string {
+func name(exe string, limit int) string {
 	exe = strings.TrimSuffix(exe, deleted)
 	switch path.Dir(exe) {
 	case "/usr/bin", "/usr/lib", "/usr/lib/systemd":
-		return plain(path.Base(exe), maxName)
+		return plain(path.Base(exe), limit)
 	}
-	return plain(exe, maxName)
+	return plain(exe, limit)
 }
 
-// who is "program cat, spustil ho bash"; comm only where it says more than the program's name.
+// who is "cat (from bash)"; comm only where it says more than the program's name.
 func (a said) who() string {
 	if a.exe == "" {
-		return "neznámý program"
+		return "an unknown program"
 	}
-	s := "program " + name(a.exe)
+	s := name(a.exe, maxName)
 	if !strings.HasPrefix(path.Base(a.exe), a.comm) {
-		s += " (" + plain(a.comm, maxComm) + ")"
+		s += " as " + plain(a.comm, maxComm)
 	}
 	if a.parent != "" {
-		s += ", spustil ho " + name(a.parent)
+		s += " (from " + name(a.parent, maxFrom) + ")"
 	}
 	return s
 }
 
-// keys is "falešný klíč č. 1" or "falešné klíče č. 1, 2 a 3".
+// keys is "fake key 1" or "fake keys 1, 2 and 3".
 func keys(ns []int) string {
 	ns = slices.Compact(slices.Sorted(slices.Values(ns)))
 	if len(ns) == 1 {
-		return "falešný klíč č. " + strconv.Itoa(ns[0])
+		return "fake key " + strconv.Itoa(ns[0])
 	}
-	s := "falešné klíče č. "
+	s := "fake keys "
 	for i, n := range ns {
 		switch {
 		case i == 0:
 		case i == len(ns)-1:
-			s += " a "
+			s += " and "
 		default:
 			s += ", "
 		}
@@ -139,140 +140,167 @@ func keys(ns []int) string {
 	return s
 }
 
-// place is a persistence technique for a person: what it is, what the named file does, and what to do.
-type place struct{ thing, starts, advice string }
+// place is a persistence technique for a person: what it is, and what to do about a change nobody made on purpose.
+type place struct{ noun, advice string }
 
 var places = map[string]place{
-	"rc":        {"soubor, který se spouští s každým terminálem", "to se spouští s každým terminálem", "podívej se na konec toho souboru"},
-	"unit":      {"službu, která běží na pozadí", "odtud se spouští služby na pozadí", tellIt},
-	"autostart": {"program, který se spouští po přihlášení", "to se spouští po přihlášení", tellIt},
-	"authorized-keys": {"seznam klíčů, které se smí přihlásit k tvému účtu", "to určuje, kdo se smí přihlásit k tvému účtu",
-		tellIt},
+	"rc":              {"shell startup file", "Not you? Read the end of that file."},
+	"unit":            {"background service", "Not you? Delete that file, then reboot."},
+	"autostart":       {"login startup app", "Not you? Delete that file."},
+	"authorized-keys": {"allowed SSH logins", "Not you? Remove the new line in it now."},
 }
 
 func placeOf(technique string) place {
 	if p, ok := places[technique]; ok {
 		return p
 	}
-	return place{"místo, odkud se spouští programy", "odtud se spouští programy", tellIt}
+	return place{"startup place", "Not you? Check that file."}
 }
 
 // gapReasons are the gaps' causes for a person.
 var gapReasons = map[string]string{
-	gapOverlong: "jeden záznam byl moc dlouhý",
-	gapCut:      "jeden záznam byl useknutý",
-	gapSkipped:  "část záznamů zmizela dřív, než jsem ji přečetl",
-	gapDecode:   "jeden záznam nešel přečíst",
-	gapUnread:   "záznamy systému nejdou otevřít",
-	gapSilent:   "záznamy systému přestaly přicházet",
-	gapOutage:   "část záznamů z doby, kdy hlídač neběžel, už neexistuje",
-	gapStorm:    "hlídač se několikrát po sobě restartoval",
+	gapOverlong: "A record was too long",
+	gapCut:      "A record was cut off",
+	gapSkipped:  "Records were rotated away unread",
+	gapDecode:   "A record could not be decoded",
+	gapUnread:   "System records cannot be opened",
+	gapSilent:   "System records stopped arriving",
+	gapOutage:   "Records from while it was stopped are gone",
+	gapStorm:    "The service restarted too often",
 }
 
-// sentence is the message of one occurrence: what, who, where, and what to do if it was not the maintainer.
-func (a said) sentence() string {
+// fit is t when a locked phone shows it whole, short otherwise.
+func fit(t, short string) string {
+	if len(t) <= maxTitle {
+		return t
+	}
+	return short
+}
+
+// title is what happened, in words fixed here: numbers are its only part a record decides, never a name or a path.
+func (a said) title() string {
+	verb := " was read"
+	if len(slices.Compact(slices.Sorted(slices.Values(a.decoys)))) > 1 {
+		verb = " were read"
+	}
 	p := placeOf(a.technique)
 	switch a.kind {
 	case kindDecoy:
-		return "Na " + keys(a.decoys) + " sáhl " + a.who() + notYou + stopIt + "."
+		return fit("F"+keys(a.decoys)[1:]+verb, "Fake keys were read")
 	case kindReader:
 		r := readers[a.reader]
-		return r.subject + " prošel " + keys(a.decoys) + ". " + r.ask + ": " + tellIt + "."
+		return fit(r.title+keys(a.decoys), r.title+"fake keys")
 	case kindUnmatched:
-		return "Na místo, kde leží falešné klíče, sáhl " + a.who() + ", ale nepoznám, na který" + notYou + stopIt + "."
+		return "Fake keys' folder was read"
 	case kindKeyRead:
-		key, did := "Zkouška: tvůj SSH klíč", " četl "
-		if a.file != "" {
-			key += " " + plain(a.file, maxPlace)
+		switch {
+		case a.tool:
+			return "SSH used your key"
+		case a.refused:
+			return "Blocked read of your SSH key"
 		}
-		if a.refused {
-			did = " zkusil číst "
-		}
-		if a.tool {
-			return key + did + a.who() + ". Pokud ses teď nikam nepřipojoval přes SSH: " + tellIt + "."
-		}
-		return key + did + a.who() + notYou + stopIt + "."
+		return "Your SSH key was read"
 	case kindPersist:
-		what, did, end := p.thing, " změnil ", ""
-		if a.file != "" {
-			what = plain(a.file, maxPlace) + ", " + p.starts
-		}
 		if a.refused {
-			did, end = " zkusil změnit ", ", ale neprošlo to"
+			return "Blocked change: " + p.noun
 		}
-		who := a.who()
-		if a.exe != "" && a.parent != "" {
-			who += "," // it closes "spustil ho"
-		}
-		return "Zkouška: " + who + did + what + end + notYou + p.advice + "."
+		return strings.ToUpper(p.noun[:1]) + p.noun[1:] + " changed"
 	case kindRemoved:
-		return "Zkouška: systém přestal hlídat " + p.thing + ". Pokud jsi nic nepřesouval ty: " + tellIt + "."
+		return "Stopped watching: " + p.noun
 	case kindGap:
-		return "Hlídání mělo výpadek: " + gapReasons[a.cause] + ". Co se v té době stalo, jsem nemusel vidět."
+		return "Watch gap: records unread"
 	}
-	return "Z doby před restartem zbývá událost, kterou neumím pojmenovat. Řekni to Claudovi."
+	return "Unnamed event from before restart"
 }
 
-// subject is what a count counts.
-func (a said) subject() string {
+// lines are the body of one occurrence: who and where, then the one thing to do.
+func (a said) lines() (string, string) {
+	at := "By " + a.who() + "."
+	if a.file != "" {
+		at = plain(a.file, maxPlace) + " by " + a.who() + "."
+	}
 	switch a.kind {
 	case kindDecoy:
-		return "F" + strings.TrimPrefix(keys(a.decoys), "f")
+		return at, stopIt
 	case kindReader:
-		return readers[a.reader].subject + " a " + keys(a.decoys)
+		r := readers[a.reader]
+		return r.usually, r.ask
 	case kindUnmatched:
-		return "Místo, kde leží falešné klíče"
+		return "By " + a.who() + "; which key is unknown.", stopIt
 	case kindKeyRead:
 		if a.tool {
-			return "Zkouška, tvůj SSH klíč a programy SSH"
+			return at, "Not you connecting? Check what ran ssh."
 		}
-		return "Zkouška, tvůj SSH klíč"
+		return at, stopIt
 	case kindPersist:
-		return "Zkouška, změny: " + placeOf(a.technique).thing
+		if a.refused {
+			return at, "Nothing changed. Not you? Find what ran it."
+		}
+		return at, placeOf(a.technique).advice
 	case kindRemoved:
-		return "Zkouška, konec hlídání: " + placeOf(a.technique).thing
+		return "A watched place was moved or deleted.", "Put it back and reboot to watch it again."
 	case kindGap:
-		return "Výpadek hlídání, " + gapReasons[a.cause]
+		return gapReasons[a.cause] + "; anything then may be unseen.", "If it repeats, see: journalctl -u balistid-decoy -n 50"
 	}
-	return "Nepojmenovaná událost z doby před restartem"
+	return "This version cannot name it.", seeLog
 }
 
-// count is the message of n more occurrences. recent is a window that ended on time; a suspend or a restart
-// stretches it. unsent are occurrences whose own message the service could not send before it stopped.
+// times is "1 time" or "3 times".
+func times(n int) string {
+	if n == 1 {
+		return "1 time"
+	}
+	return strconv.Itoa(n) + " times"
+}
+
+// body is the message of one occurrence and n more of it queued behind.
+func (a said) body(n int) string {
+	who, do := a.lines()
+	if n > 0 {
+		who += " Then " + strings.Replace(times(n), " ", " more ", 1) + "."
+	}
+	return who + "\n" + do
+}
+
+// count is the body of n more occurrences; the title says of what. recent is a window that ended on time; a suspend or
+// a restart stretches it. unsent are occurrences whose own message the service could not send before it stopped.
 func (a said) count(n int, recent, unsent bool) string {
-	if unsent {
-		s := fmt.Sprintf("%s: %dkrát se tu něco stalo a před restartem jsem to nestihl poslat", a.subject(), n)
-		if a.priority() == PriorityHigh {
-			return s + notYou + stopIt + "."
-		}
-		return s + "."
+	more := strings.Replace(times(n), " ", " more ", 1)
+	s := more + " since the last message."
+	switch {
+	case unsent:
+		s = times(n) + " before the restart, sent only now."
+	case recent:
+		s = more + " in the last 10 minutes."
 	}
-	since := "od minulé zprávy"
-	if recent {
-		since = "za posledních 10 minut"
+	if a.kind == kindGap {
+		s = gapReasons[a.cause] + ": " + s
 	}
-	return fmt.Sprintf("%s: %s ještě %dkrát.", a.subject(), since, n)
+	if unsent && a.priority() == PriorityHigh {
+		s += "\n" + stopIt
+	}
+	return s
 }
 
 // testParts are a failed test's causes for a person, by how the cause begins; the journal keeps each cause.
 var testParts = []struct{ prefix, part string }{
-	{"decoy ", "hlídání falešných klíčů"},
-	{"persistence ", "hlídání samospouštění"},
-	{"lock", "zámek startovních souborů"},
-	{"gap: ", "čtení záznamů systému"},
-	{"unsent ", "posílání zpráv"},
-	{"", "samotná zkouška"},
+	{"decoy ", "fake keys"},
+	{"persistence ", "startup files"},
+	{"lock", "the lock"},
+	{"gap: ", "reading records"},
+	{"unsent ", "sending messages"},
+	{"", "the check itself"},
 }
 
-// testText is the daily test's message: its number, the first eight digits of the journal's nonce, whether it is the
-// first since a start, and on a failure which part, never a code.
-func testText(nonce string, restarted bool, causes []string) string {
-	s := "Denní kontrola č. " + nonce[:min(len(nonce), 8)]
+// testText is the daily test's title and body: the first eight digits of the journal's nonce, whether it is the first
+// since a start, and on a failure which part, never a code.
+func testText(nonce string, restarted bool, causes []string) (string, string) {
+	s := "Check " + nonce[:min(len(nonce), 8)]
 	if restarted {
-		s += " (první po restartu)"
+		s += ", first since restart"
 	}
 	if len(causes) == 0 {
-		return s + " prošla, hlídání funguje."
+		return "Daily check passed", s + ": all watched."
 	}
 	var parts []string
 	for _, c := range causes {
@@ -285,5 +313,5 @@ func testText(nonce string, restarted bool, causes []string) string {
 			}
 		}
 	}
-	return s + " selhala, nefunguje: " + strings.Join(parts, ", ") + ". Řekni to Claudovi."
+	return "Daily check FAILED", s + ". Not working: " + strings.Join(parts, ", ") + ".\n" + seeLog
 }

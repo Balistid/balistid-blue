@@ -30,8 +30,8 @@ const (
 
 // Message is one message: Text is the phone's sentence, Event its name in the journal, which no one is sent.
 type Message struct {
-	Event, Text string
-	Priority    Priority
+	Event, Title, Text string // Title is words fixed in the code and numbers, as a header carries it (ADR 0101)
+	Priority           Priority
 }
 
 // Sender posts one message to the phone. It returns when ctx ends: a louder message stops the one under way.
@@ -58,10 +58,10 @@ func NewNtfy(base, topic string, c *http.Client) (*Ntfy, error) {
 	return &Ntfy{url: base + topic, http: c, Backoff: []time.Duration{2 * time.Second, 10 * time.Second}}, nil
 }
 
-// Send posts m's text at its priority; every failed try is logged, and the last one's error returned.
+// Send posts m's title and text at its priority; every failed try is logged, and the last one's error returned.
 func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	for try := 0; ; try++ {
-		transient, err := n.post(ctx, m.Text, m.Priority)
+		transient, err := n.post(ctx, m.Title, m.Text, m.Priority)
 		if err == nil {
 			return nil
 		}
@@ -78,12 +78,15 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 }
 
 // post sends text once and reports whether a failure is worth another try: no answer, 429 or 5xx.
-func (n *Ntfy) post(ctx context.Context, text string, p Priority) (bool, error) {
+func (n *Ntfy) post(ctx context.Context, title, text string, p Priority) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, strings.NewReader(text))
 	if err != nil {
 		return false, fmt.Errorf("decoy: post request: %w", bare(err))
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	if title != "" {
+		req.Header.Set("Title", title)
+	}
 	if p < PriorityLow || p > PriorityHigh {
 		p = PriorityDefault
 	}

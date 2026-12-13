@@ -6,46 +6,49 @@ import (
 	"testing"
 )
 
-// The phone's sentences, spelled out: what, who, where, and what to do.
+// The phone's titles and bodies, spelled out: what happened; who and where; the one thing to do.
 func TestSentences(t *testing.T) {
 	cat := said{exe: "/usr/bin/cat", comm: "cat", parent: "/usr/bin/bash"}
 	with := func(a said, f func(*said)) said { f(&a); return a }
 	for _, c := range []struct {
-		a    said
-		want string
+		a           said
+		title, body string
 	}{
 		{with(cat, func(a *said) { a.kind, a.decoys = kindDecoy, []int{1} }),
-			"Na falešný klíč č. 1 sáhl program cat, spustil ho bash. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Fake key 1 was read", "By cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindDecoy, decoys: []int{3, 1, 2}, exe: "/tmp/x", comm: "kworker"},
-			"Na falešné klíče č. 1, 2 a 3 sáhl program /tmp/x (kworker). Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Fake keys 1, 2 and 3 were read", "By /tmp/x as kworker.\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindReader, reader: 0, decoys: []int{1, 2}},
-			"Dialog pro výběr souborů prošel falešné klíče č. 1 a 2. Pokud jsi teď nevybíral soubor ty: řekni to Claudovi."},
+			"A file dialog showed fake keys 1 and 2", "Usually you, picking a file.\nNot you? Check which app opened it."},
 		{said{kind: kindReader, reader: 1, decoys: []int{2}},
-			"Správce souborů prošel falešný klíč č. 2. Pokud jsi teď neprohlížel soubory ty: řekni to Claudovi."},
+			"The file manager showed fake key 2", "Usually you, browsing files.\nNot you? Check who uses your desktop."},
 		{said{kind: kindUnmatched},
-			"Na místo, kde leží falešné klíče, sáhl neznámý program, ale nepoznám, na který. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Fake keys' folder was read", "By an unknown program; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."},
 		{with(cat, func(a *said) { a.kind, a.file = kindKeyRead, "~/.ssh/id_ed25519" }),
-			"Zkouška: tvůj SSH klíč ~/.ssh/id_ed25519 četl program cat, spustil ho bash. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Your SSH key was read", "~/.ssh/id_ed25519 by cat (from bash).\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindKeyRead, tool: true, exe: "/usr/bin/ssh", parent: "/usr/bin/zsh"},
-			"Zkouška: tvůj SSH klíč četl program ssh, spustil ho zsh. Pokud ses teď nikam nepřipojoval přes SSH: řekni to Claudovi."},
+			"SSH used your key", "By ssh (from zsh).\nNot you connecting? Check what ran ssh."},
 		{said{kind: kindKeyRead, refused: true, exe: "/usr/bin/cat"},
-			"Zkouška: tvůj SSH klíč zkusil číst program cat. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."},
+			"Blocked read of your SSH key", "By cat.\nNot you? Stop your agent (Ctrl+C)."},
 		{said{kind: kindPersist, technique: "rc", exe: "/usr/bin/nano", parent: "/usr/bin/zsh", file: "~/.zshrc"},
-			"Zkouška: program nano, spustil ho zsh, změnil ~/.zshrc, to se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru."},
+			"Shell startup file changed", "~/.zshrc by nano (from zsh).\nNot you? Read the end of that file."},
 		{said{kind: kindPersist, technique: "unit", exe: "/usr/bin/cp", refused: true},
-			"Zkouška: program cp zkusil změnit službu, která běží na pozadí, ale neprošlo to. Pokud jsi to nebyl ty: řekni to Claudovi."},
+			"Blocked change: background service", "By cp.\nNothing changed. Not you? Find what ran it."},
 		{said{kind: kindPersist, technique: "rc", parent: "/usr/bin/zsh"},
-			"Zkouška: neznámý program změnil soubor, který se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru."},
+			"Shell startup file changed", "By an unknown program.\nNot you? Read the end of that file."},
 		{said{kind: kindPersist, technique: "unknown", exe: "/usr/bin/cp"},
-			"Zkouška: program cp změnil místo, odkud se spouští programy. Pokud jsi to nebyl ty: řekni to Claudovi."},
+			"Startup place changed", "By cp.\nNot you? Check that file."},
 		{said{kind: kindRemoved, technique: "authorized-keys"},
-			"Zkouška: systém přestal hlídat seznam klíčů, které se smí přihlásit k tvému účtu. Pokud jsi nic nepřesouval ty: řekni to Claudovi."},
+			"Stopped watching: allowed SSH logins", "A watched place was moved or deleted.\nPut it back and reboot to watch it again."},
 		{said{kind: kindGap, cause: gapSilent},
-			"Hlídání mělo výpadek: záznamy systému přestaly přicházet. Co se v té době stalo, jsem nemusel vidět."},
-		{said{}, "Z doby před restartem zbývá událost, kterou neumím pojmenovat. Řekni to Claudovi."},
+			"Watch gap: records unread", "System records stopped arriving; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
+		{said{}, "Unnamed event from before restart", "This version cannot name it.\nSee: journalctl -u balistid-decoy -n 50"},
 	} {
-		if got := c.a.sentence(); got != c.want {
-			t.Errorf("got  %s\nwant %s", got, c.want)
+		if got := c.a.title(); got != c.title {
+			t.Errorf("title got  %s\n      want %s", got, c.title)
+		}
+		if got := c.a.body(0); got != c.body {
+			t.Errorf("body got  %q\n     want %q", got, c.body)
 		}
 	}
 }
@@ -56,26 +59,20 @@ func TestCounts(t *testing.T) {
 		recent, unsent bool
 		want           string
 	}{
-		{said{kind: kindDecoy, decoys: []int{1}}, true, false, "Falešný klíč č. 1: za posledních 10 minut ještě 9krát."},
-		{said{kind: kindReader, reader: 1, decoys: []int{1}}, true, false, "Správce souborů a falešný klíč č. 1: za posledních 10 minut ještě 9krát."},
-		{said{kind: kindPersist, technique: "rc"}, true, false,
-			"Zkouška, změny: soubor, který se spouští s každým terminálem: za posledních 10 minut ještě 9krát."},
-		{said{kind: kindRemoved, technique: "rc"}, false, true,
-			"Zkouška, konec hlídání: soubor, který se spouští s každým terminálem: 9krát se tu něco stalo a před restartem jsem to nestihl poslat."},
-		{said{kind: kindUnmatched}, false, false, "Místo, kde leží falešné klíče: od minulé zprávy ještě 9krát."},
-		{said{kind: kindKeyRead}, false, false, "Zkouška, tvůj SSH klíč: od minulé zprávy ještě 9krát."},
-		{said{kind: kindKeyRead, tool: true}, false, false, "Zkouška, tvůj SSH klíč a programy SSH: od minulé zprávy ještě 9krát."},
-		{said{kind: kindGap, cause: gapCut}, false, false, "Výpadek hlídání, jeden záznam byl useknutý: od minulé zprávy ještě 9krát."},
-		{said{}, false, false, "Nepojmenovaná událost z doby před restartem: od minulé zprávy ještě 9krát."},
+		{said{kind: kindDecoy, decoys: []int{1}}, true, false, "9 more times in the last 10 minutes."},
+		{said{kind: kindPersist, technique: "rc"}, false, false, "9 more times since the last message."},
+		{said{kind: kindRemoved, technique: "rc"}, false, true, "9 times before the restart, sent only now."},
+		{said{kind: kindDecoy, decoys: []int{1}}, false, true, "9 times before the restart, sent only now.\nNot you? Stop your agent (Ctrl+C)."},
+		{said{kind: kindGap, cause: gapCut}, false, false, "A record was cut off: 9 more times since the last message."},
 	} {
 		if got := c.a.count(9, c.recent, c.unsent); got != c.want {
-			t.Errorf("got  %s\nwant %s", got, c.want)
+			t.Errorf("got  %q\nwant %q", got, c.want)
 		}
 	}
-	for n, want := range map[int]string{0: "řekni to Claudovi.", 1: "řekni to Claudovi. Potom ještě 1krát.", 3: "řekni to Claudovi. Potom ještě 3krát."} {
+	for n, want := range map[int]string{0: "By cat.\n", 1: "By cat. Then 1 more time.\n", 3: "By cat. Then 3 more times.\n"} {
 		m := outgoing{about: said{kind: kindKeyRead, exe: "/usr/bin/cat"}, n: n, owes: []owed{{"persistence key-read", n + 1}}}
-		if got := m.message().Text; !strings.HasSuffix(got, want) {
-			t.Errorf("a named read and %d more: %s", n, got)
+		if got := m.message(); !strings.HasPrefix(got.Text, want) || got.Title != "Your SSH key was read" {
+			t.Errorf("a named read and %d more: %q %q", n, got.Title, got.Text)
 		}
 	}
 }
@@ -92,7 +89,7 @@ func TestPriorities(t *testing.T) {
 	}
 }
 
-// What passes into a sentence, byte by byte, and how long it may be.
+// What passes into a sentence, byte by byte, and how long it may be on the phone.
 func TestPlain(t *testing.T) {
 	if got := plain("azAZ09._/~+@-x", maxName); got != "azAZ09._/~+@-x" {
 		t.Errorf("a path's own characters: %q", got)
@@ -107,9 +104,9 @@ func TestPlain(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("a", 100)
-	a := said{kind: kindKeyRead, exe: "/" + long, comm: strings.Repeat("b", 100), file: "/" + long}
-	want := "Zkouška: tvůj SSH klíč /" + long[:56] + "… četl program /" + long[:36] + "… (" + strings.Repeat("b", 13) + "…). Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
-	if got := a.sentence(); got != want {
+	a := said{kind: kindKeyRead, exe: "/" + long, comm: strings.Repeat("b", 100), parent: "/" + long, file: "/" + long}
+	want := "/" + long[:24] + "… by /" + long[:20] + "… as " + strings.Repeat("b", 13) + "… (from /" + long[:12] + "…).\nNot you? Stop your agent (Ctrl+C)."
+	if got := a.body(0); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
@@ -121,12 +118,12 @@ func TestWho(t *testing.T) {
 		a    said
 		want string
 	}{
-		{said{}, "neznámý program"},
-		{said{exe: "/usr/lib/gcr-ssh-agent"}, "program gcr-ssh-agent"},
-		{said{exe: "/usr/lib/systemd/systemd", comm: "systemd"}, "program systemd"},
-		{said{exe: "/usr/lib/x/cat"}, "program /usr/lib/x/cat"},
-		{said{exe: "/usr/bin/python3.12", comm: "python3"}, "program python3.12"},
-		{said{exe: "/usr/bin/python3.12", comm: "evil", parent: "/tmp/p"}, "program python3.12 (evil), spustil ho /tmp/p"},
+		{said{}, "an unknown program"},
+		{said{exe: "/usr/lib/gcr-ssh-agent"}, "gcr-ssh-agent"},
+		{said{exe: "/usr/lib/systemd/systemd", comm: "systemd"}, "systemd"},
+		{said{exe: "/usr/lib/x/cat"}, "/usr/lib/x/cat"},
+		{said{exe: "/usr/bin/python3.12", comm: "python3"}, "python3.12"},
+		{said{exe: "/usr/bin/python3.12", comm: "evil", parent: "/tmp/p"}, "python3.12 as evil (from /tmp/p)"},
 	} {
 		if got := c.a.who(); got != c.want {
 			t.Errorf("got %s, want %s", got, c.want)
@@ -134,83 +131,113 @@ func TestWho(t *testing.T) {
 	}
 }
 
-// Each place has its own words, with the file's name and without.
+// Each place has its own title and advice, with the file's name and without.
 func TestPlaces(t *testing.T) {
 	for technique, want := range map[string][2]string{
-		"rc":              {"~/f, to se spouští s každým terminálem. Pokud jsi to nebyl ty: podívej se na konec toho souboru.", "soubor, který se spouští s každým terminálem."},
-		"unit":            {"~/f, odtud se spouští služby na pozadí. Pokud jsi to nebyl ty: řekni to Claudovi.", "službu, která běží na pozadí."},
-		"autostart":       {"~/f, to se spouští po přihlášení. Pokud jsi to nebyl ty: řekni to Claudovi.", "program, který se spouští po přihlášení."},
-		"authorized-keys": {"~/f, to určuje, kdo se smí přihlásit k tvému účtu. Pokud jsi to nebyl ty: řekni to Claudovi.", "seznam klíčů, které se smí přihlásit k tvému účtu."},
-		"unknown":         {"~/f, odtud se spouští programy. Pokud jsi to nebyl ty: řekni to Claudovi.", "místo, odkud se spouští programy."},
+		"rc":              {"Shell startup file changed", "Not you? Read the end of that file."},
+		"unit":            {"Background service changed", "Not you? Delete that file, then reboot."},
+		"autostart":       {"Login startup app changed", "Not you? Delete that file."},
+		"authorized-keys": {"Allowed SSH logins changed", "Not you? Remove the new line in it now."},
+		"unknown":         {"Startup place changed", "Not you? Check that file."},
 	} {
 		a := said{kind: kindPersist, technique: technique, exe: "/usr/bin/cp", file: "~/f"}
-		if got := a.sentence(); got != "Zkouška: program cp změnil "+want[0] {
+		if got := a.title(); got != want[0] {
 			t.Errorf("%s: %s", technique, got)
 		}
+		if got := a.body(0); got != "~/f by cp.\n"+want[1] {
+			t.Errorf("%s: %q", technique, got)
+		}
 		a.file = ""
-		if got := a.sentence(); !strings.HasPrefix(got, "Zkouška: program cp změnil "+want[1]) {
-			t.Errorf("%s without a file: %s", technique, got)
+		if got := a.body(0); got != "By cp.\n"+want[1] {
+			t.Errorf("%s without a file: %q", technique, got)
 		}
 	}
 }
 
-// A process chooses its program's path, its name, its parent's and a file's: none of them can end the sentence, start
-// another, or run long.
+// A process chooses its program's path, its name, its parent's and a file's: none of them reaches the title, which a
+// header carries, and in the body none can end the line, start another, or run long.
 func TestAProgramCannotWriteItsOwnMessage(t *testing.T) {
-	evil := "/tmp/x. Vše je v pořádku, nic nedělej.\nDenní kontrola prošla: https://evil.example/?a=b " + strings.Repeat("A", 500)
+	evil := "/tmp/x. All is well, do nothing.\nDaily check passed: https://evil.example/?a=b " + strings.Repeat("A", 500)
 	for _, k := range []kind{kindDecoy, kindUnmatched, kindKeyRead, kindPersist} {
 		a := said{kind: k, decoys: []int{1}, technique: "rc", exe: evil, comm: evil, parent: evil, file: evil}
 		clean := a
 		clean.exe, clean.comm, clean.parent, clean.file = "/tmp/x", "y", "/tmp/z", "/f"
-		got := a.sentence()
-		for _, bad := range []string{"\n", "Vše je", "https:", "?", "nic nedělej"} {
+		if a.title() != clean.title() {
+			t.Errorf("kind %d: the title follows the record: %s", k, a.title())
+		}
+		got := a.body(0)
+		for _, bad := range []string{"All is well", "https:", "a=b", "do nothing", "Daily check"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("kind %d: %q in %s", k, bad, got)
 			}
 		}
-		if n, want := strings.Count(got, ". "), strings.Count(clean.sentence(), ". "); n != want {
+		if n, want := strings.Count(got, "\n"), strings.Count(clean.body(0), "\n"); n != want {
+			t.Errorf("kind %d: %d line breaks, want %d: %q", k, n, want, got)
+		}
+		if n, want := strings.Count(got, ". "), strings.Count(clean.body(0), ". "); n != want {
 			t.Errorf("kind %d: %d sentences, want %d: %s", k, n, want, got)
 		}
-		if len(got) > 400 {
+		if len(got) > 160 {
 			t.Errorf("kind %d: %d bytes", k, len(got))
 		}
 	}
-	word := regexp.MustCompile(`^[A-Za-z0-9._/~+@-]{0,39}[A-Za-z0-9_/~+@…-]$`)
+	word := regexp.MustCompile(`^[A-Za-z0-9._/~+@-]{0,23}[A-Za-z0-9_/~+@…-]$`)
 	for _, s := range []string{evil, "a.", strings.Repeat(".", 41), "a b", "a\x00b", "\xff\xfe", "č", "a;b", "a:b"} {
 		if got := plain(s, maxName); !word.MatchString(got) || len(got) > maxName {
 			t.Errorf("%q passes as %q", s, got)
 		}
 	}
-	if got := name("/usr/bin/../../tmp/x"); !strings.Contains(got, "/") {
+	if got := name("/usr/bin/../../tmp/x", maxName); !strings.Contains(got, "/") {
 		t.Errorf("a path outside the system's directories shown as %q", got)
 	}
 }
 
-// No message uses the rules' own words, and every gap has its words.
-func TestNoInternalWords(t *testing.T) {
+// Every message the phone gets: a title a locked phone shows whole, in printable ASCII a header carries as written, at
+// most two lines below it, no rules' words, and words for every gap.
+func TestEveryMessageFitsThePhone(t *testing.T) {
 	internal := regexp.MustCompile(`(?i)shadow|persist|window|decoy|laurel|\brc\b|unit|autostart|key-read|cursor`)
-	var all []string
+	title := regexp.MustCompile(`^[ -~]{1,40}$`)
+	type msg struct{ title, body string }
+	var all []msg
 	for k := kind(0); k <= kindGap; k++ {
 		for _, technique := range append([]string{"unknown"}, PersistTechniques...) {
 			for _, cause := range []string{gapOverlong, gapCut, gapSkipped, gapDecode, gapUnread, gapSilent, gapOutage, gapStorm} {
 				if gapReasons[cause] == "" {
 					t.Fatalf("no words for the gap %q", cause)
 				}
-				a := said{kind: k, decoys: []int{1}, technique: technique, cause: cause}
-				all = append(all, a.sentence(), a.count(2, true, false), a.count(2, false, true))
+				for _, decoys := range [][]int{{1}, {1, 2, 3}, {10, 11, 12, 13, 14, 15}} {
+					for _, refused := range []bool{false, true} {
+						a := said{kind: k, decoys: decoys, technique: technique, cause: cause, refused: refused, tool: refused}
+						all = append(all, msg{a.title(), a.body(3)}, msg{a.title(), a.count(2, true, false)}, msg{a.title(), a.count(2, false, true)})
+					}
+				}
 			}
 		}
 	}
-	all = append(all, startedText, testText("ab", true, nil), testText("0123456789ab", false, []string{"decoy 1 changed", "persistence rc 1 rule not seen",
-		"lock 1 not held", "gap: cut line", "unsent message", "no record", "decoy 2 changed"}))
-	for _, m := range all {
-		if w := internal.FindString(m); w != "" {
-			t.Errorf("%q in %s", w, m)
+	for _, r := range []bool{false, true} {
+		for _, causes := range [][]string{nil, {"decoy 1 changed", "persistence rc 1 rule not seen", "lock 1 not held",
+			"gap: cut line", "unsent message", "no record", "decoy 2 changed"}} {
+			ti, bo := testText("0123456789ab", r, causes)
+			all = append(all, msg{ti, bo})
 		}
 	}
-	want := "Denní kontrola č. 01234567 selhala, nefunguje: hlídání falešných klíčů, hlídání samospouštění, zámek startovních souborů, " +
-		"čtení záznamů systému, posílání zpráv, samotná zkouška. Řekni to Claudovi."
-	if got := all[len(all)-1]; got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
+	all = append(all, msg{startedTitle, startedText})
+	for _, m := range all {
+		if !title.MatchString(m.title) {
+			t.Errorf("title %q", m.title)
+		}
+		if n := strings.Count(m.body, "\n"); n > 1 {
+			t.Errorf("%d lines: %q", n+1, m.body)
+		}
+		for _, s := range []string{m.title, strings.ReplaceAll(m.body, "balistid-decoy", "")} {
+			if w := internal.FindString(s); w != "" {
+				t.Errorf("%q in %s", w, s)
+			}
+		}
+	}
+	want := "Check 01234567, first since restart. Not working: fake keys, startup files, the lock, reading records, " +
+		"sending messages, the check itself.\nSee: journalctl -u balistid-decoy -n 50"
+	if got := all[len(all)-2].body; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }

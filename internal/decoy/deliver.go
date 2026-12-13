@@ -28,8 +28,9 @@ type outgoing struct {
 	count          bool // it names no occurrence, only n
 	recent, unsent bool
 	owes           []owed
-	event, text    string // a message of the service itself, which no window owes
-	verdict        bool   // the daily test's: not sent before a stop, it fails the next one
+	event, title   string // a message of the service itself, which no window owes
+	text           string
+	verdict        bool // the daily test's: not sent before a stop, it fails the next one
 	prio           Priority
 	queued         time.Time
 	done           []func(ok bool)
@@ -41,7 +42,7 @@ type outgoing struct {
 // sentence.
 func (m *outgoing) message() Message {
 	if m.event != "" {
-		return Message{Event: m.event, Text: m.text, Priority: m.prio}
+		return Message{Event: m.event, Title: m.title, Text: m.text, Priority: m.prio}
 	}
 	events := make([]string, len(m.owes))
 	for i, o := range m.owes {
@@ -49,12 +50,9 @@ func (m *outgoing) message() Message {
 	}
 	text := m.about.count(m.n, m.recent, m.unsent)
 	if !m.count {
-		text = m.about.sentence()
-		if m.n > 0 {
-			text += fmt.Sprintf(" Potom ještě %dkrát.", m.n)
-		}
+		text = m.about.body(m.n)
 	}
-	return Message{Event: strings.Join(events, ", "), Text: text, Priority: m.prio}
+	return Message{Event: strings.Join(events, ", "), Title: m.about.title(), Text: text, Priority: m.prio}
 }
 
 func (m *outgoing) eventOf(label string) string {

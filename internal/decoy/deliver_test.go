@@ -117,7 +117,7 @@ func TestSSHsOwnReadsDoNotSilenceAnothersRead(t *testing.T) {
 	}
 	w := newUnit(t) // an agent that runs on after its package was upgraded
 	w.record(t, persistRec("key-read", "/usr/bin/ssh-agent (deleted)", ""))
-	if w.out.last.Priority != PriorityDefault || !strings.Contains(w.out.last.Text, " program ssh-agent.") {
+	if w.out.last.Priority != PriorityDefault || !strings.HasPrefix(w.out.last.Text, "By ssh-agent.\n") {
 		t.Fatalf("an upgraded ssh-agent: %+v", w.out.last)
 	}
 	u.record(t, persistRec("key-read", "/usr/bin/cat", "/usr/bin/bash"))
@@ -154,7 +154,7 @@ func TestAWalkIsOneMessage(t *testing.T) {
 	read(1, "/usr/bin/rg", 9)
 	read(0, "/usr/bin/rg", 9)
 	u.deliver(t)
-	if got := u.out.last.Text; !strings.HasPrefix(got, "Na falešné klíče č. 1 a 2 sáhl program rg.") {
+	if got := u.out.last.Text; !strings.HasPrefix(got, "By rg.") || u.out.last.Title != "Fake keys 1 and 2 were read" {
 		t.Fatalf("a walk reads %s", got)
 	}
 	u.out.take()
@@ -290,7 +290,7 @@ func TestTheLoudestThenTheOldestLeaves(t *testing.T) {
 		event string
 		p     Priority
 	}{{"low 1", 2}, {"default 1", 3}, {"high 1", 4}, {"low 2", 2}, {"default 2", 3}, {"high 2", 4}} {
-		u.s.say(m.event, "", m.p)
+		u.s.say(m.event, "t", "", m.p)
 	}
 	u.deliver(t)
 	if got := u.out.take(); !same(got, []string{"high 1", "high 2", "default 1", "default 2", "low 1", "low 2"}) {
@@ -298,15 +298,15 @@ func TestTheLoudestThenTheOldestLeaves(t *testing.T) {
 	}
 	s := stuck{make(chan Message, 8), make(chan Message, 8)}
 	u.s.c.Send = s
-	u.s.say("low 3", "", PriorityLow)
-	u.s.say("low 4", "", PriorityLow)
+	u.s.say("low 3", "t", "", PriorityLow)
+	u.s.say("low 4", "t", "", PriorityLow)
 	u.s.pump(ctx)
 	recv(t, s.tried, "low 3")
 	u.s.pump(ctx) // nothing louder waits: it stays under way
 	if u.s.flight.preempted || len(u.s.waiting()) != 2 || u.s.waiting()[0].event != "low 3" {
 		t.Fatalf("stopped for an equal: %+v", u.s.flight)
 	}
-	u.s.say("high 3", "", PriorityHigh)
+	u.s.say("high 3", "t", "", PriorityHigh)
 	u.s.pump(ctx)
 	u.s.landed(ctx, <-u.s.sent)
 	if u.s.fails != 0 || u.s.flight != nil || len(u.s.queue) != 3 || u.s.queue[0].event != "low 3" {
@@ -336,14 +336,14 @@ func TestAWindowsCountSaysWhatItCounts(t *testing.T) {
 	u.s.flush(u.clock.Now())
 	got := map[string]bool{}
 	for _, m := range u.s.queue {
-		got[m.message().Text] = true
+		got[m.message().Title+" | "+m.message().Text] = true
 	}
-	const more = ": za posledních 10 minut ještě 1krát."
-	for _, want := range []string{"Správce souborů a falešný klíč č. 1", "Zkouška, tvůj SSH klíč a programy SSH", "Zkouška, tvůj SSH klíč",
-		"Zkouška, změny: službu, která běží na pozadí", "Zkouška, konec hlídání: soubor, který se spouští s každým terminálem",
-		"Místo, kde leží falešné klíče", "Výpadek hlídání, jeden záznam nešel přečíst"} {
-		if !got[want+more] {
-			t.Errorf("no %q in %v", want+more, got)
+	const more = " | 1 more time in the last 10 minutes."
+	for _, want := range []string{"The file manager showed fake key 1" + more, "SSH used your key" + more, "Your SSH key was read" + more,
+		"Background service changed" + more, "Stopped watching: shell startup file" + more, "Fake keys' folder was read" + more,
+		"Watch gap: records unread | A record could not be decoded: 1 more time in the last 10 minutes."} {
+		if !got[want] {
+			t.Errorf("no %q in %v", want, got)
 		}
 	}
 	if len(got) != 7 {
@@ -359,12 +359,12 @@ func TestAnUnknownLabelIsOwedInWords(t *testing.T) {
 	u.s.flush(u.clock.Now())
 	got := map[string]Priority{}
 	for _, m := range u.s.queue {
-		got[m.message().Text] = m.prio
+		got[m.message().Title+" | "+m.message().Text] = m.prio
 	}
 	for want, p := range map[string]Priority{
-		"Výpadek hlídání, jeden záznam byl useknutý: 2krát se tu něco stalo a před restartem jsem to nestihl poslat.":  3,
-		"Nepojmenovaná událost z doby před restartem: 1krát se tu něco stalo a před restartem jsem to nestihl poslat.": 3,
-		"Nepojmenovaná událost z doby před restartem: od minulé zprávy ještě 3krát.":                                   2,
+		"Watch gap: records unread | A record was cut off: 2 times before the restart, sent only now.": 3,
+		"Unnamed event from before restart | 1 time before the restart, sent only now.":                3,
+		"Unnamed event from before restart | 3 more times since the last message.":                     2,
 	} {
 		if got[want] != p {
 			t.Errorf("%q at %d in %v", want, got[want], got)
@@ -432,7 +432,7 @@ func TestTheCursorCountsWhatWaits(t *testing.T) {
 	if c := cursorNow(t, dir); c.Held["persistence key-read"] != 2 || !slices.Equal(c.Unsent, []string{"persistence key-read"}) {
 		t.Fatalf("kept %+v", c)
 	}
-	u.s.say("started", startedText, PriorityLow)
+	u.s.say("started", startedTitle, startedText, PriorityLow)
 	u.s.keep(ctx, nil, &cursor{SchemaVersion: cursorSchema})
 	if c := cursorNow(t, dir); c.Failed {
 		t.Fatalf("a waiting start, which the next start tells: %+v", c)
@@ -447,16 +447,16 @@ func TestAFullQueueGivesUpTheQuietest(t *testing.T) {
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	lost := 0
-	u.s.say("loud", "", PriorityHigh)
+	u.s.say("loud", "t", "", PriorityHigh)
 	const most = 64
 	for i := range most {
-		u.s.say(fmt.Sprintf("quiet %d", i), "", PriorityLow, func(ok bool) {
+		u.s.say(fmt.Sprintf("quiet %d", i), "t", "", PriorityLow, func(ok bool) {
 			if !ok {
 				lost = i
 			}
 		})
 	}
-	u.s.say("the newest is loud", "", PriorityDefault)
+	u.s.say("the newest is loud", "t", "", PriorityDefault)
 	u.s.pump(t.Context())
 	if len(u.s.queue) != most-1 || u.s.flight.event != "loud" || u.s.queue[most-2].event != "the newest is loud" || lost != most-2 || u.s.fails != 2 {
 		t.Fatalf("%d waiting behind %q, the oldest lost %d, %d fails", len(u.s.queue), u.s.flight.event, lost, u.s.fails)
@@ -509,8 +509,8 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 	stop = runWith(t, f, clk, s, dir)
 	defer stop()
 	m := recv(t, s.loud, "the alert after the restart")
-	want := "Falešný klíč č. 1: 1krát se tu něco stalo a před restartem jsem to nestihl poslat. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
-	if m.Event != "decoy 1 touched 1 more time" || m.Text != want {
+	want := "1 time before the restart, sent only now.\nNot you? Stop your agent (Ctrl+C)."
+	if m.Event != "decoy 1 touched 1 more time" || m.Title != "Fake key 1 was read" || m.Text != want {
 		t.Fatalf("after the restart %+v", m)
 	}
 }
@@ -527,7 +527,7 @@ func TestAHeldCountStaysQuietAfterARestart(t *testing.T) {
 	v.s.owe(cursorNow(t, dir))
 	v.tick(t)
 	if got := v.out.take(); !same(got, []string{"decoy 1 touched 1 more time"}) || v.out.last.Priority != PriorityLow ||
-		v.out.last.Text != "Falešný klíč č. 1: od minulé zprávy ještě 1krát." {
+		v.out.last.Title != "Fake key 1 was read" || v.out.last.Text != "1 more time since the last message." {
 		t.Fatalf("got %q, %+v", got, v.out.last)
 	}
 }
@@ -583,7 +583,7 @@ func TestLanded(t *testing.T) {
 		u := newUnit(t)
 		h := holder{make(chan context.Context, 1), make(chan error, 1)}
 		u.s.c.Send = h
-		u.s.say("x", "", PriorityLow)
+		u.s.say("x", "t", "", PriorityLow)
 		u.s.pump(t.Context())
 		sctx := <-h.ctx
 		u.s.flight.preempted = c.preempted
@@ -605,7 +605,7 @@ func TestStopEndsTheSendUnderWay(t *testing.T) {
 	u := newUnit(t)
 	d := make(deaf, 1)
 	u.s.c.Send = d
-	u.s.say("x", "", PriorityLow)
+	u.s.say("x", "t", "", PriorityLow)
 	u.s.pump(t.Context())
 	recv(t, d, "x")
 	u.s.stop(t.Context())
@@ -621,7 +621,7 @@ func TestAWindowInside(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)}))
 	defer slog.SetDefault(prev)
-	for late, want := range map[time.Duration]string{0: "za posledních 10 minut", wantSpacing - 1: "za posledních 10 minut", wantSpacing: "od minulé zprávy"} {
+	for late, want := range map[time.Duration]string{0: "in the last 10 minutes", wantSpacing - 1: "in the last 10 minutes", wantSpacing: "since the last message"} {
 		u := newUnit(t)
 		for _, exe := range []string{"/tmp/a", "/tmp/a", "/tmp/b"} {
 			u.record(t, persistRec("key-read", exe, ""))
@@ -631,7 +631,7 @@ func TestAWindowInside(t *testing.T) {
 		}
 		u.clock.add(wantSpacing + late)
 		u.tick(t)
-		if got := u.out.last.Text; got != "Zkouška, tvůj SSH klíč: "+want+" ještě 1krát." {
+		if got := u.out.last.Text; got != "1 more time "+want+"." {
 			t.Errorf("%s late: %s", late, got)
 		}
 	}
@@ -732,8 +732,8 @@ func TestAFailedNameFreesItsOwn(t *testing.T) {
 func TestAStopSendsWhatWaits(t *testing.T) {
 	u := newUnit(t)
 	u.s.c.Drain = time.Minute
-	u.s.say("quiet", "", PriorityLow)
-	u.s.say("loud", "", PriorityHigh)
+	u.s.say("quiet", "t", "", PriorityLow)
+	u.s.say("loud", "t", "", PriorityHigh)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	u.s.stop(ctx)
@@ -742,7 +742,7 @@ func TestAStopSendsWhatWaits(t *testing.T) {
 	}
 	d := make(deaf, 8) // and no longer than that
 	u.s.c.Send, u.s.c.Drain = d, 20*time.Millisecond
-	u.s.say("x", "", PriorityLow)
+	u.s.say("x", "t", "", PriorityLow)
 	u.s.stop(ctx)
 	if len(u.s.queue) != 1 || u.s.flight != nil || u.s.fails != 0 {
 		t.Fatalf("%d waiting, %d fails", len(u.s.queue), u.s.fails)
@@ -766,7 +766,7 @@ func TestAResultNotSentFailsTheNextTest(t *testing.T) {
 		if got := v.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "test failed ") || !strings.Contains(got[0], " unsent message") {
 			t.Errorf("%s: the next test: %q", name, got)
 		}
-		if want := "nefunguje: posílání zpráv. Řekni to Claudovi."; !strings.HasSuffix(v.out.last.Text, want) || v.out.last.Priority != PriorityDefault {
+		if want := "Not working: sending messages.\nSee: journalctl -u balistid-decoy -n 50"; !strings.HasSuffix(v.out.last.Text, want) || v.out.last.Priority != PriorityDefault {
 			t.Errorf("%s: %+v", name, v.out.last)
 		}
 	}
@@ -814,7 +814,7 @@ func TestAnAlertLeavesDuringALongPoll(t *testing.T) {
 	s := stuck{make(chan Message, 8), make(chan Message, 8)}
 	u.s.c.Send = s
 	ctx := t.Context()
-	u.s.say("started", "", PriorityLow)
+	u.s.say("started", "t", "", PriorityLow)
 	u.s.pump(ctx)
 	recv(t, s.tried, "the start")
 	u.s.record(ctx, []byte(opened(t, u.f.st.Decoys[0].Path, "x")))
@@ -839,18 +839,18 @@ func TestAnAlertLeavesDuringALongPoll(t *testing.T) {
 	slog.SetDefault(slog.New(ctxCheck{slog.NewJSONHandler(&logs, nil)})) // it catches a lost context
 	defer slog.SetDefault(prev)
 	for i := range 100 {
-		u.s.say(fmt.Sprint(i), "", PriorityLow)
+		u.s.say(fmt.Sprint(i), "t", "", PriorityLow)
 		u.s.between(ctx)
 		if len(u.s.queue) > 64 {
 			t.Fatalf("%d waiting", len(u.s.queue))
 		}
 	}
 	for u.s.flight != nil && len(u.s.queue) < 64 {
-		u.s.say("x", "", PriorityLow)
+		u.s.say("x", "t", "", PriorityLow)
 	}
 	if u.s.flight == nil {
 		u.s.pump(ctx)
-		u.s.say("x", "", PriorityLow)
+		u.s.say("x", "t", "", PriorityLow)
 	}
 	u.s.flight.preempted = true // put back over a full queue
 	u.s.flight.cancel()
@@ -868,7 +868,7 @@ func TestEveryStepNamesThePriority(t *testing.T) {
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.s.c.Send = make(deaf, 1)
-	u.s.say("x", "", PriorityDefault)
+	u.s.say("x", "t", "", PriorityDefault)
 	u.s.pump(t.Context())
 	u.s.stop(t.Context())
 	for _, msg := range []string{"waits again", "not sent before the stop"} {
@@ -885,7 +885,7 @@ func TestEveryStepNamesThePriority(t *testing.T) {
 func TestAFullQueueKeepsTheOldest(t *testing.T) {
 	u := newUnit(t)
 	for i := range 65 {
-		u.s.say(fmt.Sprint(i), "", PriorityLow)
+		u.s.say(fmt.Sprint(i), "t", "", PriorityLow)
 	}
 	u.s.trim(t.Context())
 	if n := len(u.s.queue); n != 64 || u.s.queue[0].event != "0" || u.s.queue[63].event != "63" {
@@ -911,8 +911,8 @@ func TestEachNamedMessageOpensAWindow(t *testing.T) {
 func TestAnUnmatchedRecordRings(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, byExe(rec(auditKey, "x", 99, superDev, "x"), "/tmp/x"))
-	want := "Na místo, kde leží falešné klíče, sáhl program /tmp/x, ale nepoznám, na který. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
-	if u.out.last.Text != want || u.out.last.Priority != PriorityHigh {
+	want := "By /tmp/x; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."
+	if u.out.last.Text != want || u.out.last.Title != "Fake keys' folder was read" || u.out.last.Priority != PriorityHigh {
 		t.Fatalf("%+v", u.out.last)
 	}
 }
@@ -925,10 +925,10 @@ func TestAMessagePutBackKeepsTheCap(t *testing.T) {
 	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.s.c.Send = make(deaf, 1)
-	u.s.say("first", "", PriorityLow)
+	u.s.say("first", "t", "", PriorityLow)
 	u.s.pump(t.Context())
 	for range 64 {
-		u.s.say("x", "", PriorityLow)
+		u.s.say("x", "t", "", PriorityLow)
 	}
 	u.s.flight.preempted = true
 	u.s.flight.cancel()
@@ -1045,7 +1045,7 @@ func TestAFailureOutlivesAWaitingStart(t *testing.T) {
 	for fails, want := range map[int]bool{0: false, 1: true} {
 		u := newUnit(t)
 		u.s.c.Cursor, u.s.fails = t.TempDir(), fails
-		u.s.say("started", "", PriorityLow)
+		u.s.say("started", "t", "", PriorityLow)
 		u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
 		if got := cursorNow(t, u.s.c.Cursor).Failed; got != want {
 			t.Errorf("%d failed: the cursor says %v", fails, got)
