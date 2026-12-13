@@ -431,6 +431,10 @@ func TestATreesDeviceFromBeforeTheIDStillCounts(t *testing.T) {
 			t.Errorf("%s: %q", label, got)
 		}
 	}
+	legacy := PersistTarget{Dev: 7, Ino: 9}
+	if !legacy.SameTree(0, 7, 9) || legacy.SameTree(0, 7, 8) || (PersistTarget{Ino: 9}).SameTree(0, 0, 9) {
+		t.Error("a device and inode are both the identity, and no device is none")
+	}
 	f := newFixture(t)
 	f.st.Persist = []PersistTarget{{Path: tree, Technique: "unit", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
 	if _, err := decodeState(mustJSON(t, f.st)); err != nil {
