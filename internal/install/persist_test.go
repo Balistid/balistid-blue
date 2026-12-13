@@ -405,7 +405,8 @@ func TestATreesIdentityOpensNothingButADirectory(t *testing.T) {
 	must(t, err)
 	defer home.Close() //nolint:errcheck // read only
 	must(t, os.Mkdir(filepath.Join(dir, "tree"), 0o700))
-	if fs, ino, err := treeAt(home, "tree"); err != nil || fs == 0 || ino != lstat(t, filepath.Join(dir, "tree")).Ino {
+	if fs, dev, ino, err := treeAt(home, "tree"); err != nil || fs == 0 || dev != lstat(t, filepath.Join(dir, "tree")).Dev ||
+		ino != lstat(t, filepath.Join(dir, "tree")).Ino {
 		t.Fatalf("a directory: %x:%d, %v", fs, ino, err)
 	}
 	must(t, unix.Mkfifo(filepath.Join(dir, "fifo"), 0o600))
@@ -413,7 +414,7 @@ func TestATreesIdentityOpensNothingButADirectory(t *testing.T) {
 	must(t, os.Symlink("tree", filepath.Join(dir, "link")))
 	for _, name := range []string{"fifo", "file", "link"} {
 		done := make(chan error, 1)
-		go func() { _, _, err := treeAt(home, name); done <- err }()
+		go func() { _, _, _, err := treeAt(home, name); done <- err }()
 		select {
 		case err := <-done:
 			if err == nil {
@@ -549,5 +550,32 @@ func TestALinkedTreeIsRefused(t *testing.T) {
 	err := h.installDecoys(t, s)
 	if err == nil || !strings.Contains(err.Error(), "watched directory ~/.config/autostart is a link or not a directory: as the user, move it aside") {
 		t.Fatalf("a linked tree: %v", err)
+	}
+}
+
+// A state of #383 recorded a tree's device, not its file system id: the reinstall compares the device once, refuses a
+// tree that is not that one, and records the id in its place (Codex on #387, MED 2).
+func TestAStateWithATreesDeviceIsMigrated(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	legacy := func(dev uint64) {
+		editState(t, h, s, func(st *decoy.State) {
+			for i, p := range st.Persist {
+				if p.Kind == "dir" {
+					st.Persist[i].FS, st.Persist[i].Dev = 0, lstat(t, filepath.Join(h.cfg.Root, p.Path)).Dev+dev
+				}
+			}
+		})
+	}
+	legacy(1) // another device: another tree
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "is not the one installed") {
+		t.Fatalf("another device: %v", err)
+	}
+	legacy(0)
+	must(t, h.installDecoys(t, s))
+	for _, p := range installedState(t, h, s).Persist {
+		if p.Kind == "dir" && (p.FS == 0 || p.Dev != 0) {
+			t.Fatalf("%s: fs %x, dev %d after the migration", p.Path, p.FS, p.Dev)
+		}
 	}
 }

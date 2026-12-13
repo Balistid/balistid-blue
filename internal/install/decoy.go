@@ -193,7 +193,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	for _, w := range p.wasTrees { // a tree swapped since the install would be blessed: the maintainer looks first
 		i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
-		if w.Ino != 0 && i >= 0 && (p.targets[i].FS != w.FS || p.targets[i].Ino != w.Ino) {
+		if w.Ino != 0 && i >= 0 && !w.SameTree(p.targets[i].FS, p.targets[i].Dev, p.targets[i].Ino) {
 			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, %s; then install again",
 				strings.TrimPrefix(w.Path, acct.Home+"/"), forgetTree(w.Path))
 		}
@@ -201,6 +201,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	// A tree's rule hangs on what its path named at boot: restarting suffices only for a tree the installed state
 	// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
 	// or by hand, recorded nothing the boot saw.
+	for i := range p.targets { // a state before FS was compared by its device above; the state records FS alone
+		p.targets[i].Dev = 0
+	}
 	// The loop above refused every recorded identity that is not the tree's.
 	newTree := !stateBefore(host, boot) // a first install has no state
 	for _, t := range p.targets {
@@ -663,14 +666,14 @@ func identify(home *os.Root, abs string, targets []decoy.PersistTarget) error {
 			continue
 		}
 		rel := strings.TrimPrefix(t.Path, abs+"/")
-		fs, ino, err := treeAt(home, rel)
+		fs, dev, ino, err := treeAt(home, rel)
 		switch {
 		case err != nil:
 			return fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
 		case fs == 0 || ino == 0:
 			return fmt.Errorf("watched directory ~/%s: its file system gives no id or inode, so no swap of it could be told", rel)
 		}
-		targets[i].FS, targets[i].Ino = fs, ino
+		targets[i].FS, targets[i].Dev, targets[i].Ino = fs, dev, ino // Dev only to compare with a state before FS
 	}
 	return nil
 }
@@ -679,21 +682,25 @@ func identify(home *os.Root, abs string, targets []decoy.PersistTarget) error {
 // file or link put there after treesReady's stat is refused, never waited on (Codex HIGH 4 on 5b20ceb). os.Root
 // follows a last link inside the root whatever O_NOFOLLOW says (go1.27), so the root opens the parent and openat the
 // name.
-func treeAt(home *os.Root, rel string) (fs, ino uint64, err error) {
+func treeAt(home *os.Root, rel string) (fs, dev, ino uint64, err error) {
 	parent, err := home.OpenFile(path.Dir(rel), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return 0, 0, fmt.Errorf("open: %w", err)
+		return 0, 0, 0, fmt.Errorf("open: %w", err)
 	}
 	defer parent.Close() //nolint:errcheck // O_PATH, nothing to flush
 	fd, err := unix.Openat(int(parent.Fd()), path.Base(rel), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return 0, 0, fmt.Errorf("open: %w", err)
+		return 0, 0, 0, fmt.Errorf("open: %w", err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
 	if fs, ino, err = decoy.TreeID(fd); err != nil {
-		return 0, 0, fmt.Errorf("identity: %w", err)
+		return 0, 0, 0, fmt.Errorf("identity: %w", err)
 	}
-	return fs, ino, nil
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, 0, 0, fmt.Errorf("fstat: %w", err)
+	}
+	return fs, st.Dev, ino, nil
 }
 
 // forgetTree is root's command that drops a tree's identity from the installed state, so the next install records
@@ -701,7 +708,7 @@ func treeAt(home *os.Root, rel string) (fs, ino uint64, err error) {
 // state whole (Codex MED 6 on 5b20ceb).
 func forgetTree(abs string) string {
 	s := "/" + decoyState
-	return fmt.Sprintf("jq '(.persist[] | select(.path == %q)) |= del(.fs, .ino)' %s > %s.new && chown --reference=%s %s.new && "+
+	return fmt.Sprintf("jq '(.persist[] | select(.path == %q)) |= del(.fs, .ino, .dev)' %s > %s.new && chown --reference=%s %s.new && "+
 		"chmod --reference=%s %s.new && mv -f %s.new %s", abs, s, s, s, s, s, s, s, s)
 }
 

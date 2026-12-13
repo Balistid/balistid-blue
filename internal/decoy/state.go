@@ -74,6 +74,18 @@ type PersistTarget struct {
 	// a file or key.
 	FS  uint64 `json:"fs,omitempty"`
 	Ino uint64 `json:"ino,omitempty"`
+	// Dev is the device a state of #383, before FS, recorded in its place: compared once, then the install records FS
+	// (Codex on #387, MED 2). Zero in every state written since.
+	Dev uint64 `json:"dev,omitempty"`
+}
+
+// SameTree is whether a tree of file system fs, device dev and inode ino is the one t records: by FS when t has it,
+// else by the device a state before FS recorded.
+func (t PersistTarget) SameTree(fs, dev, ino uint64) bool {
+	if t.FS != 0 {
+		return fs == t.FS && ino == t.Ino
+	}
+	return t.Dev != 0 && dev == t.Dev && ino == t.Ino
 }
 
 // maxPersistTargets bounds the targets: eight startup files, four directories services start from, autostart, authorized_keys, keys.
@@ -155,7 +167,7 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
 		case t.Kind != "dir" && t.Ino != 0:
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: an identity on a file", i)
-		case (t.FS == 0) != (t.Ino == 0):
+		case (t.FS == 0 && t.Dev == 0) != (t.Ino == 0) || t.FS != 0 && t.Dev != 0:
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: half an identity", i)
 		}
 		paths[t.Path] = true
