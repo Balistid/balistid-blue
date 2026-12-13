@@ -172,26 +172,27 @@ func TestALockAStoppedRunNeverSetAsksForAReboot(t *testing.T) {
 	}
 }
 
-// A lock set in this boot may still be open for writing, whichever run set it: a repeat install in the same boot asks
-// for a reboot again, as its state now names the lock (Codex HIGH 2 on 5b20ceb). After a reboot, a restart suffices.
+// A lock set in this boot may still be open for writing, whoever set it: an install whose state is from before boot
+// asks for a reboot when a lock's ctime is not (Codex HIGH 2 on 5b20ceb), here tmpfiles run by hand on the lock list.
+// Every run in the same boot after one that wrote the state asks for one anyway. After a reboot, a restart suffices.
 func TestALockSetThisBootAsksForARebootOnEveryRun(t *testing.T) {
 	h, s := newDecoyHost(t)
+	zshrc := strings.TrimPrefix(fakeHome, "/") + "/.zshrc"
+	h.put(t, zshrc, []byte("x\n"), 0o644)
 	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.profile", []byte("x\n"), 0o644) // an old lock after the new one
 	must(t, h.installDecoys(t, s))
 	time.Sleep(20 * time.Millisecond)
 	boot := time.Now()
 	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
 	time.Sleep(20 * time.Millisecond)
-	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o644)
+	must(t, os.Chmod(filepath.Join(h.cfg.Root, zshrc), 0o600)) // its attribute set again since boot: the ctime moves
 	must(t, h.installDecoys(t, s))
 	if s.rulesLoaded {
-		t.Fatal("a file locked only now, and no reboot asked for")
+		t.Fatal("a lock set in this boot, and no reboot asked for")
 	}
-	old := boot.Add(-time.Hour) // the state as if written before boot: only the lock's own time tells
-	must(t, os.Chtimes(filepath.Join(h.cfg.Root, decoyState), old, old))
 	must(t, h.installDecoys(t, s))
 	if s.rulesLoaded {
-		t.Fatal("a lock the run before set in this boot, and no reboot asked for")
+		t.Fatal("a state the run before wrote in this boot, and no reboot asked for")
 	}
 	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil } // rebooted since
 	must(t, h.installDecoys(t, s))

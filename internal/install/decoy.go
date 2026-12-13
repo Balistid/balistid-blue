@@ -171,11 +171,16 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	for _, l := range links { // a key's name is no decoy's, so it may show, quoted as ASCII
 		notice(fmt.Sprintf("not watched: ~/.ssh/%+q is a link; a rule on a link sees no read through it", l))
 	}
-	for _, t := range p.targets { // a dotfiles manager links them: said, not refused, and the lock skips them too
-		if fi, err := home.Lstat(strings.TrimPrefix(t.Path, acct.Home+"/")); t.Kind == "path" && err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+	// A dotfiles manager links them: said, not refused, and left out of the rules, the state and the locks, so the daily
+	// test fails one that becomes a link later (critic F3 on #387).
+	p.targets = slices.DeleteFunc(p.targets, func(t decoy.PersistTarget) bool {
+		fi, err := home.Lstat(strings.TrimPrefix(t.Path, acct.Home+"/"))
+		linked := t.Kind == "path" && err == nil && fi.Mode()&fs.ModeSymlink != 0
+		if linked {
 			notice("not watched: ~" + strings.TrimPrefix(t.Path, acct.Home) + " is a link; a rule on a link sees no write through it, and it is not locked")
 		}
-	}
+		return linked
+	})
 	var boot time.Time
 	if cfg.BootTime != nil {
 		boot, _ = cfg.BootTime() // without it nothing counts as loaded
@@ -197,7 +202,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
 	// or by hand, recorded nothing the boot saw.
 	// The loop above refused every recorded identity that is not the tree's.
-	newTree := !p.keep || !stateBefore(host, boot)
+	newTree := !stateBefore(host, boot) // a first install has no state
 	for _, t := range p.targets {
 		newTree = newTree || t.Kind == "dir" && !slices.ContainsFunc(p.wasTrees, func(w decoy.PersistTarget) bool {
 			return w.Path == t.Path && w.Ino != 0
@@ -700,11 +705,15 @@ func forgetTree(abs string) string {
 		"chmod --reference=%s %s.new && mv -f %s.new %s", abs, s, s, s, s, s, s, s, s)
 }
 
-// stateBefore is whether the installed state was last written before boot, so the identities it records are ones
-// that boot's rules saw.
+// stateBefore is whether the installed state last changed before boot, so the identities it records are ones that
+// boot's rules saw: its ctime, which a copy keeping the mtime still moves (critic F5 on #387).
 func stateBefore(host *os.Root, boot time.Time) bool {
 	fi, err := host.Lstat(decoyState)
-	return err == nil && fi.ModTime().Before(boot) // a zero boot is before every file
+	if err != nil {
+		return false
+	}
+	s, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && time.Unix(s.Ctim.Sec, s.Ctim.Nsec).Before(boot) // a zero boot is before every file
 }
 
 // changedBefore is whether the file at p last changed, contents or attributes, before boot.

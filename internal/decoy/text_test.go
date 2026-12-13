@@ -2,6 +2,7 @@ package decoy
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -267,5 +268,24 @@ func TestEveryMessageFitsThePhone(t *testing.T) {
 		"sending messages, the check itself.\nSee: journalctl -u balistid-decoy -n 50"
 	if got := all[len(all)-2].body; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// One process's accesses joined in one message are blocked only if every one was (critic F4 on #387).
+func TestAJoinedMessageIsBlockedOnlyIfEveryAccessWas(t *testing.T) {
+	u := newUnit(t)
+	one := func(n int, refused bool) *outgoing {
+		return &outgoing{about: said{kind: kindDecoy, decoys: []int{n}, process: strconv.Itoa(40 + n/3), exe: "/usr/bin/cat", refused: refused},
+			prio: PriorityHigh}
+	}
+	u.s.enqueue(one(1, true))
+	u.s.enqueue(one(2, false))
+	if w := u.s.waiting(); len(w) != 1 || w[0].about.title() != "Fake keys 1 and 2 were touched" {
+		t.Fatalf("joined: %d, %q", len(w), w[0].about.title())
+	}
+	u.s.enqueue(one(3, true))
+	u.s.enqueue(one(4, true))
+	if w := u.s.waiting(); len(w) != 2 || w[1].about.title() != "Fake keys 3 and 4: access blocked" {
+		t.Fatalf("both refused: %d", len(w))
 	}
 }

@@ -386,8 +386,9 @@ func TestADecoyIsKnownByItsFileSystemID(t *testing.T) {
 	}
 }
 
-// A startup file that is a link proves nothing about what it points to, as the install says: the daily test makes no
-// proof of it, so a link-only rule never counts as coverage (Codex MED 14 on 5b20ceb).
+// A startup file that is a link proves nothing about what it points to: the install leaves one out, so one in the state
+// became a link since, and the daily test fails it rather than count a link-only rule as coverage (Codex MED 14 on
+// 5b20ceb, critic F3 on #387).
 func TestALinkedStartupFileIsNoProof(t *testing.T) {
 	u := newUnit(t)
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
@@ -402,7 +403,7 @@ func TestALinkedStartupFileIsNoProof(t *testing.T) {
 	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: profile, Technique: "rc", Kind: "path"},
 		{Path: tree, Technique: "autostart", Kind: "dir", FS: fsid, Ino: ino}}
 	proofs, causes := u.s.persistProofs("n")
-	if len(proofs) != 2 || !slices.Equal(causes, []string{"persistence autostart 3 replaced"}) {
+	if len(proofs) != 2 || !slices.Equal(causes, []string{"persistence rc 1 now a link", "persistence autostart 3 replaced"}) {
 		t.Fatalf("a linked startup file: %d proofs, causes %q", len(proofs), causes)
 	}
 	must(t, os.Remove(rc))

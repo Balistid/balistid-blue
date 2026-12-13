@@ -134,6 +134,15 @@ func TestDecoyInstallSaysALinkedStartupFileIsNotWatched(t *testing.T) {
 	if !slices.Equal(said, want) {
 		t.Fatalf("said %q", said)
 	}
+	for _, p := range installedState(t, h, s).Persist { // left out, so one that becomes a link later fails the test
+		if p.Path == fakeHome+"/.zshrc" || p.Path == fakeHome+"/.ssh/authorized_keys" {
+			t.Errorf("a linked %s is a target", p.Path)
+		}
+	}
+	if rules := string(readFile(t, h, persistRules)); strings.Contains(rules, "path="+fakeHome+"/.zshrc ") ||
+		!strings.Contains(rules, "path="+fakeHome+"/.bashrc ") {
+		t.Errorf("a linked .zshrc has a rule, or .bashrc none:\n%s", rules)
+	}
 }
 
 // A private key by a name no rule can carry stops the install: left out in silence, its reads reach no one.
@@ -362,28 +371,26 @@ func treeIdentity(t *testing.T, p string) (fs, ino uint64) {
 }
 
 // A tree moved into place keeps its birth time, so only an identity the state recorded before boot says the boot's
-// rule hangs on it: a tree adopted by clearing its identity asks for a reboot, even with the state's old time (Codex
-// HIGH 3 on 5b20ceb).
+// rule hangs on it: a tree the state has no identity for asks for a reboot, even in a state from before boot (Codex
+// HIGH 3 on 5b20ceb), as a state 5b1a55f wrote has none.
 func TestAnAdoptedTreeAsksForAReboot(t *testing.T) {
 	h, s := newDecoyHost(t)
 	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
 	must(t, os.Mkdir(tree+".old", 0o700))
 	must(t, os.Chmod(tree+".old", 0o755)) //nolint:gosec // the mode the service needs
 	must(t, h.installDecoys(t, s))
-	time.Sleep(20 * time.Millisecond)
-	boot := time.Now()
-	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
-	must(t, os.Rename(tree, tree+".gone"))
-	must(t, os.Rename(tree+".old", tree))
-	editState(t, h, s, func(st *decoy.State) { // the maintainer clears its identity, as the refusal asks
+	editState(t, h, s, func(st *decoy.State) { // the identity cleared before boot, as a state before it has none
 		for i := range st.Persist {
 			if st.Persist[i].Path == fakeHome+"/.config/environment.d" {
 				st.Persist[i].FS, st.Persist[i].Ino = 0, 0
 			}
 		}
 	})
-	old := boot.Add(-time.Hour)
-	must(t, os.Chtimes(filepath.Join(h.cfg.Root, decoyState), old, old))
+	time.Sleep(20 * time.Millisecond)
+	boot := time.Now()
+	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
+	must(t, os.Rename(tree, tree+".gone"))
+	must(t, os.Rename(tree+".old", tree))
 	must(t, h.installDecoys(t, s))
 	if s.rulesLoaded {
 		t.Fatal("a tree moved in since boot, and only a restart asked for")

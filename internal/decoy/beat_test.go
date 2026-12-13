@@ -347,3 +347,31 @@ func TestAFailedSendFreesOnlyItsOwnFailure(t *testing.T) {
 		t.Fatalf("%d messages waiting, want the two failures", n)
 	}
 }
+
+// Failures A, B, A, then the first A's send fails: the memory is the second A's, which still waits, so a fourth A is not
+// queued (critic F7 on #387).
+func TestAFailedSendFreesOnlyItsOwnMessage(t *testing.T) {
+	u := beatUnit(t)
+	var skip []int
+	u.quietExec(t, &skip)
+	fail := func(n int) *outgoing {
+		skip = []int{n}
+		u.clock.add(beat)
+		u.s.tick(t.Context())
+		u.clock.add(wantWait)
+		u.s.tick(t.Context())
+		w := u.s.waiting()
+		return w[len(w)-1]
+	}
+	first := fail(1)
+	fail(2)
+	fail(1)
+	for _, done := range first.done {
+		done(false)
+	}
+	before := len(u.s.waiting())
+	fail(1)
+	if n := len(u.s.waiting()); n != before {
+		t.Fatalf("%d messages waiting, %d before: the same failure queued again", n, before)
+	}
+}
