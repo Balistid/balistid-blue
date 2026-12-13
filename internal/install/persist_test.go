@@ -283,7 +283,7 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	err := h.installDecoys(t, s)
 	unchanged(t, "a new tree", h.cfg.Root, before)
 	if err == nil || !strings.Contains(err.Error(), "watched directory ~/.config/environment.d is not the one installed") ||
-		!strings.Contains(err.Error(), "as root, remove its dev and ino from the state") {
+		!strings.Contains(err.Error(), "as root, remove its dev and ino from the state, keeping the file's owner and mode: jq '(.persist[] | select(.path == \"/home/user/.config/environment.d\")) |= del(.dev, .ino)' /var/lib/balistid-decoy/state.json > /root/state.json && cat /root/state.json > /var/lib/balistid-decoy/state.json;") {
 		t.Fatalf("a new tree: %v", err)
 	}
 	if len(s.cmds) != 0 {

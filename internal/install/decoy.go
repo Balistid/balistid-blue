@@ -179,7 +179,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
 		if w.Ino != 0 && i >= 0 && (p.targets[i].Dev != w.Dev || p.targets[i].Ino != w.Ino) {
 			rel := strings.TrimPrefix(w.Path, acct.Home+"/")
-			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, remove its dev and ino from the state, then install again", rel)
+			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, "+
+				"remove its dev and ino from the state, keeping the file's owner and mode: jq '(.persist[] | select(.path == %q)) |= del(.dev, .ino)' /%s > /root/state.json && cat /root/state.json > /%s; then install again",
+				rel, w.Path, decoyState, decoyState)
 		}
 	}
 	p.persist = persistRulesText(p.targets)
