@@ -149,6 +149,7 @@ type service struct {
 	present    []string   // the persistence targets seen there, by targetID: one gone since fails the daily test
 	lastByte   time.Time  // when Laurel's file last gave a byte, or the start
 	saved      time.Time  // when the cursor was last written
+	gapUnsaved bool       // a gap cause the cursor does not hold yet
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -238,6 +239,9 @@ func Run(ctx context.Context, c Config) error {
 					s.keep(ctx, fl, keep)
 				}
 			}
+		}
+		if s.gapUnsaved { // the phone hears of a gap at once: an abrupt stop must not lose it, records or not (Codex MED 8)
+			s.keep(ctx, fl, keep)
 		}
 		s.tick(ctx)
 		s.pump(ctx)
@@ -772,7 +776,7 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 			owe(o.label, o.n, !m.count || m.unsent)
 		}
 	}
-	s.saved = s.c.Now()
+	s.saved, s.gapUnsaved = s.c.Now(), false
 	if err := c.save(s.c.Cursor); err != nil {
 		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
 	}
@@ -835,15 +839,15 @@ func (s *service) owe(c *cursor) {
 
 const (
 	gapLabel     = "gap in laurel's file "
-	startedTitle = "Balistid is watching"
-	startedText  = "Fake keys and startup files are watched."
+	startedTitle = "Balistid started" // a start proves nothing yet: the first check says what is watched (Codex MED 9)
+	startedText  = "The first check says if fake keys and startup files are watched."
 )
 
 // gap fails the next test and is sent at once: a restart is read back from the cursor (ADR 0087 point 4).
 func (s *service) gap(ctx context.Context, cause string) {
 	if !slices.Contains(s.gaps, cause) { // logged once until the next test: an unreadable file is a gap every poll
 		slog.WarnContext(ctx, "decoy: gap in laurel's file", "rule_version", ruleVersion, "cause", cause)
-		s.gaps = append(s.gaps, cause)
+		s.gaps, s.gapUnsaved = append(s.gaps, cause), true
 	}
 	i := slices.IndexFunc(s.gapWins, func(w *watched) bool { return w.label == gapLabel+cause })
 	if i < 0 {
@@ -944,7 +948,7 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 	var proofs []persistProof
 	var causes []string
 	for i, t := range s.c.State.Persist {
-		_, err := os.Lstat(t.Path)
+		fi, err := os.Lstat(t.Path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			if t.Kind == "dir" || slices.Contains(s.present, targetID(t)) {
@@ -957,6 +961,9 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 		case err != nil:
 			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (%s)", t.Technique, i+1, errnoName(err)))
 			continue
+		}
+		if t.Kind == "path" && fi.Mode()&fs.ModeSymlink != 0 {
+			continue // the install said a link is not watched: its rule proves no coverage of what it points to (Codex MED 14)
 		}
 		if t.Kind == "dir" {
 			causes = append(causes, swapped(t, i+1)...)

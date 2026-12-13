@@ -154,7 +154,7 @@ func TestAWalkIsOneMessage(t *testing.T) {
 	read(1, "/usr/bin/rg", 9)
 	read(0, "/usr/bin/rg", 9)
 	u.deliver(t)
-	if got := u.out.last.Text; !strings.HasPrefix(got, "By rg.") || u.out.last.Title != "Fake keys 1 and 2 were read" {
+	if got := u.out.last.Text; !strings.HasPrefix(got, "By rg.") || u.out.last.Title != "Fake keys 1 and 2 were touched" {
 		t.Fatalf("a walk reads %s", got)
 	}
 	u.out.take()
@@ -340,7 +340,7 @@ func TestAWindowsCountSaysWhatItCounts(t *testing.T) {
 	}
 	const more = " | 1 more time in the last 10 minutes."
 	for _, want := range []string{"The file manager showed fake key 1" + more, "SSH used your key" + more, "Your SSH key was read" + more,
-		"Background service changed" + more, "Stopped watching: shell startup file" + more, "Fake keys' folder was read" + more,
+		"Background service changed" + more, "Stopped watching: shell startup file" + more, "Fake keys' folder was touched" + more,
 		"Watch gap: records unread | A record could not be decoded: 1 more time in the last 10 minutes."} {
 		if !got[want] {
 			t.Errorf("no %q in %v", want, got)
@@ -510,7 +510,7 @@ func TestAStopLosesNoWaitingAlert(t *testing.T) {
 	defer stop()
 	m := recv(t, s.loud, "the alert after the restart")
 	want := "1 time before the restart, sent only now.\nNot you? Stop your agent (Ctrl+C)."
-	if m.Event != "decoy 1 touched 1 more time" || m.Title != "Fake key 1 was read" || m.Text != want {
+	if m.Event != "decoy 1 touched 1 more time" || m.Title != "Fake key 1 was touched" || m.Text != want {
 		t.Fatalf("after the restart %+v", m)
 	}
 }
@@ -527,7 +527,7 @@ func TestAHeldCountStaysQuietAfterARestart(t *testing.T) {
 	v.s.owe(cursorNow(t, dir))
 	v.tick(t)
 	if got := v.out.take(); !same(got, []string{"decoy 1 touched 1 more time"}) || v.out.last.Priority != PriorityLow ||
-		v.out.last.Title != "Fake key 1 was read" || v.out.last.Text != "1 more time since the last message." {
+		v.out.last.Title != "Fake key 1 was touched" || v.out.last.Text != "1 more time since the last message." {
 		t.Fatalf("got %q, %+v", got, v.out.last)
 	}
 }
@@ -912,7 +912,7 @@ func TestAnUnmatchedRecordRings(t *testing.T) {
 	u := newUnit(t)
 	u.record(t, byExe(rec(auditKey, "x", 99, superDev, "x"), "/tmp/x"))
 	want := "By /tmp/x; which key is unknown.\nNot you? Stop your agent (Ctrl+C)."
-	if u.out.last.Text != want || u.out.last.Title != "Fake keys' folder was read" || u.out.last.Priority != PriorityHigh {
+	if u.out.last.Text != want || u.out.last.Title != "Fake keys' folder was touched" || u.out.last.Priority != PriorityHigh {
 		t.Fatalf("%+v", u.out.last)
 	}
 }

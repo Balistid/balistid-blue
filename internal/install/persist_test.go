@@ -489,3 +489,58 @@ func readAll(t *testing.T, p string) []byte {
 	must(t, err)
 	return b
 }
+
+// A state written in this boot, by a run before or by hand, recorded nothing the boot's rules saw: the next run asks
+// for a reboot until one comes (Codex HIGH 3 on 5b20ceb).
+func TestAStateWrittenThisBootAsksForAReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	time.Sleep(20 * time.Millisecond)
+	boot := time.Now()
+	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded {
+		t.Fatal("a state from before boot, and a reboot asked for")
+	}
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a state the run before wrote in this boot, and only a restart asked for")
+	}
+}
+
+// A decoy is read through a descriptor that opens the name alone: a FIFO there stops a reinstall at once, and a link to
+// the decoy moved aside is not the decoy (Codex HIGH 4 on 5b20ceb, the same shape).
+func TestAReinstallTakesNothingButTheDecoyItself(t *testing.T) {
+	for label, swap := range map[string]func(p string) error{
+		"a FIFO": func(p string) error { return errors.Join(os.Remove(p), unix.Mkfifo(p, 0o600)) },
+		"a link to it": func(p string) error {
+			return errors.Join(os.Rename(p, p+".aside"), os.Symlink(filepath.Base(p)+".aside", p))
+		},
+	} {
+		h, s := newDecoyHost(t)
+		must(t, h.installDecoys(t, s))
+		must(t, swap(inHome(h, installedState(t, h, s).Decoys[0].Path)))
+		done := make(chan error, 1)
+		go func() { done <- h.installDecoys(t, s) }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "installed decoy 1 is not the file the state records") {
+				t.Errorf("%s: %v", label, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the reinstall waits", label)
+		}
+	}
+}
+
+// A watched tree that is a link is refused before the first write with advice to move it aside.
+func TestALinkedTreeIsRefused(t *testing.T) {
+	h, s := newDecoyHost(t)
+	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "autostart")
+	must(t, os.Rename(tree, tree+".real"))
+	must(t, os.Symlink("autostart.real", tree))
+	err := h.installDecoys(t, s)
+	if err == nil || !strings.Contains(err.Error(), "watched directory ~/.config/autostart is a link or not a directory: as the user, move it aside") {
+		t.Fatalf("a linked tree: %v", err)
+	}
+}

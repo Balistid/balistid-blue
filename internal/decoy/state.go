@@ -153,7 +153,7 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: path not clean and absolute, or repeated", i)
 		case !slices.Contains(PersistTechniques, t.Technique) || !slices.Contains([]string{"path", "dir", "open"}, t.Kind):
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
-		case t.Kind != "dir" && (t.FS != 0 || t.Ino != 0):
+		case t.Kind != "dir" && t.Ino != 0:
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: an identity on a file", i)
 		case (t.FS == 0) != (t.Ino == 0):
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: half an identity", i)
