@@ -20,14 +20,14 @@ user only.
    locked phone shows whole. A title is words fixed in the code and numbers (a decoy's, a count's), never a program, a
    file or anything a record carries, so no process writes into a header. A longer list of decoys falls back to words.
 2. The body has at most two lines: who and where ("~/.zshrc by tee (from bash)."), then the one thing to do. A program,
-   its own name and a file are shown as ADR 0100 point 5 shows them, cut at 24, 16 and 28 bytes, its parent at 16; the
+   its own name and a file are shown as ADR 0100 point 5 shows them, cut at 24, 16 and 28 bytes (a file at its front, so its name stays), its parent at 16; the
    journal's `event` keeps them as recorded, up to 80 bytes.
 3. The text never says a program is an agent: a process chooses its path and its parent's (ADR 0090). A read of a decoy
    or of the SSH key says "Not you? Stop your agent (Ctrl+C).", the likeliest actor and the quickest move; a change to a
    startup place says what to do with that file.
 4. Counts, gaps and the daily test keep their title and say the rest in the body; a failed test names its parts and
-   the command that shows the causes. "Shadow" and "Zkouška" leave the phone: what is on trial says so in its ADR and
-   priority, not in each message.
+   the command that shows the causes. What is still in shadow (a persistence write, a read of the SSH key, a removed
+   watch) starts its body with "Trial alert.", in place of "Zkouška", as `acceptance/5.toml` asks; its title does not.
 
 ## Alternatives considered
 

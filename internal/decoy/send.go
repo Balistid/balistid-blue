@@ -28,7 +28,8 @@ const (
 	PriorityHigh    Priority = 4
 )
 
-// Message is one message: Text is the phone's sentence, Event its name in the journal, which no one is sent.
+// Message is one message: Title and Text are what the phone shows, Text at most two lines; Event is its name in the
+// journal, which no one is sent.
 type Message struct {
 	Event, Title, Text string // Title is words fixed in the code and numbers, as a header carries it (ADR 0101)
 	Priority           Priority
@@ -77,7 +78,7 @@ func (n *Ntfy) Send(ctx context.Context, m Message) error {
 	}
 }
 
-// post sends text once and reports whether a failure is worth another try: no answer, 429 or 5xx.
+// post sends title and text once and reports whether a failure is worth another try: no answer, 429 or 5xx.
 func (n *Ntfy) post(ctx context.Context, title, text string, p Priority) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, strings.NewReader(text))
 	if err != nil {
