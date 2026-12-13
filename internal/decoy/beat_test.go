@@ -3,6 +3,7 @@ package decoy
 import (
 	"bytes"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +29,8 @@ func (u *unit) runTest(t *testing.T) []string {
 }
 
 // The service runs the daily test's checks every beat between the daily tests and says nothing when they pass; a gap,
-// an unsent message and the restart stay for the daily test to name (ADR 0102). A long jump of the clock, a suspend,
-// starts one check, not the ones it skipped.
+// an unsent message and the restart stay for the daily test to name (ADR 0102). A long jump of the clock starts one
+// check, not the ones it skipped (a suspend counts no time on the monotonic clock at all).
 func TestTheHeartbeatChecksQuietlyBetweenDailyTests(t *testing.T) {
 	u := beatUnit(t)
 	u.tick(t)
@@ -52,7 +53,7 @@ func TestTheHeartbeatChecksQuietlyBetweenDailyTests(t *testing.T) {
 	if got := u.runTest(t); len(got) != 0 || len(u.execs) != 2 {
 		t.Fatalf("a check after a gap: %q, %d checks", got, len(u.execs))
 	}
-	u.clock.add(70 * time.Minute) // to 10:42: one check, not four
+	u.clock.add(70 * time.Minute) // to 10:42: one check, not four (the fake clock jumps; a suspend counts no time)
 	u.tick(t)
 	if got := u.runTest(t); len(got) != 0 || len(u.execs) != 3 {
 		t.Fatalf("after a jump: %q, %d checks", got, len(u.execs))
@@ -137,7 +138,8 @@ func TestAHeartbeatsProofsStayOutOfTheJournal(t *testing.T) {
 	u.clock.add(beat)
 	u.tick(t)
 	u.runTest(t)
-	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`); n != 0 || !strings.Contains(logs.String(), `"msg":"decoy: check passed"`) {
+	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`) + strings.Count(logs.String(), `"msg":"decoy: test started"`); n != 0 ||
+		!strings.Contains(logs.String(), `"msg":"decoy: check passed"`) {
 		t.Fatalf("a check logged %d proofs at Info:\n%s", n, logs.String())
 	}
 	u.clock.set(at(1, 11, 0, 0))
@@ -185,4 +187,89 @@ func TestAHeartbeatFailureAfterTheDailyTestOrUnsentIsSentAgain(t *testing.T) {
 	check("a failure the phone never got", false)
 	u.out.fail = false
 	check("the same at the next check", true)
+}
+
+// quietExec makes the probe's records arrive without delivering anything meanwhile, so a message can stay under way.
+func (u *unit) quietExec(t *testing.T, skip *[]int) {
+	t.Helper()
+	u.onExec = func(nonce string) error {
+		u.s.record(t.Context(), []byte(opened(t, u.f.st.TestPath, nonce)))
+		for _, d := range u.decoys {
+			if !slices.Contains(*skip, d.Number) {
+				u.s.record(t.Context(), []byte(proof(d, nonce, serviceUID)))
+			}
+		}
+		return nil
+	}
+}
+
+// A check's failure the phone accepts only after a daily test passed does not keep the next failure quiet: the
+// daily test said the service sees, so what fails after it is news (critic F1 on ADR 0102).
+func TestALateAcceptedFailureDoesNotSilenceTheNext(t *testing.T) {
+	u := beatUnit(t)
+	var skip []int
+	u.quietExec(t, &skip)
+	skip = []int{1}
+	u.clock.set(at(1, 10, 59, 30))
+	u.s.tick(t.Context()) // a check starts
+	u.clock.add(wantWait)
+	u.s.tick(t.Context()) // it fails: its message waits for the phone
+	u.s.pump(t.Context()) // under way
+	skip = nil
+	u.clock.add(time.Second)
+	u.s.tick(t.Context()) // the daily test starts and its proofs come
+	u.s.tick(t.Context()) // and it passes
+	if u.s.test != nil {
+		t.Fatal("the daily test is still running")
+	}
+	u.deliver(t) // the phone takes both now
+	u.out.take()
+	skip = []int{1}
+	u.clock.add(beat)
+	u.tick(t)
+	if got := u.runTest(t); len(got) != 1 || !strings.HasPrefix(got[0], "test failed ") {
+		t.Fatalf("the same failure after a daily test that passed: %q", got)
+	}
+}
+
+// The same holds for a passing check between: a failure accepted after it leaves no memory either.
+func TestALateAcceptedFailureAfterAPassingCheckDoesNotSilenceTheNext(t *testing.T) {
+	u := beatUnit(t)
+	var skip []int
+	u.quietExec(t, &skip)
+	skip = []int{1}
+	u.clock.add(beat)
+	u.s.tick(t.Context()) // a check starts
+	u.clock.add(wantWait)
+	u.s.tick(t.Context()) // it fails: its message waits for the phone
+	u.s.pump(t.Context()) // under way
+	skip = nil
+	u.clock.add(beat)
+	u.s.tick(t.Context()) // the next check starts, its proofs come
+	u.s.tick(t.Context()) // and it passes
+	u.deliver(t)          // the phone takes the failure now
+	u.out.take()
+	skip = []int{1}
+	u.clock.add(beat)
+	u.tick(t)
+	if got := u.runTest(t); len(got) != 1 || !strings.HasPrefix(got[0], "test failed ") {
+		t.Fatalf("the same failure after a check that passed: %q", got)
+	}
+}
+
+// A check's failure still waiting at a stop is in the cursor, so the next daily test names it unsent (critic F2).
+func TestACheckFailureWaitingAtAStopIsOwed(t *testing.T) {
+	u := beatUnit(t)
+	u.s.c.Cursor = t.TempDir()
+	skip := []int{1}
+	u.quietExec(t, &skip)
+	u.clock.add(beat)
+	u.s.tick(t.Context())
+	u.clock.add(wantWait)
+	u.s.tick(t.Context())
+	c := &cursor{SchemaVersion: cursorSchema}
+	u.s.keep(t.Context(), nil, c)
+	if len(u.s.waiting()) != 1 || !c.Failed {
+		t.Fatalf("waiting %d, cursor failed %v", len(u.s.waiting()), c.Failed)
+	}
 }

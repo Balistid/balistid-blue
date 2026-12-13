@@ -30,7 +30,7 @@ type outgoing struct {
 	owes           []owed
 	event, title   string // a message of the service itself, which no window owes
 	text           string
-	verdict        bool // the daily test's: not sent before a stop, it fails the next one
+	verdict        bool // a test's or a failed check's: not sent before a stop, it fails the next daily test
 	prio           Priority
 	queued         time.Time
 	done           []func(ok bool)
