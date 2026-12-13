@@ -171,6 +171,9 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
+	if err := identify(home, acct.Home, p.targets); err != nil {
+		return err
+	}
 	p.persist = persistRulesText(p.targets)
 	if p.locks, err = lockTargets(home, acct); err != nil {
 		return err
@@ -585,6 +588,28 @@ func persistTargets(home string, keys []string) []decoy.PersistTarget {
 	return t
 }
 
+// identify records each watched tree's device and inode as it is now, for the daily test to compare (ADR 0097): the
+// boot attaches a dir= rule by path, so a tree swapped for another, itself or by an ancestor, has a proven rule and
+// only its identity tells. A reinstall records the tree as it is then.
+func identify(home *os.Root, abs string, targets []decoy.PersistTarget) error {
+	for i, t := range targets {
+		if t.Kind != "dir" {
+			continue
+		}
+		rel := strings.TrimPrefix(t.Path, abs+"/")
+		fi, err := home.Lstat(rel)
+		if err != nil {
+			return fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
+		}
+		s, _ := fi.Sys().(*syscall.Stat_t) // a Stat on Linux
+		if s == nil || s.Ino == 0 {
+			return fmt.Errorf("watched directory ~/%s: its filesystem gives no inode, so no swap of it could be told", rel)
+		}
+		targets[i].Dev, targets[i].Ino = s.Dev, s.Ino
+	}
+	return nil
+}
+
 // treesReady stops the install before its first write at a watched directory that is missing, whose rule the kernel
 // refuses at every boot, or that the service cannot reach through each directory from the home down, whose daily test
 // then proves nothing there (ADR 0097). It says too whether one was made after boot, which no rule watches yet.
@@ -900,7 +925,7 @@ func (p *decoyPlan) fits() error {
 		return fmt.Errorf("persistence rules: %d bytes, the reader takes %d (a long home path)", len(p.persist), maxConfBytes)
 	}
 	st := decoy.State{SchemaVersion: decoy.SchemaVersion, TestPath: "/" + path.Join(decoyDir, p.test), TestIno: math.MaxInt64,
-		Persist: p.targets, Locks: p.locks}
+		Persist: p.targets, Locks: p.locks} // the trees' identity is known by now, as it is written
 	for _, d := range p.decoys {
 		st.Decoys = append(st.Decoys, decoy.Decoy{Number: d.Number, Path: d.Path, Dev: math.MaxUint64, Ino: math.MaxInt64,
 			UID: math.MaxUint32, CtimeSec: math.MaxInt64, CtimeNsec: 999999999})

@@ -66,6 +66,10 @@ type PersistTarget struct {
 	Path      string `json:"path"`
 	Technique string `json:"technique"`
 	Kind      string `json:"kind"`
+	// Dev and Ino are a tree's device and inode at the install: the boot attaches its rule by path, so a tree swapped
+	// for another, itself or by an ancestor, has a proven rule and only these tell (ADR 0097). Zero for a file or key.
+	Dev uint64 `json:"dev,omitempty"`
+	Ino uint64 `json:"ino,omitempty"`
 }
 
 // maxPersistTargets bounds the targets: eight startup files, four directories services start from, autostart, authorized_keys, keys.
@@ -145,6 +149,8 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: path not clean and absolute, or repeated", i)
 		case !slices.Contains(PersistTechniques, t.Technique) || !slices.Contains([]string{"path", "dir", "open"}, t.Kind):
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
+		case t.Kind != "dir" && (t.Dev != 0 || t.Ino != 0):
+			return State{}, fmt.Errorf("decoy: state: persistence target %d: an identity on a file", i)
 		}
 		paths[t.Path] = true
 	}

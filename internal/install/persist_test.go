@@ -223,3 +223,38 @@ func TestATreeMadeSinceBootAsksForAReboot(t *testing.T) {
 		t.Fatal("a tree made since boot, and only a restart asked for")
 	}
 }
+
+// The state names each watched tree's device and inode as installed, which the daily test compares (ADR 0097); a file
+// or key has none. A reinstall after the tree was made anew records the new one.
+func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
+	h, s := newDecoyHost(t)
+	check := func(label string) {
+		t.Helper()
+		trees := 0
+		for _, p := range installedState(t, h, s).Persist {
+			var on syscall.Stat_t
+			if p.Kind != "dir" {
+				if p.Dev != 0 || p.Ino != 0 {
+					t.Errorf("%s: %s has an identity", label, p.Path)
+				}
+				continue
+			}
+			trees++
+			must(t, syscall.Lstat(filepath.Join(h.cfg.Root, p.Path), &on))
+			if p.Ino == 0 || p.Dev != on.Dev || p.Ino != on.Ino {
+				t.Errorf("%s: %s recorded %d:%d, is %d:%d", label, p.Path, p.Dev, p.Ino, on.Dev, on.Ino)
+			}
+		}
+		if trees != 5 {
+			t.Fatalf("%s: %d trees", label, trees)
+		}
+	}
+	must(t, h.installDecoys(t, s))
+	check("first install")
+	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
+	must(t, os.Rename(tree, tree+".old"))
+	must(t, os.Mkdir(tree, 0o700))
+	must(t, os.Chmod(tree, 0o755)) //nolint:gosec // the mode the service needs
+	must(t, h.installDecoys(t, s))
+	check("reinstall after a new tree")
+}

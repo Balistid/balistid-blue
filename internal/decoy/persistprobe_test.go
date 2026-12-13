@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -28,7 +29,10 @@ func persistUnit(t *testing.T, skip string) (*unit, []PersistTarget) {
 	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
 	writeFile(t, rc, "", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
-	targets := []PersistTarget{{rc, "rc", "path"}, {filepath.Join(home, ".zlogin"), "rc", "path"}, {tree, "autostart", "dir"}}
+	var st syscall.Stat_t
+	must(t, syscall.Lstat(tree, &st))
+	targets := []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: filepath.Join(home, ".zlogin"), Technique: "rc", Kind: "path"},
+		{Path: tree, Technique: "autostart", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
 	u.s.c.State.Persist = targets
 	decoys := u.onExec
 	u.onExec = func(nonce string) error {
@@ -116,7 +120,7 @@ func TestPersistenceTargetUnreachableFailsTheTest(t *testing.T) {
 	u, targets := persistUnit(t, "")
 	locked := filepath.Join(u.f.dir, "locked")
 	must(t, os.Mkdir(locked, 0o700))
-	u.s.c.State.Persist = append(targets, PersistTarget{filepath.Join(locked, "authorized_keys"), "authorized-keys", "path"})
+	u.s.c.State.Persist = append(targets, PersistTarget{Path: filepath.Join(locked, "authorized_keys"), Technique: "authorized-keys", Kind: "path"})
 	must(t, os.Chmod(locked, 0))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // the test's temp dir back to its mode
 	u.startTest(t)
@@ -137,8 +141,8 @@ func TestProbePersistLeavesNothing(t *testing.T) {
 	writeFile(t, key, "key\n", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
 	nonce := strings.Repeat("b", 32)
-	for _, tt := range []PersistTarget{{rc, "rc", "path"}, {tree, "autostart", "dir"}, {key, "key-read", "open"},
-		{filepath.Join(dir, "absent"), "rc", "path"}} {
+	for _, tt := range []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: tree, Technique: "autostart", Kind: "dir"}, {Path: key, Technique: "key-read", Kind: "open"},
+		{Path: filepath.Join(dir, "absent"), Technique: "rc", Kind: "path"}} {
 		probePersist(tt, nonce)
 	}
 	if b, err := os.ReadFile(rc); err != nil || string(b) != "keep\n" { //nolint:gosec // the test's temp dir
@@ -156,17 +160,22 @@ func TestProbePersistLeavesNothing(t *testing.T) {
 // The state takes persistence targets only as clean absolute paths, once each, of a known technique and kind.
 func TestStatePersistTargets(t *testing.T) {
 	f := newFixture(t)
-	ok := []PersistTarget{{"/h/.zshrc", "rc", "path"}, {"/h/.config/autostart", "autostart", "dir"}, {"/h/.ssh/id_x", "key-read", "open"}}
+	ok := []PersistTarget{{Path: "/h/.zshrc", Technique: "rc", Kind: "path"}, {Path: "/h/.config/autostart", Technique: "autostart", Kind: "dir"}, {Path: "/h/.ssh/id_x", Technique: "key-read", Kind: "open"}}
 	for name, c := range map[string]struct {
 		targets []PersistTarget
 		ok      bool
 	}{
 		"valid":             {ok, true},
 		"repeated":          {append(slices.Clone(ok), ok[0]), false},
-		"a decoy's path":    {[]PersistTarget{{f.st.Decoys[0].Path, "rc", "path"}}, false},
-		"unknown technique": {[]PersistTarget{{"/h/x", "cron", "path"}}, false},
-		"unknown kind":      {[]PersistTarget{{"/h/x", "rc", "glob"}}, false},
-		"relative":          {[]PersistTarget{{"h/x", "rc", "path"}}, false},
+		"a decoy's path":    {[]PersistTarget{{Path: f.st.Decoys[0].Path, Technique: "rc", Kind: "path"}}, false},
+		"unknown technique": {[]PersistTarget{{Path: "/h/x", Technique: "cron", Kind: "path"}}, false},
+		"unknown kind":      {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "glob"}}, false},
+		"a tree's identity": {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Dev: 1, Ino: 2}}, true},
+		"a tree without":    {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir"}}, true},
+		"a file's identity": {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", Ino: 2}}, false},
+		"a key's device":    {[]PersistTarget{{Path: "/h/x", Technique: "key-read", Kind: "open", Dev: 1}}, false},
+		"a 64-bit inode":    {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Dev: 1, Ino: 1<<64 - 1}}, true},
+		"relative":          {[]PersistTarget{{Path: "h/x", Technique: "rc", Kind: "path"}}, false},
 		"too many":          {manyTargets(33), false},
 		"at the cap":        {manyTargets(32), true},
 	} {
@@ -183,7 +192,7 @@ func TestStatePersistTargets(t *testing.T) {
 func manyTargets(n int) []PersistTarget {
 	var t []PersistTarget
 	for i := range n {
-		t = append(t, PersistTarget{fmt.Sprintf("/h/f%d", i), "rc", "path"})
+		t = append(t, PersistTarget{Path: fmt.Sprintf("/h/f%d", i), Technique: "rc", Kind: "path"})
 	}
 	return t
 }
@@ -231,8 +240,8 @@ func TestPersistenceTargetUnknownFailsTheTest(t *testing.T) {
 	writeFile(t, file, "", 0o600)
 	loop := filepath.Join(u.f.dir, "loop")
 	must(t, os.Symlink(loop, loop))
-	u.s.c.State.Persist = append(targets, PersistTarget{filepath.Join(file, "authorized_keys"), "authorized-keys", "path"},
-		PersistTarget{filepath.Join(loop, "x"), "rc", "path"})
+	u.s.c.State.Persist = append(targets, PersistTarget{Path: filepath.Join(file, "authorized_keys"), Technique: "authorized-keys", Kind: "path"},
+		PersistTarget{Path: filepath.Join(loop, "x"), Technique: "rc", Kind: "path"})
 	u.startTest(t)
 	u.clock.add(wantWait)
 	u.tick(t)

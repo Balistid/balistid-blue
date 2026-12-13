@@ -249,7 +249,11 @@ func TestDecoyFirstInstall(t *testing.T) {
 	if string(persist) != string(persistRulesText(persistTargets(fakeHome, nil))) {
 		t.Errorf("persistence rules %q", persist)
 	}
-	if !slices.Equal(st.Persist, persistTargets(fakeHome, nil)) {
+	named := slices.Clone(st.Persist) // the trees' identity has its own test
+	for i := range named {
+		named[i].Dev, named[i].Ino = 0, 0
+	}
+	if !slices.Equal(named, persistTargets(fakeHome, nil)) {
 		t.Errorf("the state's persistence targets %+v, not the rules'", st.Persist)
 	}
 	want[filepath.Join(h.cfg.Root, lockConf)] = entryOf(0o644, s.uid, s.gid, readFile(t, h, lockConf))

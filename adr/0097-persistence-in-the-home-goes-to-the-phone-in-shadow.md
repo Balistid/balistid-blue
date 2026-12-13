@@ -35,8 +35,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
-   targets; the printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a
-   file once there and gone, until it is back or root removes the stopped service's `cursor.json` (2026-12-11).
+   targets, a tree with its device and inode at the install: another fails as "replaced", none as "identity unknown"
+   until a reinstall (2026-12-13). The printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a file once there and gone, until it is back or root removes the stopped service's `cursor.json`.
 
 ## Alternatives considered
 
@@ -50,11 +50,11 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 - Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged, local fs.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
-  file loads at the next boot (`-e 2`); a new key waits for a reinstall, a watched directory deleted and made again for a reboot.
-- Open (HIGH, for the gate): for `path=` targets a moved ancestor leaves a `remove_rule` record and a detached rule
-  fails the next daily test. For `dir=` targets an actor who knows the rules still gets past: move the tree's ancestor,
-  plant a new tree, and reboot before the test, which reattaches the rule (a target never there is skipped, not failed).
-  Proposed shape: `path=` rules on each ancestor between the home and a tree. A test shows only whether a rule is
-  attached now, never a write made while it was not. Traverse on `~/.ssh` lets the service open its world-readable files
+  file loads at the next boot (`-e 2`); a new key waits for a reinstall, and so does a watched directory made anew.
+- Closed for one swap (was HIGH): a `dir=` tree swapped, itself or by an ancestor, then a reboot that moves its rule to the
+  new tree, fails the test as "replaced" (point 5). Residual, reasoned, not measured: swap, plant, reboot, put the
+  original back and reboot again, all before the test, passes, as a moved ancestor leaves no record; inodes reused on
+  ext4, not btrfs; a reinstall after a swap records the new tree. `path=` rules on ancestors would see the move at once
+  but every save in `~/.local/share` too (to measure). A test never shows a write made while no rule was attached. Traverse on `~/.ssh` lets the service open its world-readable files
   (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.
 - Unwatched: `~/.local/bin` first on PATH, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files. Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.
