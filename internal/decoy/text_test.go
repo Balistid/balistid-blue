@@ -79,6 +79,26 @@ func TestCounts(t *testing.T) {
 	}
 }
 
+// A title of exactly 40 characters shows whole, one of 41 falls back; a file of exactly 28 bytes is not cut, one of 29
+// keeps its last 25 behind "…".
+func TestTheLimitsAreExact(t *testing.T) {
+	if got := fit(strings.Repeat("t", 40), "short"); got != strings.Repeat("t", 40) {
+		t.Errorf("40: %q", got)
+	}
+	if got := fit(strings.Repeat("t", 41), "short"); got != "short" {
+		t.Errorf("41: %q", got)
+	}
+	if got := fileOnPhone(strings.Repeat("f", 28)); got != strings.Repeat("f", 28) {
+		t.Errorf("28: %q", got)
+	}
+	if got := fileOnPhone("x" + strings.Repeat("f", 28)); got != "…"+strings.Repeat("f", 25) {
+		t.Errorf("29: %q", got)
+	}
+	if got := fileOnPhone("~/a b."); got != "~/a_b_" {
+		t.Errorf("a short file is plain: %q", got)
+	}
+}
+
 func TestPriorities(t *testing.T) {
 	for k, want := range map[kind]Priority{kindDecoy: 4, kindUnmatched: 4, kindKeyRead: 4, kindReader: 3, kindGap: 3,
 		kindPersist: 2, kindRemoved: 2, 0: 3} {

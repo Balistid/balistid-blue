@@ -3,6 +3,7 @@ package decoy
 import (
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -180,7 +181,7 @@ var gapReasons = map[string]string{
 
 // fileOnPhone is a file's path on the phone: its end, where the file's name is, cut at the front with "…" past maxPlace.
 func fileOnPhone(file string) string {
-	s := plain(file, len(file)+1)
+	s := plain(file, math.MaxInt)
 	if len(s) > maxPlace {
 		return "…" + s[len(s)-(maxPlace-len("…")):]
 	}
@@ -240,7 +241,7 @@ func (a said) lines() (string, string) {
 	if a.file != "" {
 		at = fileOnPhone(a.file) + " by " + a.who() + "."
 	}
-	if a.kind == kindPersist || a.kind == kindKeyRead || a.kind == kindRemoved {
+	if a.kind == kindPersist || a.kind == kindKeyRead {
 		at = onTrial + at
 	}
 	switch a.kind {
@@ -269,19 +270,23 @@ func (a said) lines() (string, string) {
 	return "This version cannot name it.", seeLog
 }
 
-// times is "1 time" or "3 times".
-func times(n int) string {
+// times is "1 time" or "3 times"; more puts "more" before the word.
+func times(n int, more bool) string {
+	w := "times"
 	if n == 1 {
-		return "1 time"
+		w = "time"
 	}
-	return strconv.Itoa(n) + " times"
+	if more {
+		w = "more " + w
+	}
+	return strconv.Itoa(n) + " " + w
 }
 
 // body is the message of one occurrence and n more of it queued behind.
 func (a said) body(n int) string {
 	who, do := a.lines()
 	if n > 0 {
-		who += " Then " + strings.Replace(times(n), " ", " more ", 1) + "."
+		who += " Then " + times(n, true) + "."
 	}
 	return who + "\n" + do
 }
@@ -289,13 +294,12 @@ func (a said) body(n int) string {
 // count is the body of n more occurrences; the title says of what. recent is a window that ended on time; a suspend or
 // a restart stretches it. unsent are occurrences whose own message the service could not send before it stopped.
 func (a said) count(n int, recent, unsent bool) string {
-	more := strings.Replace(times(n), " ", " more ", 1)
-	s := more + " since the last message."
+	s := times(n, true) + " since the last message."
 	switch {
 	case unsent:
-		s = times(n) + " before the restart, sent only now."
+		s = times(n, false) + " before the restart, sent only now."
 	case recent:
-		s = more + " in the last 10 minutes."
+		s = times(n, true) + " in the last 10 minutes."
 	}
 	if a.kind == kindGap {
 		s = reason(a.cause) + ": " + s
