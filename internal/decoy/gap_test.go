@@ -322,6 +322,13 @@ func TestASwappedTreeFailsTheDailyTest(t *testing.T) {
 	if proofs, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 replaced"}) || len(proofs) != 1 {
 		t.Fatalf("a swapped ancestor: causes %q, %d proofs", causes, len(proofs))
 	}
+	u.clock.set(at(2, 11, 0, 0)) // the whole daily test: its message says so
+	u.tick(t)
+	u.clock.add(wantWait)
+	u.tick(t)
+	if got := u.out.take(); len(got) != 1 || !strings.HasPrefix(got[0], "test failed ") || !strings.Contains(got[0], "persistence unit 1 replaced") {
+		t.Fatalf("the daily test: %q", got)
+	}
 	must(t, os.Remove(units))
 	must(t, os.Rename(filepath.Join(home, "aside", "systemd"), units))
 	if _, causes := u.s.persistProofs("n"); len(causes) != 0 {

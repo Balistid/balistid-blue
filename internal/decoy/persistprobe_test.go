@@ -143,7 +143,7 @@ func TestProbePersistLeavesNothing(t *testing.T) {
 	nonce := strings.Repeat("b", 32)
 	for _, tt := range []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: tree, Technique: "autostart", Kind: "dir"}, {Path: key, Technique: "key-read", Kind: "open"},
 		{Path: filepath.Join(dir, "absent"), Technique: "rc", Kind: "path"}} {
-		probePersist(tt, nonce)
+		_ = probePersist(tt, nonce)
 	}
 	if b, err := os.ReadFile(rc); err != nil || string(b) != "keep\n" { //nolint:gosec // the test's temp dir
 		t.Fatalf("rc %q, %v", b, err)
@@ -249,5 +249,33 @@ func TestPersistenceTargetUnknownFailsTheTest(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "persistence authorized-keys 4 unreachable (ENOTDIR)") ||
 		!strings.Contains(got[0], "persistence rc 5 unreachable (ELOOP)") || strings.Contains(got[0], "rule not seen") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// The probe makes its attempt in a tree only when the tree at the path is the one the state names, checked on the
+// tree it then uses: a tree swapped in after the service's own check proves no rule (critic F1 on the tree identity).
+// A state without an identity still probes, as its test fails anyway; a tree it may only pass through is checked too.
+func TestProbePersistTriesOnlyTheInstalledTree(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	must(t, os.Mkdir(tree, 0o300)) // no read, as the service sees dbus-1: only an O_PATH open gets its identity
+	var st syscall.Stat_t
+	must(t, syscall.Lstat(tree, &st))
+	nonce := strings.Repeat("c", 32)
+	for label, c := range map[string]struct {
+		dev, ino uint64
+		want     bool
+	}{
+		"the installed tree": {st.Dev, st.Ino, true},
+		"another inode":      {st.Dev, st.Ino + 1, false},
+		"another device":     {st.Dev + 1, st.Ino, false},
+		"no identity":        {0, 0, true},
+	} {
+		if got := probePersist(PersistTarget{Path: tree, Technique: "unit", Kind: "dir", Dev: c.dev, Ino: c.ino}, nonce); got != c.want {
+			t.Errorf("%s: attempted %v", label, got)
+		}
+	}
+	if probePersist(PersistTarget{Path: filepath.Join(tree, "absent"), Technique: "unit", Kind: "dir"}, nonce) ||
+		probePersist(PersistTarget{Path: filepath.Join(tree, "absent"), Technique: "rc", Kind: "path"}, nonce) {
+		t.Error("an absent target was attempted")
 	}
 }

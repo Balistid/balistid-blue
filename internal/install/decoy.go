@@ -98,8 +98,9 @@ type decoyPlan struct {
 	targets     []decoy.PersistTarget
 	persist     []byte
 	persistSame bool
-	locks       []string // the files tmpfiles sets immutable, absolute
-	wasLocked   []string // the installed state's locks: each must still be one (ADR 0099)
+	locks       []string              // the files tmpfiles sets immutable, absolute
+	wasLocked   []string              // the installed state's locks: each must still be one (ADR 0099)
+	wasTrees    []decoy.PersistTarget // the installed state's targets: a tree must still be the one it names
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
@@ -173,6 +174,13 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	if err := identify(home, acct.Home, p.targets); err != nil {
 		return err
+	}
+	for _, w := range p.wasTrees { // a tree swapped since the install would be blessed: the maintainer looks first
+		i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
+		if w.Ino != 0 && i >= 0 && (p.targets[i].Dev != w.Dev || p.targets[i].Ino != w.Ino) {
+			rel := strings.TrimPrefix(w.Path, acct.Home+"/")
+			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, remove its dev and ino from the state, then install again", rel)
+		}
 	}
 	p.persist = persistRulesText(p.targets)
 	if p.locks, err = lockTargets(home, acct); err != nil {
@@ -301,7 +309,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 	if err != nil {
 		return p, fmt.Errorf("the installed state: %w", err)
 	}
-	p.keep, p.test, p.wasLocked = true, path.Base(st.TestPath), st.Locks
+	p.keep, p.test, p.wasLocked, p.wasTrees = true, path.Base(st.TestPath), st.Locks, st.Persist
 	if path.Dir(st.TestPath) != "/"+decoyDir {
 		return p, errors.New("the installed test decoy is not in /" + decoyDir)
 	}
