@@ -103,13 +103,33 @@ func TestDecoyInstallSaysALinkedKeyIsNotWatched(t *testing.T) {
 	var said []string
 	h.cfg.Notice = func(line string) { said = append(said, line) }
 	must(t, h.installDecoys(t, s))
-	want := []string{`not watched: ~/.ssh/"id_ed25519" is a link; a rule on it sees no read of the key it points to`}
+	want := []string{`not watched: ~/.ssh/"id_ed25519" is a link; a rule on a link sees no read through it`}
 	if !slices.Equal(said, want) {
 		t.Fatalf("said %q", said)
 	}
 	rules := string(readFile(t, h, strings.TrimPrefix(persistRules, "/")))
 	if !strings.Contains(rules, fakeHome+"/.ssh/id_real ") || strings.Contains(rules, "id_ed25519") {
 		t.Fatalf("rules:\n%s", rules)
+	}
+}
+
+// A link at a startup file or authorized_keys is named too: its rule sees no write through it and the lock skips it
+// (critic F1 on #384); the install goes on, as dotfiles managers link them. A file there names nothing.
+func TestDecoyInstallSaysALinkedStartupFileIsNotWatched(t *testing.T) {
+	h, s := newDecoyHost(t)
+	home := strings.TrimPrefix(fakeHome, "/")
+	h.put(t, home+"/.zshrc.real", []byte("alias x=y\n"), 0o600)
+	must(t, os.Symlink(".zshrc.real", filepath.Join(h.cfg.Root, home, ".zshrc")))
+	h.put(t, home+"/.bashrc", []byte("alias x=y\n"), 0o600)
+	h.mkdir(t, home+"/.ssh", 0o700)
+	must(t, os.Symlink("/elsewhere", filepath.Join(h.cfg.Root, home, ".ssh", "authorized_keys")))
+	var said []string
+	h.cfg.Notice = func(line string) { said = append(said, line) }
+	must(t, h.installDecoys(t, s))
+	want := []string{"not watched: ~/.zshrc is a link; a rule on a link sees no write through it, and it is not locked",
+		"not watched: ~/.ssh/authorized_keys is a link; a rule on a link sees no write through it, and it is not locked"}
+	if !slices.Equal(said, want) {
+		t.Fatalf("said %q", said)
 	}
 }
 

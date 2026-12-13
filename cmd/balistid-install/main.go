@@ -93,7 +93,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			fmt.Fprintln(os.Stderr, "balistid-install: decoy installs as root only")
 			return 1
 		}
-		cfg.Notice = func(line string) { fmt.Println(line) } // what the install leaves unwatched, before the advice
+		cfg.Notice = func(line string) { fmt.Fprintln(os.Stderr, "balistid-install: "+line) } // what it leaves unwatched; not a line the advice's readers take
 		kept, err := in.decoy(ctx, cfg, args[1], args[2], optional(args, 3))
 		if err != nil {
 			return 1 // Decoy logged the reason
