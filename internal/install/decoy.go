@@ -158,9 +158,14 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
-	keys, err := sshKeys(home)
+	keys, links, err := sshKeys(home)
 	if err != nil {
 		return fmt.Errorf("persistence rules: %w", err)
+	}
+	for _, l := range links { // a rule on a link sees no read through it; a key's name is no decoy's, so it may show
+		if cfg.Notice != nil {
+			cfg.Notice(fmt.Sprintf("not watched: ~/.ssh/%q is a link; a rule on it sees no read of the key it points to", l))
+		}
 	}
 	p.targets = persistTargets(acct.Home, keys)
 	var boot time.Time
@@ -527,39 +532,43 @@ const (
 // keyName is a private key's name the persistence rules watch: id_ and a plain name, never a public key.
 var keyName = regexp.MustCompile(`^id_[A-Za-z0-9._-]{1,64}$`)
 
-// sshKeys are the private keys in the home's .ssh, regular files by keyName; none when .ssh is absent.
-func sshKeys(home *os.Root) ([]string, error) {
+// sshKeys are the private keys in the home's .ssh, regular files by keyName, and the links named like one, which no
+// rule can watch (a dotfiles manager makes them); none when .ssh is absent.
+func sshKeys(home *os.Root) (keys, links []string, err error) {
 	// Without O_NONBLOCK a FIFO put at ~/.ssh would hold the root installer open; O_DIRECTORY refuses it at once.
 	f, err := home.OpenFile(".ssh", os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
+		return nil, nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
 	}
 	defer f.Close() //nolint:errcheck // read-only
 	entries, err := f.ReadDir(maxSSHEntries + 1)
 	switch {
 	case err != nil && !errors.Is(err, io.EOF):
-		return nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
+		return nil, nil, fmt.Errorf("~/.ssh: %w", unnamed(err))
 	case len(entries) > maxSSHEntries:
-		return nil, fmt.Errorf("~/.ssh: more than %d entries", maxSSHEntries)
+		return nil, nil, fmt.Errorf("~/.ssh: more than %d entries", maxSSHEntries)
 	}
-	var keys []string
 	for _, e := range entries {
 		switch name := e.Name(); {
-		case !e.Type().IsRegular() || !strings.HasPrefix(name, "id_") || strings.HasSuffix(name, ".pub"):
+		case !strings.HasPrefix(name, "id_") || strings.HasSuffix(name, ".pub"):
+		case e.Type()&fs.ModeSymlink != 0:
+			links = append(links, name)
+		case !e.Type().IsRegular():
 		case !keyName.MatchString(name): // left out in silence, its reads would reach no one
-			return nil, fmt.Errorf("~/.ssh/%q: a private key whose name no rule can carry: rename it to id_ and at most 64 of A-Z, a-z, 0-9, dot, _ and -, or move it out of ~/.ssh", name)
+			return nil, nil, fmt.Errorf("~/.ssh/%q: a private key whose name no rule can carry: rename it to id_ and at most 64 of A-Z, a-z, 0-9, dot, _ and -, or move it out of ~/.ssh", name)
 		default:
 			keys = append(keys, name)
 		}
 	}
 	if len(keys) > maxKeys {
-		return nil, fmt.Errorf("~/.ssh: %d private keys, at most %d are watched", len(keys), maxKeys)
+		return nil, nil, fmt.Errorf("~/.ssh: %d private keys, at most %d are watched", len(keys), maxKeys)
 	}
 	slices.Sort(keys)
-	return keys, nil
+	slices.Sort(links)
+	return keys, links, nil
 }
 
 // persistTargets are the persistence rules' paths in the home (ADR 0097), one technique each

@@ -57,4 +57,4 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
   Proposed shape: `path=` rules on each ancestor between the home and a tree. A test shows only whether a rule is
   attached now, never a write made while it was not. Traverse on `~/.ssh` lets the service open its world-readable files
   (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.
-- Unwatched: `~/.local/bin` first on PATH, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files. Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.
+- Unwatched: `~/.local/bin` first on PATH, `~/.ssh/rc` and `config`, `~/.gitconfig`, logout files, an `id_*` link (the install says so), and a tree an ACL shuts the service out of despite `o+x`, until the daily test fails it as unseen (point 5, 24 h). Messages carry paths, which `acceptance/4.toml`'s `message_carries_path` counts for decoys only.

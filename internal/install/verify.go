@@ -36,6 +36,7 @@ type Config struct {
 	Log           func(ctx context.Context, d Decision) // the decision of a run
 	BootTime      func() (time.Time, error)             // when the host booted: it loaded the rules files older than that
 	Immutable     func(path string) (bool, error)       // whether a file has the immutable attribute: decoy.Immutable
+	Notice        func(line string)                     // a line for the person who runs it; nil drops it
 }
 
 // DefaultConfig is the configuration of a real host: root's paths and the real commands.
