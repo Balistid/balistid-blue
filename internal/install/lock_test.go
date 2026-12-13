@@ -171,3 +171,30 @@ func TestALockAStoppedRunNeverSetAsksForAReboot(t *testing.T) {
 		t.Fatal("a lock set only by this run, and no reboot asked for")
 	}
 }
+
+// A lock set in this boot may still be open for writing, whichever run set it: a repeat install in the same boot asks
+// for a reboot again, as its state now names the lock (Codex HIGH 2 on 5b20ceb). After a reboot, a restart suffices.
+func TestALockSetThisBootAsksForARebootOnEveryRun(t *testing.T) {
+	h, s := newDecoyHost(t)
+	must(t, h.installDecoys(t, s))
+	time.Sleep(20 * time.Millisecond)
+	boot := time.Now()
+	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
+	time.Sleep(20 * time.Millisecond)
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.zshrc", []byte("x\n"), 0o644)
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a file locked only now, and no reboot asked for")
+	}
+	old := boot.Add(-time.Hour) // the state as if written before boot: only the lock's own time tells
+	must(t, os.Chtimes(filepath.Join(h.cfg.Root, decoyState), old, old))
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a lock the run before set in this boot, and no reboot asked for")
+	}
+	h.cfg.BootTime = func() (time.Time, error) { return time.Now().Add(time.Hour), nil } // rebooted since
+	must(t, h.installDecoys(t, s))
+	if !s.rulesLoaded {
+		t.Fatal("every lock set before boot, and a reboot asked for")
+	}
+}

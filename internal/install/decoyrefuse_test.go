@@ -94,8 +94,11 @@ func TestDecoyReinstallRefusesAStateItCannotTrust(t *testing.T) {
 		}, "the installed test decoy is not in /var/lib/balistid-decoy", nil},
 		"the rules 0644": {func(h *fakeHost, _ *fakeSystem, _ decoy.State) { h.chmod(t, decoyRules, 0o644) },
 			"/" + decoyRules + ": ", nil},
-		"a decoy of another device": {func(h *fakeHost, s *fakeSystem, _ decoy.State) {
-			editState(t, h, s, func(st *decoy.State) { st.Decoys[1].Dev++ })
+		"a decoy of another file system": {func(h *fakeHost, s *fakeSystem, _ decoy.State) {
+			editState(t, h, s, func(st *decoy.State) { st.Decoys[1].FS++ })
+		}, "installed decoy 2 is not the file the state records", nil},
+		"a decoy of another device, in a state before file system ids": {func(h *fakeHost, s *fakeSystem, _ decoy.State) {
+			editState(t, h, s, func(st *decoy.State) { st.Decoys[1].FS, st.Decoys[1].Dev = 0, st.Decoys[1].Dev+1 })
 		}, "installed decoy 2 is not the file the state records", nil},
 		"a decoy of another inode": {func(h *fakeHost, s *fakeSystem, _ decoy.State) {
 			editState(t, h, s, func(st *decoy.State) { st.Decoys[1].Ino += 1000 })

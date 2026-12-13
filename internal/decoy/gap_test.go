@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -304,18 +303,17 @@ func TestASwappedTreeFailsTheDailyTest(t *testing.T) {
 	home := filepath.Dir(u.f.st.Decoys[0].Path)
 	units := filepath.Join(home, "config", "systemd")
 	must(t, os.MkdirAll(units, 0o700))
-	var st syscall.Stat_t
-	must(t, syscall.Lstat(units, &st))
-	u.s.c.State.Persist = []PersistTarget{{Path: units, Technique: "unit", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
+	fsid, ino := treeID(t, units)
+	u.s.c.State.Persist = []PersistTarget{{Path: units, Technique: "unit", Kind: "dir", FS: fsid, Ino: ino}}
 	u.s = newService(u.s.c)
 	if proofs, causes := u.s.persistProofs("n"); len(causes) != 0 || len(proofs) != 1 {
 		t.Fatalf("the installed tree: causes %q, %d proofs", causes, len(proofs))
 	}
-	u.s.c.State.Persist[0].Dev++ // the same inode number on another device is another tree
+	u.s.c.State.Persist[0].FS++ // the same inode number on another file system is another tree
 	if _, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 replaced"}) {
-		t.Fatalf("another device: %q", causes)
+		t.Fatalf("another file system: %q", causes)
 	}
-	u.s.c.State.Persist[0].Dev--
+	u.s.c.State.Persist[0].FS--
 	must(t, os.Rename(filepath.Join(home, "config"), filepath.Join(home, "aside")))
 	must(t, os.MkdirAll(units, 0o700))
 	u.s = newService(u.s.c) // the reboot: its rule is on the new tree, so the probe would be proven
@@ -334,7 +332,7 @@ func TestASwappedTreeFailsTheDailyTest(t *testing.T) {
 	if _, causes := u.s.persistProofs("n"); len(causes) != 0 {
 		t.Fatalf("the original moved back: %q", causes)
 	}
-	u.s.c.State.Persist[0].Dev, u.s.c.State.Persist[0].Ino = 0, 0
+	u.s.c.State.Persist[0].FS, u.s.c.State.Persist[0].Ino = 0, 0
 	if _, causes := u.s.persistProofs("n"); !slices.Equal(causes, []string{"persistence unit 1 identity unknown, reinstall"}) {
 		t.Fatalf("no identity in the state: %q", causes)
 	}

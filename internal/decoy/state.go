@@ -42,7 +42,10 @@ type Decoy struct {
 	Path   string `json:"path"`
 	Dev    uint64 `json:"dev"`
 	Ino    uint64 `json:"ino"`
-	UID    uint32 `json:"uid"`
+	// FS is its file system's statfs id (FSID), which holds across boots where Dev, btrfs's allocator's number, need not
+	// (Codex MED 5 on 5b20ceb); compared in Dev's place when set. A state before it has none.
+	FS  uint64 `json:"fs,omitempty"`
+	UID uint32 `json:"uid"`
 	// CtimeSec and CtimeNsec are its status change time: a write, chmod, link or xattr moves it, and no user sets it.
 	CtimeSec  int64 `json:"ctime_sec"`
 	CtimeNsec int64 `json:"ctime_nsec"`
@@ -66,9 +69,10 @@ type PersistTarget struct {
 	Path      string `json:"path"`
 	Technique string `json:"technique"`
 	Kind      string `json:"kind"`
-	// Dev and Ino are a tree's device and inode at the install: the boot attaches its rule by path, so a tree swapped
-	// for another, itself or by an ancestor, has a proven rule and only these tell (ADR 0097). Zero for a file or key.
-	Dev uint64 `json:"dev,omitempty"`
+	// FS and Ino are a tree's file system id and inode at the install (TreeID): the boot attaches its rule by path, so
+	// a tree swapped for another, itself or by an ancestor, has a proven rule and only these tell (ADR 0097). Zero for
+	// a file or key.
+	FS  uint64 `json:"fs,omitempty"`
 	Ino uint64 `json:"ino,omitempty"`
 }
 
@@ -149,8 +153,10 @@ func decodeState(b []byte) (State, error) {
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: path not clean and absolute, or repeated", i)
 		case !slices.Contains(PersistTechniques, t.Technique) || !slices.Contains([]string{"path", "dir", "open"}, t.Kind):
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: unknown technique or kind", i)
-		case t.Kind != "dir" && (t.Dev != 0 || t.Ino != 0):
+		case t.Kind != "dir" && (t.FS != 0 || t.Ino != 0):
 			return State{}, fmt.Errorf("decoy: state: persistence target %d: an identity on a file", i)
+		case (t.FS == 0) != (t.Ino == 0):
+			return State{}, fmt.Errorf("decoy: state: persistence target %d: half an identity", i)
 		}
 		paths[t.Path] = true
 	}

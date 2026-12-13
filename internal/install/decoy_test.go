@@ -251,7 +251,7 @@ func TestDecoyFirstInstall(t *testing.T) {
 	}
 	named := slices.Clone(st.Persist) // the trees' identity has its own test
 	for i := range named {
-		named[i].Dev, named[i].Ino = 0, 0
+		named[i].FS, named[i].Ino = 0, 0
 	}
 	if !slices.Equal(named, persistTargets(fakeHome, nil)) {
 		t.Errorf("the state's persistence targets %+v, not the rules'", st.Persist)
@@ -584,7 +584,7 @@ func TestDecoyFirstInstallCreatesEachDecoyExclusively(t *testing.T) {
 	defer home.Close() //nolint:errcheck // test root
 	h.put(t, fakeHome[1:]+"/.aws_token", []byte("mine\n"), 0o600)
 	a := Account{UID: os.Getuid(), GID: os.Getgid(), Home: fakeHome}
-	if _, err := placeDecoy(home, ".aws_token", a); !errors.Is(err, fs.ErrExist) || strings.Contains(err.Error(), "aws") {
+	if _, _, err := placeDecoy(home, ".aws_token", a); !errors.Is(err, fs.ErrExist) || strings.Contains(err.Error(), "aws") {
 		t.Fatalf("an existing name: %v", err)
 	}
 	if string(readFile(t, h, fakeHome+"/.aws_token")) != "mine\n" {
@@ -739,10 +739,10 @@ func TestDecoyKeepsOnlyTheAccountsFile(t *testing.T) {
 	home, err := os.OpenRoot(inHome(h, fakeHome))
 	must(t, err)
 	defer home.Close() //nolint:errcheck // read only
-	if kept, err := recorded(home, d, s.uid); err != nil || !kept {
+	if kept, _, err := recorded(home, d, s.uid); err != nil || !kept {
 		t.Fatalf("the account's own decoy: %v, %v", kept, err)
 	}
-	if kept, err := recorded(home, d, s.uid+1); err == nil || kept {
+	if kept, _, err := recorded(home, d, s.uid+1); err == nil || kept {
 		t.Fatalf("a decoy of the home's former owner kept: %v, %v", kept, err)
 	}
 }

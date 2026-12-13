@@ -136,16 +136,44 @@ func probePersist(t PersistTarget, nonce string) bool {
 
 // installedTree reports whether the tree at t's path is the one the state names, or the state names none.
 func installedTree(t PersistTarget) bool {
+	same, err := sameTree(t)
+	return err == nil && (t.Ino == 0 || same)
+}
+
+// sameTree is whether the directory at t's path has t's identity. It opens the path for its identity only, without
+// following a link or reading, so a link, file or FIFO put there neither passes nor blocks.
+func sameTree(t PersistTarget) (bool, error) {
 	fd, err := unix.Open(t.Path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("decoy: open: %w", err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
+	fs, ino, err := TreeID(fd)
+	return err == nil && fs == t.FS && ino == t.Ino, err
+}
+
+// TreeID is the identity of the directory open at fd (ADR 0097): its file system's id from statfs and its inode. btrfs
+// makes the id from its UUID and the subvolume, so it holds across boots where st_dev, an allocator's number, need not
+// (Codex MED 5 on 5b20ceb); a file system that gives none, as FUSE, has 0, which no recorded identity holds.
+func TreeID(fd int) (fs, ino uint64, err error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return false
+		return 0, 0, fmt.Errorf("decoy: fstat: %w", err)
 	}
-	return t.Ino == 0 || st.Dev == t.Dev && st.Ino == t.Ino
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return 0, 0, errors.New("decoy: not a directory")
+	}
+	fs, err = FSID(fd)
+	return fs, st.Ino, err
+}
+
+// FSID is the statfs id of the file system holding the file open at fd: on btrfs made from its UUID and the subvolume.
+func FSID(fd int) (uint64, error) {
+	var sf unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sf); err != nil {
+		return 0, fmt.Errorf("decoy: fstatfs: %w", err)
+	}
+	return uint64(uint32(sf.Fsid.Val[0]))<<32 | uint64(uint32(sf.Fsid.Val[1])), nil //nolint:gosec // the id's bits
 }
 
 // PersistProbeName is the file the daily test tries to make in a watched tree: the nonce makes it the test's alone.
