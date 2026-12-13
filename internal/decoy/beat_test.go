@@ -303,3 +303,20 @@ func TestACheckFailureWaitingAtAStopIsOwed(t *testing.T) {
 		t.Fatalf("waiting %d, cursor failed %v", len(u.s.waiting()), c.Failed)
 	}
 }
+
+// A check's failure still under way when the next check fails the same way is not queued again: the phone may be away
+// for longer than a beat, and one fault is one message (Codex MED 7 on 5b20ceb).
+func TestAFailureUnderWayIsNotQueuedAgain(t *testing.T) {
+	u := beatUnit(t)
+	skip := []int{1}
+	u.quietExec(t, &skip)
+	for range 2 {
+		u.clock.add(beat)
+		u.s.tick(t.Context()) // a check starts
+		u.clock.add(wantWait)
+		u.s.tick(t.Context()) // and fails, its message not yet delivered
+	}
+	if n := len(u.s.waiting()); n != 1 {
+		t.Fatalf("%d messages waiting for one fault", n)
+	}
+}

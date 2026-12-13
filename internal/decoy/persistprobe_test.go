@@ -2,14 +2,17 @@ package decoy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // persistProofRec is Laurel's record of the probe's attempt on a persistence target: its key, the attempt's name, the
@@ -29,10 +32,9 @@ func persistUnit(t *testing.T, skip string) (*unit, []PersistTarget) {
 	rc, tree := filepath.Join(home, ".zshrc"), filepath.Join(home, "autostart")
 	writeFile(t, rc, "", 0o600)
 	must(t, os.Mkdir(tree, 0o700))
-	var st syscall.Stat_t
-	must(t, syscall.Lstat(tree, &st))
+	fsid, ino := treeID(t, tree)
 	targets := []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: filepath.Join(home, ".zlogin"), Technique: "rc", Kind: "path"},
-		{Path: tree, Technique: "autostart", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
+		{Path: tree, Technique: "autostart", Kind: "dir", FS: fsid, Ino: ino}}
 	u.s.c.State.Persist = targets
 	decoys := u.onExec
 	u.onExec = func(nonce string) error {
@@ -165,19 +167,21 @@ func TestStatePersistTargets(t *testing.T) {
 		targets []PersistTarget
 		ok      bool
 	}{
-		"valid":             {ok, true},
-		"repeated":          {append(slices.Clone(ok), ok[0]), false},
-		"a decoy's path":    {[]PersistTarget{{Path: f.st.Decoys[0].Path, Technique: "rc", Kind: "path"}}, false},
-		"unknown technique": {[]PersistTarget{{Path: "/h/x", Technique: "cron", Kind: "path"}}, false},
-		"unknown kind":      {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "glob"}}, false},
-		"a tree's identity": {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Dev: 1, Ino: 2}}, true},
-		"a tree without":    {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir"}}, true},
-		"a file's identity": {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", Ino: 2}}, false},
-		"a key's device":    {[]PersistTarget{{Path: "/h/x", Technique: "key-read", Kind: "open", Dev: 1}}, false},
-		"a 64-bit inode":    {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Dev: 1, Ino: 1<<64 - 1}}, true},
-		"relative":          {[]PersistTarget{{Path: "h/x", Technique: "rc", Kind: "path"}}, false},
-		"too many":          {manyTargets(33), false},
-		"at the cap":        {manyTargets(32), true},
+		"valid":              {ok, true},
+		"repeated":           {append(slices.Clone(ok), ok[0]), false},
+		"a decoy's path":     {[]PersistTarget{{Path: f.st.Decoys[0].Path, Technique: "rc", Kind: "path"}}, false},
+		"unknown technique":  {[]PersistTarget{{Path: "/h/x", Technique: "cron", Kind: "path"}}, false},
+		"unknown kind":       {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "glob"}}, false},
+		"a tree's identity":  {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1, Ino: 2}}, true},
+		"half an identity":   {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", Ino: 2}}, false},
+		"a file system only": {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1}}, false},
+		"a tree without":     {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir"}}, true},
+		"a file's identity":  {[]PersistTarget{{Path: "/h/x", Technique: "rc", Kind: "path", Ino: 2}}, false},
+		"a key's device":     {[]PersistTarget{{Path: "/h/x", Technique: "key-read", Kind: "open", FS: 1}}, false},
+		"a 64-bit inode":     {[]PersistTarget{{Path: "/h/t", Technique: "unit", Kind: "dir", FS: 1, Ino: 1<<64 - 1}}, true},
+		"relative":           {[]PersistTarget{{Path: "h/x", Technique: "rc", Kind: "path"}}, false},
+		"too many":           {manyTargets(33), false},
+		"at the cap":         {manyTargets(32), true},
 	} {
 		st := f.st
 		st.Persist = c.targets
@@ -258,24 +262,125 @@ func TestPersistenceTargetUnknownFailsTheTest(t *testing.T) {
 func TestProbePersistTriesOnlyTheInstalledTree(t *testing.T) {
 	tree := filepath.Join(t.TempDir(), "tree")
 	must(t, os.Mkdir(tree, 0o300)) // no read, as the service sees dbus-1: only an O_PATH open gets its identity
-	var st syscall.Stat_t
-	must(t, syscall.Lstat(tree, &st))
+	fsid, ino := treeID(t, tree)
 	nonce := strings.Repeat("c", 32)
 	for label, c := range map[string]struct {
-		dev, ino uint64
-		want     bool
+		fs, ino uint64
+		want    bool
 	}{
-		"the installed tree": {st.Dev, st.Ino, true},
-		"another inode":      {st.Dev, st.Ino + 1, false},
-		"another device":     {st.Dev + 1, st.Ino, false},
-		"no identity":        {0, 0, true},
+		"the installed tree":    {fsid, ino, true},
+		"another inode":         {fsid, ino + 1, false},
+		"another file system":   {fsid + 1, ino, false},
+		"no identity":           {0, 0, true},
+		"a file system with no": {0, ino, false}, // FUSE gives no id: never the recorded tree
 	} {
-		if got := probePersist(PersistTarget{Path: tree, Technique: "unit", Kind: "dir", Dev: c.dev, Ino: c.ino}, nonce); got != c.want {
+		if got := probePersist(PersistTarget{Path: tree, Technique: "unit", Kind: "dir", FS: c.fs, Ino: c.ino}, nonce); got != c.want {
 			t.Errorf("%s: attempted %v", label, got)
 		}
 	}
 	if probePersist(PersistTarget{Path: filepath.Join(tree, "absent"), Technique: "unit", Kind: "dir"}, nonce) ||
 		probePersist(PersistTarget{Path: filepath.Join(tree, "absent"), Technique: "rc", Kind: "path"}, nonce) {
 		t.Error("an absent target was attempted")
+	}
+}
+
+// treeID is TreeID of the directory at p, opened as the service opens it.
+func treeID(t *testing.T, p string) (fs, ino uint64) {
+	t.Helper()
+	fd, err := unix.Open(p, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	must(t, err)
+	defer unix.Close(fd) //nolint:errcheck // O_PATH
+	fs, ino, err = TreeID(fd)
+	must(t, err)
+	return fs, ino
+}
+
+// A tree's identity is its file system's statfs id and inode, never st_dev, which btrfs allocates anew (Codex MED 5 on
+// 5b20ceb). A FIFO, a file or a link at a tree's path is no tree and opening it does not block (Codex HIGH 4): the
+// daily test says replaced.
+func TestATreeIsKnownByItsFileSystemIDAndInode(t *testing.T) {
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "tree")
+	must(t, os.Mkdir(tree, 0o700))
+	fsid, ino := treeID(t, tree)
+	var sf unix.Statfs_t
+	must(t, unix.Statfs(tree, &sf))
+	var st unix.Stat_t
+	must(t, unix.Lstat(tree, &st))
+	if want := uint64(uint32(sf.Fsid.Val[0]))<<32 | uint64(uint32(sf.Fsid.Val[1])); fsid != want || ino != st.Ino { //nolint:gosec // the id's bits
+		t.Fatalf("identity %x:%d, want %x:%d", fsid, ino, want, st.Ino)
+	}
+	must(t, os.Remove(tree))
+	must(t, unix.Mkfifo(tree, 0o600))
+	done := make(chan []string, 1)
+	go func() {
+		done <- swapped(PersistTarget{Path: tree, Technique: "unit", Kind: "dir", FS: fsid, Ino: ino}, 1)
+	}()
+	select {
+	case got := <-done:
+		if !slices.Equal(got, []string{"persistence unit 1 replaced"}) {
+			t.Fatalf("a FIFO at the tree: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a FIFO at the tree blocked")
+	}
+	for label, make := range map[string]func() error{
+		"a file": func() error { return os.WriteFile(tree, nil, 0o600) },
+		"a link": func() error { return os.Symlink(dir, tree) },
+	} {
+		must(t, os.Remove(tree))
+		must(t, make())
+		if _, _, err := treeIDAt(tree); err == nil {
+			t.Errorf("%s at the tree has an identity", label)
+		}
+	}
+}
+
+// treeIDAt is TreeID of whatever is at p, opened as a directory would be.
+func treeIDAt(p string) (fs, ino uint64, err error) {
+	fd, err := unix.Open(p, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unix.Close(fd) //nolint:errcheck // O_PATH
+	return TreeID(fd)
+}
+
+// A decoy is known by its file system's statfs id when the state has one, so a device number btrfs allocates anew at
+// boot is no change (Codex MED 5 on 5b20ceb); a state before the id still compares the device. A FIFO at the name is a
+// change, and opening it does not block.
+func TestADecoyIsKnownByItsFileSystemID(t *testing.T) {
+	f := newFixture(t)
+	d := f.st.Decoys[0]
+	fd, err := unix.Open(d.Path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	must(t, err)
+	fsid, err := FSID(fd)
+	must(t, errors.Join(err, unix.Close(fd)))
+	for label, c := range map[string]struct {
+		fs, dev uint64
+		want    string
+	}{
+		"the file system, the device renumbered": {fsid, d.Dev + 1, ""},
+		"another file system":                    {fsid + 1, d.Dev, "changed"},
+		"no id, the device":                      {0, d.Dev, ""},
+		"no id, another device":                  {0, d.Dev + 1, "changed"},
+	} {
+		e := d
+		e.FS, e.Dev = c.fs, c.dev
+		if got := changed(e); got != c.want {
+			t.Errorf("%s: %q, want %q", label, got, c.want)
+		}
+	}
+	must(t, os.Remove(d.Path))
+	must(t, unix.Mkfifo(d.Path, 0o600))
+	done := make(chan string, 1)
+	go func() { done <- changed(d) }()
+	select {
+	case got := <-done:
+		if got != "changed" {
+			t.Fatalf("a FIFO at the decoy: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a FIFO at the decoy blocked")
 	}
 }

@@ -180,8 +180,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if cfg.BootTime != nil {
 		boot, _ = cfg.BootTime() // without it nothing counts as loaded
 	}
-	newTree, err := treesReady(home, acct.Home, p.targets, boot)
-	if err != nil {
+	if err := treesReady(home, acct.Home, p.targets); err != nil {
 		return err
 	}
 	if err := identify(home, acct.Home, p.targets); err != nil {
@@ -189,12 +188,19 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	for _, w := range p.wasTrees { // a tree swapped since the install would be blessed: the maintainer looks first
 		i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
-		if w.Ino != 0 && i >= 0 && (p.targets[i].Dev != w.Dev || p.targets[i].Ino != w.Ino) {
-			rel := strings.TrimPrefix(w.Path, acct.Home+"/")
-			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, "+
-				"remove its dev and ino from the state, keeping the file's owner and mode: jq '(.persist[] | select(.path == %q)) |= del(.dev, .ino)' /%s > /root/state.json && cat /root/state.json > /%s; then install again",
-				rel, w.Path, decoyState, decoyState)
+		if w.Ino != 0 && i >= 0 && (p.targets[i].FS != w.FS || p.targets[i].Ino != w.Ino) {
+			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, %s; then install again",
+				strings.TrimPrefix(w.Path, acct.Home+"/"), forgetTree(w.Path))
 		}
+	}
+	// A tree's rule hangs on what its path named at boot: restarting suffices only for a tree the installed state
+	// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
+	// or by hand, recorded nothing the boot saw.
+	newTree := !p.keep || !stateBefore(host, boot)
+	for _, t := range p.targets {
+		newTree = newTree || t.Kind == "dir" && !slices.ContainsFunc(p.wasTrees, func(w decoy.PersistTarget) bool {
+			return w.Path == t.Path && w.Ino != 0 && w.FS == t.FS && w.Ino == t.Ino
+		})
 	}
 	p.persist = persistRulesText(p.targets)
 	if p.locks, err = lockTargets(home, acct); err != nil {
@@ -212,13 +218,14 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
 	}
-	// A file this run locks may still be open for writing in a running process, and a tree made since boot has no rule:
-	// a reboot ends the one and attaches the other (ADR 0097, 0099). The attribute counts, as a stopped run's state
-	// names locks tmpfiles never set.
+	// A file locked since boot may still be open for writing in a running process, and a tree new to the state has no
+	// rule: a reboot ends the one and attaches the other (ADR 0097, 0099). The attribute counts, as a stopped run's
+	// state names locks tmpfiles never set; setting it changes the file's ctime and tmpfiles at boot leaves a held one
+	// alone, so a ctime since boot is a lock set in this boot, by any run (Codex HIGH 2 on 5b20ceb).
 	newLock := false
 	for _, l := range p.locks {
 		held, err := cfg.Immutable(filepath.Join(cfg.Root, l))
-		newLock = newLock || err != nil || !held || !slices.Contains(p.wasLocked, l)
+		newLock = newLock || err != nil || !held || !slices.Contains(p.wasLocked, l) || !changedBefore(filepath.Join(cfg.Root, l), boot)
 	}
 	*rulesLoaded = p.loaded && persistLoaded && !newLock && !newTree
 	*writing = true
@@ -331,7 +338,7 @@ func planDecoys(cfg Config, host, home *os.Root, a Account) (decoyPlan, error) {
 		if path.Dir(d.Path) != a.Home {
 			return p, fmt.Errorf("installed decoy %d is not in the user's home", d.Number)
 		}
-		kept, err := recorded(home, d, a.UID)
+		kept, _, err := recorded(home, d, a.UID)
 		if err != nil {
 			return p, err
 		}
@@ -421,20 +428,45 @@ func present(host *os.Root, name string) (bool, error) {
 // recorded is whether decoy d is present in the home as the very file the state records: a regular file with one link
 // of the same device, inode, owner and ctime, the owner still the account's uid. Absent is false; any other file there
 // refuses, as the home's owner chose it and a reinstall must not make it the decoy. The installer never removes it.
-func recorded(home *os.Root, d decoy.Decoy, uid int) (bool, error) {
-	fi, err := home.Lstat(path.Base(d.Path))
+// Its file system is the statfs id the state records, or the device in a state before it; fs is the id it has now, for
+// the state to record.
+func recorded(home *os.Root, d decoy.Decoy, uid int) (kept bool, fs uint64, err error) {
+	st, fs, err := fileAt(home, path.Base(d.Path))
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
+	case errors.Is(err, unix.ENOENT):
+		return false, 0, nil
 	case err != nil:
-		return false, fmt.Errorf("installed decoy %d: %w", d.Number, unnamed(err))
+		return false, 0, fmt.Errorf("installed decoy %d: %w", d.Number, unnamed(err))
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.Mode().IsRegular() || !ok || st.Nlink != 1 || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID ||
-		int64(st.Uid) != int64(uid) || st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
-		return false, fmt.Errorf("installed decoy %d is not the file the state records: move it away and install again", d.Number)
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Ino != d.Ino || st.Uid != d.UID ||
+		int64(st.Uid) != int64(uid) || st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec ||
+		d.FS != 0 && fs != d.FS || d.FS == 0 && st.Dev != d.Dev {
+		return false, 0, fmt.Errorf("installed decoy %d is not the file the state records: move it away and install again", d.Number)
 	}
-	return true, nil
+	return true, fs, nil
+}
+
+// fileAt is the stat and statfs id of name in the home, opened for them alone: no link followed, nothing read.
+func fileAt(home *os.Root, name string) (unix.Stat_t, uint64, error) {
+	var st unix.Stat_t
+	dir, err := home.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return st, 0, fmt.Errorf("open: %w", err)
+	}
+	defer dir.Close() //nolint:errcheck // O_PATH, nothing to flush
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return st, 0, fmt.Errorf("open: %w", err)
+	}
+	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
+	if err := unix.Fstat(fd, &st); err != nil {
+		return st, 0, fmt.Errorf("fstat: %w", err)
+	}
+	fs, err := decoy.FSID(fd)
+	if err != nil {
+		return st, 0, fmt.Errorf("file system: %w", err)
+	}
+	return st, fs, nil
 }
 
 // draw picks 3 to 5 composed names free in the home, and the test decoy's name.
@@ -486,19 +518,21 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 	taken := map[uint64]int{}
 	for i, d := range p.decoys {
 		if p.keep && p.kept[i] {
-			switch kept, err := recorded(home, d, p.acct.UID); {
+			kept, fs, err := recorded(home, d, p.acct.UID)
+			switch {
 			case err != nil:
 				return fmt.Errorf("step decoy %d: changed since the check: %w", d.Number, err)
 			case !kept:
 				return fmt.Errorf("step decoy %d: missing since the check", d.Number)
 			}
+			d.FS = fs // a state before the file system id gets it now, from the file it just proved
 		} else {
-			fi, err := placeDecoy(home, path.Base(d.Path), p.acct)
+			fi, fs, err := placeDecoy(home, path.Base(d.Path), p.acct)
 			if err != nil {
 				return fmt.Errorf("step decoy %d: %w", d.Number, err)
 			}
 			s, _ := fi.Sys().(*syscall.Stat_t) // a Stat on Linux
-			d.Dev, d.Ino, d.UID, d.CtimeSec, d.CtimeNsec = s.Dev, s.Ino, s.Uid, s.Ctim.Sec, s.Ctim.Nsec
+			d.Dev, d.Ino, d.FS, d.UID, d.CtimeSec, d.CtimeNsec = s.Dev, s.Ino, fs, s.Uid, s.Ctim.Sec, s.Ctim.Nsec
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
@@ -623,25 +657,66 @@ func identify(home *os.Root, abs string, targets []decoy.PersistTarget) error {
 			continue
 		}
 		rel := strings.TrimPrefix(t.Path, abs+"/")
-		fi, err := home.Lstat(rel)
-		if err != nil {
+		fs, ino, err := treeAt(home, rel)
+		switch {
+		case err != nil:
 			return fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
+		case fs == 0 || ino == 0:
+			return fmt.Errorf("watched directory ~/%s: its file system gives no id or inode, so no swap of it could be told", rel)
 		}
-		s, _ := fi.Sys().(*syscall.Stat_t) // a Stat on Linux
-		if s == nil || s.Ino == 0 {
-			return fmt.Errorf("watched directory ~/%s: its filesystem gives no inode, so no swap of it could be told", rel)
-		}
-		targets[i].Dev, targets[i].Ino = s.Dev, s.Ino
+		targets[i].FS, targets[i].Ino = fs, ino
 	}
 	return nil
 }
 
+// treeAt is the identity of the directory at rel, opened once for it alone: no link followed, nothing read, so a FIFO,
+// file or link put there after treesReady's stat is refused, never waited on (Codex HIGH 4 on 5b20ceb). os.Root
+// follows a last link inside the root whatever O_NOFOLLOW says (go1.27), so the root opens the parent and openat the
+// name.
+func treeAt(home *os.Root, rel string) (fs, ino uint64, err error) {
+	parent, err := home.OpenFile(path.Dir(rel), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open: %w", err)
+	}
+	defer parent.Close() //nolint:errcheck // O_PATH, nothing to flush
+	fd, err := unix.Openat(int(parent.Fd()), path.Base(rel), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open: %w", err)
+	}
+	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
+	if fs, ino, err = decoy.TreeID(fd); err != nil {
+		return 0, 0, fmt.Errorf("identity: %w", err)
+	}
+	return fs, ino, nil
+}
+
+// forgetTree is root's command that drops a tree's identity from the installed state, so the next install records
+// the tree as it is: a new file beside the state, given its owner and mode, renamed over it, so a stop leaves the
+// state whole (Codex MED 6 on 5b20ceb).
+func forgetTree(abs string) string {
+	s := "/" + decoyState
+	return fmt.Sprintf("jq '(.persist[] | select(.path == %q)) |= del(.fs, .ino)' %s > %s.new && chown --reference=%s %s.new && "+
+		"chmod --reference=%s %s.new && mv -f %s.new %s", abs, s, s, s, s, s, s, s, s)
+}
+
+// stateBefore is whether the installed state was last written before boot, so the identities it records are ones
+// that boot's rules saw.
+func stateBefore(host *os.Root, boot time.Time) bool {
+	fi, err := host.Lstat(decoyState)
+	return err == nil && !boot.IsZero() && fi.ModTime().Before(boot)
+}
+
+// changedBefore is whether the file at p last changed, contents or attributes, before boot.
+func changedBefore(p string, boot time.Time) bool {
+	var st unix.Stat_t
+	return unix.Lstat(p, &st) == nil && !boot.IsZero() && time.Unix(st.Ctim.Sec, st.Ctim.Nsec).Before(boot)
+}
+
 // treesReady stops the install before its first write at a watched directory that is missing, whose rule the kernel
 // refuses at every boot, or that the service cannot reach through each directory from the home down, whose daily test
-// then proves nothing there (ADR 0097). It says too whether one was made after boot, which no rule watches yet.
-// mkdir -p under umask 027 leaves its parents closed, so the advice opens each.
-func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget, boot time.Time) (bool, error) {
-	made := false
+// then proves nothing there (ADR 0097). mkdir -p under umask 027 leaves its parents closed, so the advice opens each.
+// It only stats: identify opens each tree, once.
+func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget) error {
 	for _, t := range targets {
 		if t.Kind != "dir" {
 			continue
@@ -657,45 +732,20 @@ func treesReady(home *os.Root, abs string, targets []decoy.PersistTarget, boot t
 			fi, err := home.Lstat(path.Join(parts[:i+1]...))
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
-				return false, fmt.Errorf("watched directory ~/%s is missing: as the user, %s; then install again", rel, fix)
+				return fmt.Errorf("watched directory ~/%s is missing: as the user, %s; then install again", rel, fix)
 			case err != nil:
-				return false, fmt.Errorf("watched directory %s: %w", p, unnamed(err))
+				return fmt.Errorf("watched directory %s: %w", p, unnamed(err))
 			case !fi.IsDir():
-				return false, fmt.Errorf("watched directory %s is a link or not a directory: as the user, move it aside, %s; then install again", p, fix)
+				return fmt.Errorf("watched directory %s is a link or not a directory: as the user, move it aside, %s; then install again", p, fix)
 			case fi.Mode().Perm()&0o001 == 0:
 				closed = append(closed, p)
 			}
 		}
 		if len(closed) > 0 {
-			return false, fmt.Errorf("watched directory ~/%s is closed to the service: as the user, chmod o+x %s; then install again", rel, strings.Join(closed, " "))
-		}
-		if !boot.IsZero() {
-			born, err := bornAt(home, rel)
-			if err != nil {
-				return false, fmt.Errorf("watched directory ~/%s: %w", rel, unnamed(err))
-			}
-			made = made || born.After(boot)
+			return fmt.Errorf("watched directory ~/%s is closed to the service: as the user, chmod o+x %s; then install again", rel, strings.Join(closed, " "))
 		}
 	}
-	return made, nil
-}
-
-// bornAt is when a directory was made, or its last change where the file system keeps no birth: never earlier.
-func bornAt(home *os.Root, rel string) (time.Time, error) {
-	f, err := home.Open(rel)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("open: %w", err)
-	}
-	defer f.Close() //nolint:errcheck // read only
-	var st unix.Statx_t
-	if err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BTIME|unix.STATX_CTIME, &st); err != nil {
-		return time.Time{}, fmt.Errorf("statx: %w", err)
-	}
-	ts := st.Ctime
-	if st.Mask&unix.STATX_BTIME != 0 {
-		ts = st.Btime
-	}
-	return time.Unix(ts.Sec, int64(ts.Nsec)), nil
+	return nil
 }
 
 // lockNames are the shell's startup files and authorized_keys, relative to the home (ADR 0099). No directory: its
@@ -819,22 +869,23 @@ func (p *decoyPlan) placeShared(cfg Config, host *os.Root, gid int, dir fs.FileI
 }
 
 // placeDecoy makes the decoy name in the home, exclusively and without following a link, given to the user by its
-// descriptor, 0600, of key-shaped random text, and returns its stat.
-func placeDecoy(home *os.Root, name string, a Account) (fs.FileInfo, error) {
+// descriptor, 0600, of key-shaped random text, and returns its stat and file system id.
+func placeDecoy(home *os.Root, name string, a Account) (fs.FileInfo, uint64, error) {
 	f, err := home.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return nil, unnamed(err)
+		return nil, 0, unnamed(err)
 	}
 	_, werr := f.Write(decoyContent(name))
 	if err := errors.Join(werr, f.Chown(a.UID, a.GID), f.Chmod(0o600), f.Sync()); err != nil {
 		_ = f.Close() // the write already failed
-		return nil, unnamed(err)
+		return nil, 0, unnamed(err)
 	}
 	fi, err := f.Stat()
-	if err := errors.Join(err, f.Close()); err != nil {
-		return nil, unnamed(err)
+	fsid, ferr := decoy.FSID(int(f.Fd()))
+	if err := errors.Join(err, ferr, f.Close()); err != nil {
+		return nil, 0, unnamed(err)
 	}
-	return fi, nil
+	return fi, fsid, nil
 }
 
 // placeTest returns the test decoy's inode: on a reinstall the installed one, made again at its name when absent;

@@ -2,10 +2,12 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
+	"golang.org/x/sys/unix"
 )
 
 // The rules: -c first; writes and attribute changes of the shell's startup files, the user's units, autostart entries
@@ -269,7 +272,7 @@ func TestATreeMadeSinceBootAsksForAReboot(t *testing.T) {
 	editState(t, h, s, func(st *decoy.State) { // the maintainer clears the tree's identity, as the refusal asks
 		for i := range st.Persist {
 			if st.Persist[i].Path == fakeHome+"/.config/environment.d" {
-				st.Persist[i].Dev, st.Persist[i].Ino = 0, 0
+				st.Persist[i].FS, st.Persist[i].Ino = 0, 0
 			}
 		}
 	})
@@ -289,17 +292,16 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 		t.Helper()
 		trees := 0
 		for _, p := range installedState(t, h, s).Persist {
-			var on syscall.Stat_t
 			if p.Kind != "dir" {
-				if p.Dev != 0 || p.Ino != 0 {
+				if p.FS != 0 || p.Ino != 0 {
 					t.Errorf("%s: %s has an identity", label, p.Path)
 				}
 				continue
 			}
 			trees++
-			must(t, syscall.Lstat(filepath.Join(h.cfg.Root, p.Path), &on))
-			if p.Ino == 0 || p.Dev != on.Dev || p.Ino != on.Ino {
-				t.Errorf("%s: %s recorded %d:%d, is %d:%d", label, p.Path, p.Dev, p.Ino, on.Dev, on.Ino)
+			fs, ino := treeIdentity(t, filepath.Join(h.cfg.Root, p.Path))
+			if p.Ino == 0 || p.FS != fs || p.Ino != ino {
+				t.Errorf("%s: %s recorded %x:%d, is %x:%d", label, p.Path, p.FS, p.Ino, fs, ino)
 			}
 		}
 		if trees != 5 {
@@ -308,18 +310,18 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	}
 	must(t, h.installDecoys(t, s))
 	check("first install")
-	other := func(dev uint64) {
+	other := func(fs uint64) {
 		editState(t, h, s, func(st *decoy.State) {
 			for i := range st.Persist {
 				if strings.HasSuffix(st.Persist[i].Path, "/autostart") {
-					st.Persist[i].Dev += dev
+					st.Persist[i].FS += fs
 				}
 			}
 		})
 	}
-	other(1) // the same inode on another device is another tree
+	other(1) // the same inode on another file system is another tree
 	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "~/.config/autostart is not the one installed") {
-		t.Fatalf("another device: %v", err)
+		t.Fatalf("another file system: %v", err)
 	}
 	other(^uint64(0)) // back: minus one
 	must(t, h.installDecoys(t, s))
@@ -331,7 +333,7 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	err := h.installDecoys(t, s)
 	unchanged(t, "a new tree", h.cfg.Root, before)
 	if err == nil || !strings.Contains(err.Error(), "watched directory ~/.config/environment.d is not the one installed") ||
-		!strings.Contains(err.Error(), "as root, remove its dev and ino from the state, keeping the file's owner and mode: jq '(.persist[] | select(.path == \"/home/user/.config/environment.d\")) |= del(.dev, .ino)' /var/lib/balistid-decoy/state.json > /root/state.json && cat /root/state.json > /var/lib/balistid-decoy/state.json;") {
+		!strings.Contains(err.Error(), "as root, "+forgetTree("/home/user/.config/environment.d")+"; then install again") {
 		t.Fatalf("a new tree: %v", err)
 	}
 	if len(s.cmds) != 0 {
@@ -340,10 +342,150 @@ func TestDecoyInstallRecordsEachTreesIdentity(t *testing.T) {
 	editState(t, h, s, func(st *decoy.State) {
 		for i := range st.Persist {
 			if strings.HasSuffix(st.Persist[i].Path, "/environment.d") {
-				st.Persist[i].Dev, st.Persist[i].Ino = 0, 0
+				st.Persist[i].FS, st.Persist[i].Ino = 0, 0
 			}
 		}
 	})
 	must(t, h.installDecoys(t, s))
 	check("reinstall after the maintainer cleared it")
+}
+
+// treeIdentity is decoy.TreeID of the directory at p.
+func treeIdentity(t *testing.T, p string) (fs, ino uint64) {
+	t.Helper()
+	fd, err := unix.Open(p, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	must(t, err)
+	defer unix.Close(fd) //nolint:errcheck // O_PATH
+	fs, ino, err = decoy.TreeID(fd)
+	must(t, err)
+	return fs, ino
+}
+
+// A tree moved into place keeps its birth time, so only an identity the state recorded before boot says the boot's
+// rule hangs on it: a tree adopted by clearing its identity asks for a reboot, even with the state's old time (Codex
+// HIGH 3 on 5b20ceb).
+func TestAnAdoptedTreeAsksForAReboot(t *testing.T) {
+	h, s := newDecoyHost(t)
+	tree := filepath.Join(h.cfg.Root, fakeHome, ".config", "environment.d")
+	must(t, os.Mkdir(tree+".old", 0o700))
+	must(t, os.Chmod(tree+".old", 0o755)) //nolint:gosec // the mode the service needs
+	must(t, h.installDecoys(t, s))
+	time.Sleep(20 * time.Millisecond)
+	boot := time.Now()
+	h.cfg.BootTime = func() (time.Time, error) { return boot, nil }
+	must(t, os.Rename(tree, tree+".gone"))
+	must(t, os.Rename(tree+".old", tree))
+	editState(t, h, s, func(st *decoy.State) { // the maintainer clears its identity, as the refusal asks
+		for i := range st.Persist {
+			if st.Persist[i].Path == fakeHome+"/.config/environment.d" {
+				st.Persist[i].FS, st.Persist[i].Ino = 0, 0
+			}
+		}
+	})
+	old := boot.Add(-time.Hour)
+	must(t, os.Chtimes(filepath.Join(h.cfg.Root, decoyState), old, old))
+	must(t, h.installDecoys(t, s))
+	if s.rulesLoaded {
+		t.Fatal("a tree moved in since boot, and only a restart asked for")
+	}
+}
+
+// The installer opens a watched tree once, for its identity alone: a FIFO, a file or a link put at its path after the
+// stat is refused at once, never opened to read (Codex HIGH 4 on 5b20ceb).
+func TestATreesIdentityOpensNothingButADirectory(t *testing.T) {
+	dir := t.TempDir()
+	home, err := os.OpenRoot(dir)
+	must(t, err)
+	defer home.Close() //nolint:errcheck // read only
+	must(t, os.Mkdir(filepath.Join(dir, "tree"), 0o700))
+	if fs, ino, err := treeAt(home, "tree"); err != nil || fs == 0 || ino != lstat(t, filepath.Join(dir, "tree")).Ino {
+		t.Fatalf("a directory: %x:%d, %v", fs, ino, err)
+	}
+	must(t, unix.Mkfifo(filepath.Join(dir, "fifo"), 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, "file"), nil, 0o600))
+	must(t, os.Symlink("tree", filepath.Join(dir, "link")))
+	for _, name := range []string{"fifo", "file", "link"} {
+		done := make(chan error, 1)
+		go func() { _, _, err := treeAt(home, name); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: taken for a tree", name)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: the open waits", name)
+		}
+	}
+}
+
+// Each decoy's file system id is recorded; a state before the ids gets them on the next install, from the decoy it
+// just proved by its device. After that the device no longer counts, so btrfs numbering it anew at boot refuses
+// nothing (Codex MED 5 on 5b20ceb).
+func TestAnInstallRecordsEachDecoysFileSystemID(t *testing.T) {
+	h, s := newDecoyHost(t)
+	ids := func(label string) {
+		t.Helper()
+		for _, d := range installedState(t, h, s).Decoys {
+			fd, err := unix.Open(inHome(h, d.Path), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			must(t, err)
+			fsid, err := decoy.FSID(fd)
+			must(t, errors.Join(err, unix.Close(fd)))
+			if d.FS == 0 || d.FS != fsid {
+				t.Fatalf("%s: decoy %d recorded %x, is %x", label, d.Number, d.FS, fsid)
+			}
+		}
+	}
+	must(t, h.installDecoys(t, s))
+	ids("first install")
+	editState(t, h, s, func(st *decoy.State) {
+		for i := range st.Decoys {
+			st.Decoys[i].FS = 0
+		}
+	})
+	must(t, h.installDecoys(t, s))
+	ids("a state before the ids")
+	editState(t, h, s, func(st *decoy.State) {
+		for i := range st.Decoys {
+			st.Decoys[i].Dev++
+		}
+	})
+	must(t, h.installDecoys(t, s))
+}
+
+// The refusal's command forgets one tree's identity through a new file renamed over the state, with the state's owner
+// and mode: the state stays whole if any step fails, and the next install records the tree (Codex MED 6 on 5b20ceb).
+func TestForgettingATreeLeavesAWholeState(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state.json")
+	tree := decoy.PersistTarget{Path: "/home/m/.config/autostart", Technique: "autostart", Kind: "dir", FS: 7, Ino: 9}
+	kept := decoy.PersistTarget{Path: "/home/m/.config/systemd/user", Technique: "unit", Kind: "dir", FS: 7, Ino: 8}
+	b, err := json.Marshal(decoy.State{SchemaVersion: decoy.SchemaVersion, Persist: []decoy.PersistTarget{tree, kept}})
+	must(t, err)
+	must(t, os.WriteFile(state, b, 0o640)) //nolint:gosec // the state's own mode
+	cmd := strings.ReplaceAll(forgetTree(tree.Path), "/"+decoyState, state)
+	run := func(path string) error {
+		c := exec.CommandContext(t.Context(), "/bin/sh", "-c", cmd) //nolint:gosec // the refusal's command, as root runs it
+		c.Env = []string{"PATH=" + path}
+		return c.Run()
+	}
+	if err := run(t.TempDir()); err == nil || string(readAll(t, state)) != string(b) { // no jq: a step fails
+		t.Fatalf("a failed step: %v, state %s", err, readAll(t, state))
+	}
+	must(t, run(os.Getenv("PATH")))
+	var got decoy.State
+	must(t, json.Unmarshal(readAll(t, state), &got))
+	tree.FS, tree.Ino = 0, 0
+	if !slices.Equal(got.Persist, []decoy.PersistTarget{tree, kept}) || lstat(t, state).Mode&0o777 != 0o640 {
+		t.Fatalf("after: %+v, mode %o", got.Persist, lstat(t, state).Mode&0o777)
+	}
+}
+
+func readAll(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p) //nolint:gosec // a test file
+	must(t, err)
+	return b
 }

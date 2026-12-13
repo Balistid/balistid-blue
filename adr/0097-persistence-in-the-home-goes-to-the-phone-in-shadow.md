@@ -35,8 +35,8 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 4. Shadow until the maintainer's own edits are counted for seven days; more than 2 a day means redesign before live.
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
-   targets, a tree with its device and inode at the install: another fails as "replaced", none as "identity unknown"
-   until a reinstall (2026-12-13). The printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a file once there and gone, until it is back or root removes the stopped service's `cursor.json`.
+   targets, a tree with its file system's statfs id and inode, read through one `O_PATH` open: another fails as "replaced", none as "identity unknown"
+   until a reinstall (2026-12-13; statfs id 2026-12-14, Codex on 5b20ceb). The printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a file once there and gone, until it is back or root removes the stopped service's `cursor.json`.
 
 ## Alternatives considered
 
@@ -50,10 +50,10 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 
 - Own edits alarm; program and parent, the only hint, can be forged. EEXIST of a call that makes a name (sandbox placeholder) is only logged, local fs.
 - Rules need absolute paths (project agent settings, git hooks unwatched; cron out, PAM refuses it); a changed rules
-  file loads at the next boot (`-e 2`); a new key waits for a reinstall, and so does a watched directory made anew.
+  file loads at the next boot (`-e 2`); a new key waits for a reinstall, and so does a watched directory made anew; a restart suffices only for trees the state recorded and locks set before the boot (Codex HIGH 2, 3).
 - Closed for one swap (was HIGH): a `dir=` tree swapped, itself or by an ancestor, then a reboot that moves its rule to the
   new tree, fails the test as "replaced" (point 5); the probe makes its attempt only in the tree it found to be the
-  installed one (an `O_PATH` open, then the path: two calls apart; an `openat` on that open with the target's number in the probe's name would close it, once Lab measures the record it makes), and a reinstall stops at a swapped tree until root clears its identity. Both device and inode count: btrfs repeats inode numbers across subvolumes. Residual, reasoned,
+  installed one (an `O_PATH` open, then the path: two calls apart; an `openat` on that open with the target's number in the probe's name would close it, once Lab measures the record it makes), and a reinstall stops at a swapped tree until root clears its identity. The statfs id and inode count: btrfs repeats inodes across subvolumes and may number a device anew at boot; decoys too. Residual, reasoned,
   not measured: swap, plant, reboot, put the original back and reboot again, all before the test, passes, as a moved
   ancestor leaves no record; a FUSE mount on a subdirectory of a tree, for one boot. `path=` rules on ancestors would see the move at once but every save in `~/.local/share` too (to measure). A test never shows a write made while no rule was attached. Traverse on `~/.ssh` lets the service open its world-readable files
   (`*.pub`, `known_hosts`, `config`); a `~/.ssh` made after the install fails the test until `setfacl` again.

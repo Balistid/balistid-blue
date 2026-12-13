@@ -136,7 +136,7 @@ type service struct {
 	testPath   detect.Rule // a record of the test decoy's path
 	next       time.Time   // the next test, wall clock
 	lastTest   time.Time   // when the last test or check started, monotonic: the next check is a beat after it
-	beatFailed string      // the causes the last check's failure sent, so the same failure is sent once
+	beatFailed string      // the causes the last check's failure sent or is sending, so the same failure is sent once
 	beatEra    *byte       // new at each daily test and passing check: a late-accepted failure from before is no memory
 	restarted  bool        // no test finished since the service started
 	test       *pending
@@ -944,7 +944,7 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 	var proofs []persistProof
 	var causes []string
 	for i, t := range s.c.State.Persist {
-		fi, err := os.Lstat(t.Path)
+		_, err := os.Lstat(t.Path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			if t.Kind == "dir" || slices.Contains(s.present, targetID(t)) {
@@ -959,7 +959,7 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 			continue
 		}
 		if t.Kind == "dir" {
-			causes = append(causes, swapped(t, fi, i+1)...)
+			causes = append(causes, swapped(t, i+1)...)
 		}
 		name := t.Path
 		if t.Kind == "dir" {
@@ -977,12 +977,11 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 // swapped is the daily test's cause for a tree that is not the one installed: the boot attaches a dir= rule by path,
 // so after a swap of the tree or an ancestor and a reboot its probe is proven on the new tree, and only the identity
 // tells (ADR 0097). A state without one was written before it; a reinstall records it.
-func swapped(t PersistTarget, fi fs.FileInfo, n int) []string {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	switch {
-	case t.Ino == 0:
+func swapped(t PersistTarget, n int) []string {
+	if t.Ino == 0 {
 		return []string{fmt.Sprintf("persistence %s %d identity unknown, reinstall", t.Technique, n)}
-	case !ok || st.Dev != t.Dev || st.Ino != t.Ino:
+	}
+	if same, err := sameTree(t); err != nil || !same {
 		return []string{fmt.Sprintf("persistence %s %d replaced", t.Technique, n)}
 	}
 	return nil
@@ -1061,20 +1060,25 @@ func (t *pending) persistProven() bool {
 	return !slices.ContainsFunc(t.persist, func(p persistProof) bool { return !p.proven })
 }
 
-// changed is why the decoy is no longer the regular file of the same device, inode, owner and ctime, or "". Both
-// devices come from stat, so a btrfs subvolume's device compares with itself. The ctime catches a change made while no
-// rule was loaded, between the install and the reboot. EACCES is the home's traverse ACL gone (ADR 0085), not a
-// changed decoy.
+// changed is why the decoy is no longer the regular file of the same file system, inode, owner and ctime, or "", all
+// read from one descriptor that opens nothing but the name. The file system is its statfs id when the state has one,
+// else its device. The ctime catches a change made while no rule was loaded, between the install and the reboot.
+// EACCES is the home's traverse ACL gone (ADR 0085), not a changed decoy.
 func changed(d Decoy) string {
-	fi, err := os.Lstat(d.Path)
+	fd, err := unix.Open(d.Path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	switch {
 	case errors.Is(err, syscall.EACCES):
 		return "unreachable (acl)"
 	case err != nil:
 		return "changed"
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Dev != d.Dev || st.Ino != d.Ino || st.Uid != d.UID ||
+	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Ino != d.Ino || st.Uid != d.UID ||
 		st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec {
+		return "changed"
+	}
+	if fs, err := FSID(fd); d.FS != 0 && (err != nil || fs != d.FS) || d.FS == 0 && st.Dev != d.Dev {
 		return "changed"
 	}
 	return ""
@@ -1147,12 +1151,15 @@ func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 		return
 	}
 	_, text := testText(t.nonce, false, causes)
+	// Sent or under way: the next check's same failure waits for it, as the phone may be away for a beat (Codex MED 7
+	// on 5b20ceb). A send that fails frees it, unless a pass or a daily test since has already.
 	era := s.beatEra
+	s.beatFailed = cause
 	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause, title: beatFailedTitle, text: text, prio: PriorityDefault,
 		verdict: true, // waiting at a stop, it is owed to the next daily test
-		done: []func(bool){func(ok bool) { // only a failure the phone got, before anything since said all is well
-			if ok && s.beatEra == era {
-				s.beatFailed = cause
+		done: []func(bool){func(ok bool) {
+			if !ok && s.beatEra == era && s.beatFailed == cause {
+				s.beatFailed = ""
 			}
 		}}})
 }
