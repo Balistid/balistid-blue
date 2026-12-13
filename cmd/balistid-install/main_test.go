@@ -254,6 +254,9 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 		},
 		decoy: func(ctx context.Context, cfg install.Config, d, u, f string) (bool, error) {
 			got(ctx, cfg, "decoy", d, u, f)
+			if err == nil {
+				cfg.Notice("not watched: a line from the install")
+			}
 			return loaded, err
 		},
 	}, &calls
@@ -270,6 +273,7 @@ func outputWith(t *testing.T, cfg install.Config, in installers, args []string, 
 // real host only root reaches these lines.
 func TestRunPrintsEachOutcome(t *testing.T) {
 	const dir, user, fp = "/bundle", "maint", "SHA256:x"
+	const unwatched = "not watched: a line from the install\n" // the decoy install's notice, before the advice
 	home := install.Config{Root: testRoot, LookupAccount: func(name string) (install.Account, error) {
 		if name != user {
 			return install.Account{}, errors.New("looked up " + name)
@@ -294,11 +298,11 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
 			"balistid-install: " + install.RecorderNotice + "\n"},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", ""},
+			unwatched + decoyDone + "\n" + decoyTraverse("/home/m") + "\n", ""},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
-			decoyLoaded + "\n" + decoyTraverse("/home/m") + "\n", ""},
+			unwatched + decoyLoaded + "\n" + decoyTraverse("/home/m") + "\n", ""},
 		{"decoy, no passwd entry", noHome, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("~maint") + "\n", ""},
+			unwatched + decoyDone + "\n" + decoyTraverse("~maint") + "\n", ""},
 	} {
 		in, calls := fakeInstallers(t, dir, user, fp, c.loaded, nil)
 		want := []string{c.args[0]}

@@ -50,13 +50,14 @@ func TestPersistRulesText(t *testing.T) {
 	}
 }
 
-// Only private keys by a plain id_ name are watched: no public key, link, directory or name a rule line cannot carry.
+// Only private keys by a plain id_ name are watched: no public key, link, directory or name a rule line cannot carry;
+// a link named like a key is listed apart, as no rule on it sees a read of its key.
 func TestSSHKeys(t *testing.T) {
 	home := t.TempDir()
 	r, err := os.OpenRoot(home)
 	must(t, err)
 	defer r.Close() //nolint:errcheck // test
-	if keys, err := sshKeys(r); err != nil || keys != nil {
+	if keys, links, err := sshKeys(r); err != nil || keys != nil || links != nil {
 		t.Fatalf("no .ssh: %q, %v", keys, err)
 	}
 	ssh := filepath.Join(home, ".ssh")
@@ -66,26 +67,49 @@ func TestSSHKeys(t *testing.T) {
 	}
 	must(t, os.Mkdir(filepath.Join(ssh, "id_dir"), 0o700))
 	must(t, os.Symlink("id_rsa", filepath.Join(ssh, "id_link")))
-	keys, err := sshKeys(r)
-	if err != nil || !slices.Equal(keys, []string{"id_ed25519", "id_rsa"}) {
-		t.Fatalf("keys %q, %v", keys, err)
+	must(t, os.Symlink("id_rsa", filepath.Join(ssh, "id_b link")))
+	must(t, os.Symlink("id_rsa.pub", filepath.Join(ssh, "id_link.pub")))
+	keys, links, err := sshKeys(r)
+	if err != nil || !slices.Equal(keys, []string{"id_ed25519", "id_rsa"}) || !slices.Equal(links, []string{"id_b link", "id_link"}) {
+		t.Fatalf("keys %q, links %q, %v", keys, links, err)
 	}
 	for i := range maxKeys - 2 {
 		must(t, os.WriteFile(filepath.Join(ssh, fmt.Sprintf("id_k%02d", i)), nil, 0o600))
 	}
-	keys, err = sshKeys(r)
+	keys, _, err = sshKeys(r)
 	if err != nil || len(keys) != 16 || len(persistTargets(fakeHome, keys)) > 32 {
 		t.Fatalf("16 keys: %d, %v", len(keys), err)
 	}
 	must(t, os.WriteFile(filepath.Join(ssh, "id_k99"), nil, 0o600))
-	if keys, err := sshKeys(r); err == nil {
+	if keys, _, err := sshKeys(r); err == nil {
 		t.Fatalf("17 keys accepted: %q", keys)
 	}
 	for i := range maxSSHEntries {
 		must(t, os.WriteFile(filepath.Join(ssh, fmt.Sprintf("x%d", i)), nil, 0o600))
 	}
-	if keys, err := sshKeys(r); err == nil {
+	if keys, _, err := sshKeys(r); err == nil {
 		t.Fatalf("a listing over its cap: %q", keys)
+	}
+}
+
+// A key reached through a link is not watched, and the install says so in one line naming it; it still installs, as a
+// dotfiles manager links keys, and no rule is written for the link.
+func TestDecoyInstallSaysALinkedKeyIsNotWatched(t *testing.T) {
+	h, s := newDecoyHost(t)
+	home := strings.TrimPrefix(fakeHome, "/")
+	h.mkdir(t, home+"/.ssh", 0o700)
+	h.put(t, home+"/.ssh/id_real", nil, 0o600)
+	must(t, os.Symlink("id_real", filepath.Join(h.cfg.Root, home, ".ssh", "id_ed25519")))
+	var said []string
+	h.cfg.Notice = func(line string) { said = append(said, line) }
+	must(t, h.installDecoys(t, s))
+	want := []string{`not watched: ~/.ssh/"id_ed25519" is a link; a rule on it sees no read of the key it points to`}
+	if !slices.Equal(said, want) {
+		t.Fatalf("said %q", said)
+	}
+	rules := string(readFile(t, h, strings.TrimPrefix(persistRules, "/")))
+	if !strings.Contains(rules, fakeHome+"/.ssh/id_real ") || strings.Contains(rules, "id_ed25519") {
+		t.Fatalf("rules:\n%s", rules)
 	}
 }
 
@@ -97,7 +121,7 @@ func TestSSHKeysRefusesAKeyNoRuleCanName(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(home, ".ssh", name), nil, 0o600))
 		r, err := os.OpenRoot(home)
 		must(t, err)
-		if keys, err := sshKeys(r); err == nil || !strings.Contains(err.Error(), "name no rule can carry") || !strings.Contains(err.Error(), strconv.Quote(name)) {
+		if keys, _, err := sshKeys(r); err == nil || !strings.Contains(err.Error(), "name no rule can carry") || !strings.Contains(err.Error(), strconv.Quote(name)) {
 			t.Errorf("%q: keys %q, %v", name, keys, err)
 		}
 		must(t, r.Close())
@@ -174,7 +198,7 @@ func TestSSHKeysRefusesAFIFOAtOnce(t *testing.T) {
 		r, err := os.OpenRoot(home)
 		must(t, err)
 		done := make(chan error, 1)
-		go func() { _, err := sshKeys(r); done <- err }()
+		go func() { _, _, err := sshKeys(r); done <- err }()
 		select {
 		case err := <-done:
 			if err == nil {
