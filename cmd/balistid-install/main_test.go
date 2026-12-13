@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -84,8 +86,51 @@ func TestDecoyLoadedAsksForARestart(t *testing.T) {
 
 // Root never changes the home's permissions: the install names the home's owner's command with the home's path.
 func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
-	if got := decoyTraverse("/home/user"); got != "as the home's owner, without root: setfacl -m u:balistid-decoy:--x /home/user /home/user/.ssh" {
+	const prefix = "as the home's owner, without root: "
+	const later = "\nand again after making ~/.ssh: the daily test fails until then" // its own line, as a pasted line runs whole
+	got := decoyTraverse("/home/user")
+	if got != prefix+"setfacl -m u:balistid-decoy:--x /home/user && { [ ! -d /home/user/.ssh ] || setfacl -m u:balistid-decoy:--x /home/user/.ssh; }"+later {
 		t.Fatalf("%q", got)
+	}
+	// The printed command, run by a shell with a recording setfacl, passes with and without ~/.ssh (Product, a fresh
+	// account, 2026-12-13) and names .ssh only when it is there.
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	must(t, os.WriteFile(filepath.Join(bin, "setfacl"), []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n[ ! -e "+bin+"/fail ]\n"), 0o700)) //nolint:gosec // the test's own script
+	for _, withSSH := range []bool{false, true} {
+		home := t.TempDir()
+		if withSSH {
+			must(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
+		}
+		must(t, os.WriteFile(log, nil, 0o600))
+		cmd := strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home), prefix), later)
+		run := exec.CommandContext(t.Context(), "/bin/sh", "-c", cmd) //nolint:gosec // the command under test
+		run.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		if out, err := run.CombinedOutput(); err != nil {
+			t.Fatalf(".ssh %v: %v %s", withSSH, err, out)
+		}
+		calls, err := os.ReadFile(log) //nolint:gosec // the test's temp dir
+		must(t, err)
+		want := "-m u:balistid-decoy:--x " + home + "\n"
+		if withSSH {
+			want += "-m u:balistid-decoy:--x " + home + "/.ssh\n"
+		}
+		if string(calls) != want {
+			t.Errorf(".ssh %v: setfacl ran %q", withSSH, calls)
+		}
+	}
+	// A home setfacl refuses stops the command there, with its status: no .ssh ACL without the home's.
+	home := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
+	must(t, os.WriteFile(filepath.Join(bin, "fail"), nil, 0o600))
+	must(t, os.WriteFile(log, nil, 0o600))
+	run := exec.CommandContext(t.Context(), "/bin/sh", "-c", strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home), prefix), later)) //nolint:gosec // the command under test
+	run.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	if err := run.Run(); err == nil {
+		t.Error("a refused home ACL passed")
+	}
+	if calls, _ := os.ReadFile(log); string(calls) != "-m u:balistid-decoy:--x "+home+"\n" { //nolint:gosec // the test's temp dir
+		t.Errorf("after a refused home ACL, setfacl ran %q", calls)
 	}
 }
 
@@ -294,5 +339,13 @@ func TestVerifyOfARecorderPrintsItsNotice(t *testing.T) {
 	_, out, _ := outputWith(t, install.Config{Root: testRoot}, in, []string{"verify", "recorder", "/bundle"}, 1000)
 	if !strings.HasSuffix(out, "\n"+install.RecorderNotice+"\n") {
 		t.Fatalf("stdout %q", out)
+	}
+}
+
+// must stops the test at an error it does not expect.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
