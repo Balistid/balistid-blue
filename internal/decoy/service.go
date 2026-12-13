@@ -242,7 +242,7 @@ func Run(ctx context.Context, c Config) error {
 			}
 		}
 		s.tick(ctx)
-		if s.gapUnsaved && (!s.saveFailed || s.c.Now().Sub(s.saved) >= cursorEvery) { // the phone hears of a gap at once, the silence's from tick too: an abrupt stop must not lose it (Codex MED 8)
+		if s.gapDue() { // the phone hears of a gap at once, the silence's from tick too: an abrupt stop must not lose it (Codex MED 8)
 			s.keep(ctx, fl, keep)
 		}
 		s.pump(ctx)
@@ -859,6 +859,12 @@ func (s *service) gap(ctx context.Context, cause string) {
 		i = len(s.gapWins) - 1
 	}
 	s.touched(s.gapWins[i], s.gapWins[i].about)
+}
+
+// gapDue is whether a gap the cursor lacks is written now: at once, and after a failed save once a cursorEvery, so a
+// cursor that cannot be written warns as the periodic save does, not every poll (Codex on #387, H1).
+func (s *service) gapDue() bool {
+	return s.gapUnsaved && (!s.saveFailed || s.c.Now().Sub(s.saved) >= cursorEvery)
 }
 
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.

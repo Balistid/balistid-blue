@@ -1636,3 +1636,24 @@ func TestAGapStaysUnsavedUntilACursorHoldsIt(t *testing.T) {
 		t.Fatalf("after a save that worked: %+v, %v, unsaved %v", c, err, u.s.gapUnsaved)
 	}
 }
+
+// An unsaved gap is written at once, and after a failed save again once a cursorEvery has passed.
+func TestAnUnsavedGapIsDueAtOnceThenEveryCursorPeriod(t *testing.T) {
+	u := newUnit(t)
+	for label, c := range map[string]struct {
+		unsaved, failed bool
+		since           time.Duration
+		want            bool
+	}{
+		"nothing unsaved":             {false, false, time.Hour, false},
+		"a new gap":                   {true, false, 0, true},
+		"a failed save, just now":     {true, true, cursorEvery - time.Nanosecond, false},
+		"a failed save, a period ago": {true, true, cursorEvery, true},
+		"a failed save, long ago":     {true, true, time.Hour, true},
+	} {
+		u.s.gapUnsaved, u.s.saveFailed, u.s.saved = c.unsaved, c.failed, u.clock.Now().Add(-c.since)
+		if got := u.s.gapDue(); got != c.want {
+			t.Errorf("%s: due %v", label, got)
+		}
+	}
+}
