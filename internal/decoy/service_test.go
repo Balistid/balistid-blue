@@ -123,10 +123,10 @@ const (
 )
 
 // startedSays and decoySays are the phone's words, spelled out apart from the code.
-const startedSays = "Hlídání se spustilo."
+const startedSays = "Balistid is watching\nFake keys and startup files are watched."
 
-func decoySays(decoys string) string {
-	return "Na " + decoys + " sáhl neznámý program. Pokud jsi to nebyl ty: zastav agenty a řekni to Claudovi."
+func decoySays(title string) string {
+	return title + "\nBy an unknown program.\nNot you? Stop your agent (Ctrl+C)."
 }
 
 // unit is a service of the fixture driven by hand: record and tick, a fake clock and an outbox.
@@ -916,9 +916,9 @@ func TestRunEndToEnd(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no test at 11:00")
 	}
-	expect("Denní kontrola č. " + nonce[:8] + " (první po restartu) prošla, hlídání funguje.")
+	expect("Daily check passed\nCheck " + nonce[:8] + ", first since restart: all watched.")
 	appendTo(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n")
-	expect(decoySays("falešný klíč č. 1"))
+	expect(decoySays("Fake key 1 was read"))
 	old, err := os.OpenFile(f.log, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -995,7 +995,7 @@ func TestRunReadsWhatArrivesDuringStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
-	for _, want := range []string{startedSays, decoySays("falešný klíč č. 1")} {
+	for _, want := range []string{startedSays, decoySays("Fake key 1 was read")} {
 		select {
 		case m := <-p.ch:
 			if m != want {
@@ -1030,7 +1030,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 		}
 		return ""
 	}
-	if m := next(); !strings.HasPrefix(m, "Hlídání mělo výpadek: záznamy systému nejdou otevřít.") { // louder than the start
+	if m := next(); !strings.HasPrefix(m, "Watch gap: records unread\nSystem records cannot be opened;") { // louder than the start
 		t.Fatalf("first %q", m)
 	}
 	if m := next(); m != startedSays {
@@ -1038,7 +1038,7 @@ func TestRunWaitsForLaurelsFile(t *testing.T) {
 	}
 	writeFile(t, f.log, opened(t, f.st.Decoys[0].Path, "cat")+"\n", 0o640) // all of it came after the start
 	got := next()
-	if got != decoySays("falešný klíč č. 1") {
+	if got != decoySays("Fake key 1 was read") {
 		t.Fatalf("once the file appeared: %q", got)
 	}
 	cancel()
@@ -1069,7 +1069,7 @@ func TestRunResetsTheSilenceOnEveryByte(t *testing.T) {
 	}
 	select {
 	case m := <-p.ch:
-		if !strings.HasPrefix(m, "Hlídání mělo výpadek: záznamy systému přestaly přicházet.") {
+		if !strings.HasPrefix(m, "Watch gap: records unread\nSystem records stopped arriving;") {
 			t.Fatalf("after the bytes stopped: %q", m)
 		}
 	case <-time.After(5 * time.Second):
@@ -1534,7 +1534,7 @@ func TestRunSendsTheFollowersGaps(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, c) }()
 	for _, want := range []string{startedSays,
-		"Hlídání mělo výpadek: jeden záznam byl moc dlouhý. Co se v té době stalo, jsem nemusel vidět."} {
+		"Watch gap: records unread\nA record was too long; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"} {
 		select {
 		case m := <-p.ch:
 			if m != want {

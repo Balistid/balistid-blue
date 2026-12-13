@@ -38,12 +38,13 @@ func newPhone(t *testing.T, plan ...int) *phone {
 		if len(p.plan) > 0 {
 			status, p.plan = p.plan[0], p.plan[1:]
 		}
-		p.got = append(p.got, string(body))
+		phone := r.Header.Get("Title") + "\n" + string(body) // what a locked phone shows, title first
+		p.got = append(p.got, phone)
 		p.path = append(p.path, r.Method+" "+r.URL.Path)
 		hook := p.hook
 		p.mu.Unlock()
 		if hook != nil {
-			hook(string(body))
+			hook(phone)
 		}
 		if status == 0 {
 			conn, _, err := w.(http.Hijacker).Hijack()
@@ -54,7 +55,7 @@ func newPhone(t *testing.T, plan ...int) *phone {
 		}
 		w.WriteHeader(status)
 		if status == http.StatusOK {
-			p.ch <- string(body)
+			p.ch <- phone
 		}
 	}))
 	t.Cleanup(p.srv.Close)
@@ -98,7 +99,7 @@ func TestNtfySendsAndTriesTransientFailuresThreeTimes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPhone(t, c.plan...)
-			err := p.sender(t).Send(t.Context(), Message{Text: "started", Priority: PriorityLow})
+			err := p.sender(t).Send(t.Context(), Message{Title: "Balistid is watching", Text: "started", Priority: PriorityLow})
 			if (err == nil) != c.ok {
 				t.Fatalf("err %v, want ok %v", err, c.ok)
 			}
@@ -110,7 +111,7 @@ func TestNtfySendsAndTriesTransientFailuresThreeTimes(t *testing.T) {
 				t.Fatalf("%d tries, want %d", len(got), c.tries)
 			}
 			for i, b := range got {
-				if b != "started" || p.path[i] != "POST /"+testTopic {
+				if b != "Balistid is watching\nstarted" || p.path[i] != "POST /"+testTopic {
 					t.Fatalf("try %d: %s %q", i, p.path[i], b)
 				}
 			}
@@ -213,20 +214,20 @@ func TestNtfyJudgesEachStatus(t *testing.T) {
 
 func TestNtfyPostsPlainTextAndReadsAReplyUpTo4KiB(t *testing.T) {
 	b := &replyBody{r: strings.NewReader(strings.Repeat("r", 8<<10))}
-	var typ, prio string
+	var typ, prio, title string
 	n, _ := answered(t, func(r *http.Request) (*http.Response, error) {
-		typ, prio = r.Header.Get("Content-Type"), r.Header.Get("Priority")
+		typ, prio, title = r.Header.Get("Content-Type"), r.Header.Get("Priority"), r.Header.Get("Title")
 		return status(http.StatusOK, b)(r)
 	})
-	if err := n.Send(t.Context(), Message{Text: "x", Priority: PriorityHigh}); err != nil {
+	if err := n.Send(t.Context(), Message{Title: "Fake key 1 was read", Text: "x", Priority: PriorityHigh}); err != nil {
 		t.Fatal(err)
 	}
-	if typ != "text/plain; charset=utf-8" || prio != "4" || b.read != 4<<10 || !b.closed {
+	if typ != "text/plain; charset=utf-8" || prio != "4" || title != "Fake key 1 was read" || b.read != 4<<10 || !b.closed {
 		t.Fatalf("content type %q, priority %q, %d bytes of the reply read, closed %v", typ, prio, b.read, b.closed)
 	}
 	for p, want := range map[Priority]string{PriorityLow: "2", 0: "3", 9: "3"} { // out of range is the default
 		b.r, b.read = strings.NewReader("r"), 0
-		if err := n.Send(t.Context(), Message{Text: "x", Priority: p}); err != nil || prio != want {
+		if err := n.Send(t.Context(), Message{Text: "x", Priority: p}); err != nil || prio != want || title != "" {
 			t.Fatalf("priority %d sent as %q, %v", p, prio, err)
 		}
 	}

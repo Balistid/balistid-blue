@@ -178,9 +178,9 @@ func Run(ctx context.Context, c Config) error {
 	fl, cause, err := openFollowerAt(c.Log, resume)
 	atFirstOpen(true)
 	if c.Cursor == "" {
-		s.say("started, no cursor", startedText, PriorityLow) // a restart of this run will not read back what it missed
+		s.say("started, no cursor", startedTitle, startedText, PriorityLow) // a restart of this run will not read back what it missed
 	} else {
-		s.say("started", startedText, PriorityLow)
+		s.say("started", startedTitle, startedText, PriorityLow)
 	}
 	switch {
 	case storm:
@@ -345,16 +345,16 @@ var managerRule = func() detect.Rule {
 
 // labelled is a reader that gets a label and a question instead of being passed.
 type labelled struct {
-	rule                detect.Rule
-	label, subject, ask string
+	rule                       detect.Rule
+	label, title, usually, ask string
 }
 
 // readers are the labelled readers. One listing a folder touches each decoy in it: each decoy has its own window, so
 // a dialog hides neither another decoy's first read nor another program's (Codex on #371, H1), and the walk's messages
 // join on the way out. Each still alarms (ADR 0090).
 var readers = []labelled{
-	{dialogRule, "file dialog read", "Dialog pro výběr souborů", "Pokud jsi teď nevybíral soubor ty"},
-	{managerRule, "file manager read", "Správce souborů", "Pokud jsi teď neprohlížel soubory ty"},
+	{dialogRule, "file dialog read", "A file dialog showed ", "Usually you, picking a file.", "Not you? Check which app opened it."},
+	{managerRule, "file manager read", "The file manager showed ", "Usually you, browsing files.", "Not you? Check who uses your desktop."},
 }
 
 // sshTools are SSH's own programs at their packaged paths, which read the key in the maintainer's ordinary work: their
@@ -824,8 +824,9 @@ func (s *service) owe(c *cursor) {
 }
 
 const (
-	gapLabel    = "gap in laurel's file "
-	startedText = "Hlídání se spustilo."
+	gapLabel     = "gap in laurel's file "
+	startedTitle = "Balistid is watching"
+	startedText  = "Fake keys and startup files are watched."
 )
 
 // gap fails the next test and is sent at once: a restart is read back from the cursor (ADR 0087 point 4).
@@ -1079,7 +1080,8 @@ func (s *service) finish(ctx context.Context) {
 	if s.restarted {
 		suffix, s.restarted = " (restarted)", false
 	}
-	m := &outgoing{event: "test passed " + t.nonce + suffix, text: testText(t.nonce, suffix != "", causes), prio: PriorityLow, verdict: true}
+	title, text := testText(t.nonce, suffix != "", causes)
+	m := &outgoing{event: "test passed " + t.nonce + suffix, title: title, text: text, prio: PriorityLow, verdict: true}
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: test passed", "rule_version", ruleVersion, "nonce", t.nonce, "restarted", suffix != "")
 	} else {
@@ -1096,8 +1098,8 @@ func (s *service) finish(ctx context.Context) {
 }
 
 // say queues a message of the service itself, which no window owes.
-func (s *service) say(event, text string, p Priority, done ...func(bool)) {
-	s.enqueue(&outgoing{event: event, text: text, prio: p, done: done})
+func (s *service) say(event, title, text string, p Priority, done ...func(bool)) {
+	s.enqueue(&outgoing{event: event, title: title, text: text, prio: p, done: done})
 }
 
 // between lets a message leave while a long stretch of the file is read, once a second, and holds the queue's cap.

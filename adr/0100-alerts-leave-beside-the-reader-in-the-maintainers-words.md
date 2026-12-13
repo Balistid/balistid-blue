@@ -5,6 +5,7 @@
 - Decided-by: jvc0n (2026-12-09: alerts simple and good, or he will ignore them; this change by approving it)
 - Agent: claude/opus-5.5
 - Amends ADR 0085 and 0094 (the messages), 0090 (the readers' window), 0097 (texts; a key read by SSH's own programs).
+  Amended by ADR 0101 (English, a fixed title).
 
 ## Context
 

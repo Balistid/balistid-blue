@@ -123,7 +123,7 @@ func TestAGoneTargetFailsTheDailyTest(t *testing.T) {
 		!strings.Contains(got, "persistence autostart 3 gone") || strings.Contains(got, "persistence rc") {
 		t.Fatalf("a moved tree: %q", got)
 	}
-	if want := " (první po restartu) selhala, nefunguje: hlídání samospouštění. Řekni to Claudovi."; !strings.HasSuffix(u.out.last.Text, want) {
+	if want := ", first since restart. Not working: startup files.\nSee: journalctl -u balistid-decoy -n 50"; !strings.HasSuffix(u.out.last.Text, want) {
 		t.Fatalf("got %s, want %s", u.out.last.Text, want)
 	}
 	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
