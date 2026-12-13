@@ -150,6 +150,7 @@ type service struct {
 	lastByte   time.Time  // when Laurel's file last gave a byte, or the start
 	saved      time.Time  // when the cursor was last written
 	gapUnsaved bool       // a gap cause the cursor does not hold yet
+	saveFailed bool       // the last cursor save failed: retried once a cursorEvery, not every poll
 }
 
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
@@ -241,7 +242,7 @@ func Run(ctx context.Context, c Config) error {
 			}
 		}
 		s.tick(ctx)
-		if s.gapUnsaved { // the phone hears of a gap at once, the silence's from tick too: an abrupt stop must not lose it (Codex MED 8)
+		if s.gapUnsaved && (!s.saveFailed || s.c.Now().Sub(s.saved) >= cursorEvery) { // the phone hears of a gap at once, the silence's from tick too: an abrupt stop must not lose it (Codex MED 8)
 			s.keep(ctx, fl, keep)
 		}
 		s.pump(ctx)
@@ -776,10 +777,13 @@ func (s *service) keep(ctx context.Context, fl *follower, c *cursor) {
 			owe(o.label, o.n, !m.count || m.unsent)
 		}
 	}
-	s.saved, s.gapUnsaved = s.c.Now(), false
+	s.saved = s.c.Now()
 	if err := c.save(s.c.Cursor); err != nil {
 		slog.WarnContext(ctx, "decoy: cursor not written", "rule_version", ruleVersion, "err", err)
+		s.saveFailed = true
+		return // a gap stays unsaved until a cursor holds it (Codex on #387, H1)
 	}
+	s.saveFailed, s.gapUnsaved = false, false
 }
 
 // watchedAll is every message's state: the decoys, the unmatched record, the gaps and persistence windows seen.

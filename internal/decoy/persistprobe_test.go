@@ -412,3 +412,32 @@ func TestALinkedStartupFileIsNoProof(t *testing.T) {
 		t.Fatalf("the file itself: %d proofs", len(proofs))
 	}
 }
+
+// A state of #383 recorded a tree's device: the service compares it in the id's place until a reinstall records the id
+// (Codex on #387, MED 2); such a state loads.
+func TestATreesDeviceFromBeforeTheIDStillCounts(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	must(t, os.Mkdir(tree, 0o700))
+	var st unix.Stat_t
+	must(t, unix.Lstat(tree, &st))
+	for label, c := range map[string]struct {
+		dev  uint64
+		want []string
+	}{
+		"its device":     {st.Dev, nil},
+		"another device": {st.Dev + 1, []string{"persistence unit 1 replaced"}},
+	} {
+		if got := swapped(PersistTarget{Path: tree, Technique: "unit", Kind: "dir", Dev: c.dev, Ino: st.Ino}, 1); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q", label, got)
+		}
+	}
+	f := newFixture(t)
+	f.st.Persist = []PersistTarget{{Path: tree, Technique: "unit", Kind: "dir", Dev: st.Dev, Ino: st.Ino}}
+	if _, err := decodeState(mustJSON(t, f.st)); err != nil {
+		t.Fatalf("a state with a tree's device: %v", err)
+	}
+	f.st.Persist[0].FS = 1 // both: no state writes that
+	if _, err := decodeState(mustJSON(t, f.st)); err == nil {
+		t.Fatal("a tree with both an id and a device loaded")
+	}
+}

@@ -1616,3 +1616,23 @@ func TestAGapReachesTheCursorWithoutRecords(t *testing.T) {
 		t.Fatal("the gap never reached the cursor")
 	}
 }
+
+// A cursor save that fails leaves the gap unsaved, so the loop tries again until a cursor holds it (Codex on #387, H1).
+func TestAGapStaysUnsavedUntilACursorHoldsIt(t *testing.T) {
+	u := newUnit(t)
+	dir := t.TempDir()
+	u.s.c.Cursor = dir
+	must(t, os.Chmod(dir, 0o500))                  //nolint:gosec // a directory the service cannot write
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // back, for the test's cleanup
+	u.s.gap(t.Context(), gapSilent)
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	if !u.s.gapUnsaved || !u.s.saveFailed {
+		t.Fatal("a failed save took the gap for saved")
+	}
+	must(t, os.Chmod(dir, 0o700)) //nolint:gosec // writable again
+	u.s.keep(t.Context(), nil, &cursor{SchemaVersion: cursorSchema})
+	c, err := loadCursor(dir)
+	if err != nil || c == nil || len(c.Gaps) == 0 || u.s.gapUnsaved || u.s.saveFailed {
+		t.Fatalf("after a save that worked: %+v, %v, unsaved %v", c, err, u.s.gapUnsaved)
+	}
+}

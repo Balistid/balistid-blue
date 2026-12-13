@@ -149,7 +149,14 @@ func sameTree(t PersistTarget) (bool, error) {
 	}
 	defer unix.Close(fd) //nolint:errcheck // O_PATH, nothing to flush
 	fs, ino, err := TreeID(fd)
-	return err == nil && fs == t.FS && ino == t.Ino, err
+	if err != nil {
+		return false, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false, fmt.Errorf("decoy: fstat: %w", err)
+	}
+	return t.SameTree(fs, st.Dev, ino), nil
 }
 
 // TreeID is the identity of the directory open at fd (ADR 0097): its file system's id from statfs and its inode. btrfs
