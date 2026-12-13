@@ -163,12 +163,19 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return fmt.Errorf("persistence rules: %w", err)
 	}
-	for _, l := range links { // a rule on a link sees no read through it; a key's name is no decoy's, so it may show
-		if cfg.Notice != nil {
-			cfg.Notice(fmt.Sprintf("not watched: ~/.ssh/%q is a link; a rule on it sees no read of the key it points to", l))
+	p.targets = persistTargets(acct.Home, keys)
+	notice := func(string) {}
+	if cfg.Notice != nil {
+		notice = cfg.Notice
+	}
+	for _, l := range links { // a key's name is no decoy's, so it may show, quoted as ASCII
+		notice(fmt.Sprintf("not watched: ~/.ssh/%+q is a link; a rule on a link sees no read through it", l))
+	}
+	for _, t := range p.targets { // a dotfiles manager links them: said, not refused, and the lock skips them too
+		if fi, err := home.Lstat(strings.TrimPrefix(t.Path, acct.Home+"/")); t.Kind == "path" && err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			notice("not watched: ~" + strings.TrimPrefix(t.Path, acct.Home) + " is a link; a rule on a link sees no write through it, and it is not locked")
 		}
 	}
-	p.targets = persistTargets(acct.Home, keys)
 	var boot time.Time
 	if cfg.BootTime != nil {
 		boot, _ = cfg.BootTime() // without it nothing counts as loaded
@@ -571,7 +578,7 @@ func sshKeys(home *os.Root) (keys, links []string, err error) {
 			links = append(links, name)
 		case !e.Type().IsRegular():
 		case !keyName.MatchString(name): // left out in silence, its reads would reach no one
-			return nil, nil, fmt.Errorf("~/.ssh/%q: a private key whose name no rule can carry: rename it to id_ and at most 64 of A-Z, a-z, 0-9, dot, _ and -, or move it out of ~/.ssh", name)
+			return nil, nil, fmt.Errorf("~/.ssh/%+q: a private key whose name no rule can carry: rename it to id_ and at most 64 of A-Z, a-z, 0-9, dot, _ and -, or move it out of ~/.ssh", name)
 		default:
 			keys = append(keys, name)
 		}
