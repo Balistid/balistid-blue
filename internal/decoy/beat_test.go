@@ -11,6 +11,24 @@ import (
 
 const beat = 15 * time.Minute
 
+// Any positive beat runs a check; zero runs none (the older tests' service).
+func TestAnyPositiveBeatRunsACheck(t *testing.T) {
+	u := beatUnit(t)
+	u.s.c.Beat = time.Nanosecond
+	u.clock.add(time.Second)
+	u.s.tick(t.Context())
+	if u.s.test == nil || !u.s.test.beat {
+		t.Fatal("a 1 ns beat started no check")
+	}
+}
+
+// The beat is a quarter hour, as ADR 0102 says and cmd/balistid-decoy sets: the bound a blind service is found within.
+func TestTheBeatIsAQuarterHour(t *testing.T) {
+	if BeatEvery != 15*time.Minute {
+		t.Fatalf("BeatEvery %v", BeatEvery)
+	}
+}
+
 // beatUnit is a unit whose service checks itself every beat between the daily tests.
 func beatUnit(t *testing.T) *unit {
 	t.Helper()
@@ -87,8 +105,9 @@ func TestAHeartbeatFailureIsSentOnce(t *testing.T) {
 			t.Fatalf("%s: %q", label, got)
 		case want != "" && (len(got) != 1 || got[0] != "test failed "+n+" "+want):
 			t.Fatalf("%s: %q, want %q", label, got, want)
-		case want != "" && (u.out.last.Title != "Watch check FAILED" || u.out.last.Priority != PriorityDefault):
-			t.Fatalf("%s: title %q, priority %d", label, u.out.last.Title, u.out.last.Priority)
+		case want != "" && (u.out.last.Title != "Watch check FAILED" || u.out.last.Priority != PriorityDefault ||
+			!strings.HasPrefix(u.out.last.Text, "Check "+n[:8]+". Not working: fake keys.")):
+			t.Fatalf("%s: title %q, priority %d, text %q", label, u.out.last.Title, u.out.last.Priority, u.out.last.Text)
 		}
 	}
 	check("a failure", "decoy 1 rule not seen")
@@ -145,8 +164,19 @@ func TestAHeartbeatsProofsStayOutOfTheJournal(t *testing.T) {
 	u.clock.set(at(1, 11, 0, 0))
 	u.tick(t)
 	u.runTest(t)
-	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`); n != len(u.decoys) {
-		t.Fatalf("the daily test logged %d proofs, want %d", n, len(u.decoys))
+	if n := strings.Count(logs.String(), `"msg":"decoy: rule seen"`); n != len(u.decoys) || !strings.Contains(logs.String(), `"msg":"decoy: test passed"`) {
+		t.Fatalf("the daily test logged %d proofs, want %d, and its pass:\n%s", n, len(u.decoys), logs.String())
+	}
+	u.onExec = func(nonce string) error { // a check whose decoy 1 proof never comes: its failure is a Warn line
+		u.record(t, opened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce, 1)
+		return nil
+	}
+	u.clock.add(beat)
+	u.tick(t)
+	u.runTest(t)
+	if !strings.Contains(logs.String(), `"level":"WARN","msg":"decoy: check failed"`) {
+		t.Fatalf("a failed check left no Warn line:\n%s", logs.String())
 	}
 }
 
