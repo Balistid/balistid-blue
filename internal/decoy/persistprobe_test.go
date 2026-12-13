@@ -394,13 +394,20 @@ func TestALinkedStartupFileIsNoProof(t *testing.T) {
 	real, rc := filepath.Join(home, "zshrc.real"), filepath.Join(home, ".zshrc")
 	writeFile(t, real, "", 0o600)
 	must(t, os.Symlink(real, rc))
-	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}}
-	if proofs, causes := u.s.persistProofs("n"); len(proofs) != 0 || len(causes) != 0 {
+	profile, tree := filepath.Join(home, ".profile"), filepath.Join(home, "autostart")
+	writeFile(t, profile, "", 0o600)
+	must(t, os.Mkdir(tree+".real", 0o700))
+	fsid, ino := treeID(t, tree+".real")
+	must(t, os.Symlink(tree+".real", tree)) // a tree that is a link is another tree: replaced, never skipped
+	u.s.c.State.Persist = []PersistTarget{{Path: rc, Technique: "rc", Kind: "path"}, {Path: profile, Technique: "rc", Kind: "path"},
+		{Path: tree, Technique: "autostart", Kind: "dir", FS: fsid, Ino: ino}}
+	proofs, causes := u.s.persistProofs("n")
+	if len(proofs) != 2 || !slices.Equal(causes, []string{"persistence autostart 3 replaced"}) {
 		t.Fatalf("a linked startup file: %d proofs, causes %q", len(proofs), causes)
 	}
 	must(t, os.Remove(rc))
 	writeFile(t, rc, "", 0o600)
-	if proofs, _ := u.s.persistProofs("n"); len(proofs) != 1 {
+	if proofs, _ := u.s.persistProofs("n"); len(proofs) != 3 {
 		t.Fatalf("the file itself: %d proofs", len(proofs))
 	}
 }
