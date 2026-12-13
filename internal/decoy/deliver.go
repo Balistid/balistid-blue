@@ -83,6 +83,7 @@ func (s *service) enqueue(m *outgoing) {
 	for _, q := range s.queue {
 		if q.joins(m) {
 			q.about.decoys = append(slices.Clone(q.about.decoys), m.about.decoys...)
+			q.about.refused = q.about.refused && m.about.refused // blocked only if every access was (critic F4 on #387)
 			q.owes, q.done = append(q.owes, m.owes...), append(q.done, m.done...)
 			return
 		}

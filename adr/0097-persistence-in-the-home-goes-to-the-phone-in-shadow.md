@@ -36,7 +36,7 @@ auditd was quiet on none of the twins either: a rule sees the write, not the int
 5. The daily test proves each present target attached: the probe's refused write-open, new file or read under the
    target's key, with its nonce, or "test failed: persistence <technique> <n> rule not seen". The state names the
    targets, a tree with its file system's statfs id and inode, read through one `O_PATH` open: another fails as "replaced", none as "identity unknown"
-   until a reinstall (2026-12-13; statfs id 2026-12-14, Codex on 5b20ceb). The printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a file once there and gone, until it is back or root removes the stopped service's `cursor.json`.
+   until a reinstall (2026-12-13; statfs id the same day, Codex on 5b20ceb). The printed `setfacl` gives traverse on `~/.ssh` too. A gone tree fails as "gone" every day until it is back; a file once there and gone, until it is back or root removes the stopped service's `cursor.json`.
 
 ## Alternatives considered
 

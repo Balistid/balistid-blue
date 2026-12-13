@@ -137,7 +137,7 @@ type service struct {
 	next       time.Time   // the next test, wall clock
 	lastTest   time.Time   // when the last test or check started, monotonic: the next check is a beat after it
 	beatFailed string      // the causes the last check's failure sent or is sending, so the same failure is sent once
-	beatEra    *byte       // new at each daily test and passing check: a late-accepted failure from before is no memory
+	beatMsg    *outgoing   // the check failure message that holds beatFailed
 	restarted  bool        // no test finished since the service started
 	test       *pending
 	gaps       []string // since the last test
@@ -240,10 +240,10 @@ func Run(ctx context.Context, c Config) error {
 				}
 			}
 		}
-		if s.gapUnsaved { // the phone hears of a gap at once: an abrupt stop must not lose it, records or not (Codex MED 8)
+		s.tick(ctx)
+		if s.gapUnsaved { // the phone hears of a gap at once, the silence's from tick too: an abrupt stop must not lose it (Codex MED 8)
 			s.keep(ctx, fl, keep)
 		}
-		s.tick(ctx)
 		s.pump(ctx)
 		select {
 		case <-ctx.Done():
@@ -962,8 +962,9 @@ func (s *service) persistProofs(nonce string) ([]persistProof, []string) {
 			causes = append(causes, fmt.Sprintf("persistence %s %d unreachable (%s)", t.Technique, i+1, errnoName(err)))
 			continue
 		}
-		if t.Kind == "path" && fi.Mode()&fs.ModeSymlink != 0 {
-			continue // the install said a link is not watched: its rule proves no coverage of what it points to (Codex MED 14)
+		if t.Kind == "path" && fi.Mode()&fs.ModeSymlink != 0 { // the install leaves a link out: one since is a change (critic F3 on #387)
+			causes = append(causes, fmt.Sprintf("persistence %s %d now a link", t.Technique, i+1))
+			continue // its rule proves nothing of what it points to (Codex MED 14)
 		}
 		if t.Kind == "dir" {
 			causes = append(causes, swapped(t, i+1)...)
@@ -1112,7 +1113,7 @@ func (s *service) finish(ctx context.Context) {
 		s.beaten(ctx, t, causes)
 		return
 	}
-	s.beatFailed, s.beatEra = "", new(byte) // the daily test said what it sees: a check's failure after it is news
+	s.beatFailed, s.beatMsg = "", nil // the daily test said what it sees: a check's failure after it is news
 	for _, g := range s.gaps {
 		causes = append(causes, "gap: "+g)
 	}
@@ -1149,7 +1150,7 @@ func (s *service) finish(ctx context.Context) {
 func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 	if len(causes) == 0 {
 		slog.InfoContext(ctx, "decoy: check passed", "rule_version", ruleVersion, "nonce", t.nonce)
-		s.beatFailed, s.beatEra = "", new(byte)
+		s.beatFailed, s.beatMsg = "", nil
 		return
 	}
 	cause := strings.Join(causes, ", ")
@@ -1160,15 +1161,15 @@ func (s *service) beaten(ctx context.Context, t *pending, causes []string) {
 	_, text := testText(t.nonce, false, causes)
 	// Sent or under way: the next check's same failure waits for it, as the phone may be away for a beat (Codex MED 7
 	// on 5b20ceb). A send that fails frees it, unless a pass or a daily test since has already.
-	era := s.beatEra
-	s.beatFailed = cause
-	s.enqueue(&outgoing{event: "test failed " + t.nonce + " " + cause, title: beatFailedTitle, text: text, prio: PriorityDefault,
-		verdict: true, // waiting at a stop, it is owed to the next daily test
-		done: []func(bool){func(ok bool) {
-			if !ok && s.beatEra == era && s.beatFailed == cause {
-				s.beatFailed = ""
-			}
-		}}})
+	m := &outgoing{event: "test failed " + t.nonce + " " + cause, title: beatFailedTitle, text: text, prio: PriorityDefault,
+		verdict: true} // waiting at a stop, it is owed to the next daily test
+	s.beatFailed, s.beatMsg = cause, m
+	m.done = []func(bool){func(ok bool) { // the memory is this message's until a later one or a pass takes it (critic F7 on #387)
+		if !ok && s.beatMsg == m {
+			s.beatFailed, s.beatMsg = "", nil
+		}
+	}}
+	s.enqueue(m)
 }
 
 // level is the journal level of a proof's line: a heartbeat's every quarter hour would bury the rest.
