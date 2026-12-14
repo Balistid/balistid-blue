@@ -4,7 +4,9 @@
 # CLAUDE_BIN and CODEX_DIR name the agents copied in read-only (the host's installed Claude Code and Codex).
 set -euo pipefail
 : "${CLAUDE_BIN:?}" "${CODEX_DIR:?}"
-D=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d "$D/disk.XXXX"); R=$W/init; E=$W/etc
+D=$(cd "$(dirname "$0")" && pwd); C=${CAGE_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/balistid-cage-vm}; mkdir -p "$C"
+# The work dir is outside the repository: a test that walks the tree must never meet the 9 GiB images.
+W=$(mktemp -d "$C/disk.XXXX"); R=$W/init; E=$W/etc
 # 1) soubory balicku: systemd, polkit, dbus, git, acl, audit a jejich zavislosti
 for p in systemd systemd-sysvcompat polkit dbus-broker dbus-broker-units git acl audit shadow pam pambase util-linux gawk procps-ng which nodejs-lts-jod npm sudo cronie diffutils tmux; do
   pactree -lu "$p" 2>/dev/null || true; done | sort -u > "$W/baliky"
