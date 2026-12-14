@@ -112,8 +112,8 @@ func TestRemoveCageTakesBackOnlyItsOwn(t *testing.T) {
 	}
 	unchanged(t, "plan", h.cfg.Root, before)
 	s.cmds = nil
-	if _, err := RemoveCage(t.Context(), h.cfg, true); err != nil {
-		t.Fatal(err)
+	if _, err := RemoveCage(t.Context(), h.cfg, true); err != nil || !strings.Contains(s.logs[len(s.logs)-1], `outcome=removed`) {
+		t.Fatalf("%v %q", err, s.logs)
 	}
 	if !slices.Equal(s.cmds, []string{"/" + cageScript + " remove --yes"}) {
 		t.Errorf("commands %q", s.cmds)
@@ -149,12 +149,42 @@ func TestRemoveCageRefusesAScriptItDidNotWrite(t *testing.T) {
 func TestRemoveCageWithoutSetupOrInstall(t *testing.T) {
 	h, s, _ := newCageHost(t)
 	r, err := RemoveCage(t.Context(), h.cfg, true)
-	if err != nil || !r.Nothing {
-		t.Fatalf("%v %+v", err, r)
+	if err != nil || !r.Nothing || !strings.Contains(s.logs[len(s.logs)-1], `outcome="nothing to remove"`) {
+		t.Fatalf("%v %+v %q", err, r, s.logs)
 	}
 	must(t, Cage(t.Context(), h.cfg, h.dir, ""))
 	s.cmds = nil
 	if _, err := RemoveCage(t.Context(), h.cfg, true); err != nil || len(s.cmds) != 0 {
 		t.Fatalf("%v %q", err, s.cmds)
+	}
+}
+
+// The record names the script before the script is written: a stop between them leaves a file the next install and
+// the remove still know as their own.
+func TestCageRecordsTheScriptBeforeWritingIt(t *testing.T) {
+	h, _, files := newCageHost(t)
+	bin := filepath.Join(h.cfg.Root, "usr/local/bin")
+	must(t, os.Chmod(bin, 0o555)) // the script's write fails, as a stop there would
+	if err := Cage(t.Context(), h.cfg, h.dir, ""); err == nil {
+		t.Fatal("the install went on without its script")
+	}
+	if got := string(readFile(t, h, cageRecord)); got != sumOf(files["cage"])+"\n" {
+		t.Errorf("record after the stop %q", got)
+	}
+	must(t, os.Chmod(bin, 0o755))
+	must(t, Cage(t.Context(), h.cfg, h.dir, ""))
+}
+
+// The cage's state without its script refuses the remove: nothing could run cage remove, and nothing runs.
+func TestRemoveCageRefusesStateWithoutTheScript(t *testing.T) {
+	h, s, _ := newCageHost(t)
+	h.mkdir(t, cageState, 0o700)
+	before := snapshot(t, h.cfg.Root)
+	if _, err := RemoveCage(t.Context(), h.cfg, true); err == nil || !strings.Contains(err.Error(), "install the cage again") {
+		t.Fatalf("%v", err)
+	}
+	unchanged(t, "refused", h.cfg.Root, before)
+	if len(s.cmds) != 0 {
+		t.Errorf("commands %q", s.cmds)
 	}
 }
