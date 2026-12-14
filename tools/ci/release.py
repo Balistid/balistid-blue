@@ -54,11 +54,12 @@ COMPONENTS = {
     }),
     "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
-    "sensor": ((), {
+    # The sensor's bundle carries the decoys' files too, under the one signature a stranger checks (ADR 0104).
+    "sensor": (("balistid-decoy",), {
         "sensor.rules": "deploy/audit/sensor.rules",
         "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
         "laurel-config.toml": "deploy/laurel/host.toml",
-    }),
+    } | {name: f"deploy/decoy/{name}" for name in ("balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }
 FIRST = "sensor"  # the component the bootstrap installs (ADR 0068 point 1, ADR 0104)
 

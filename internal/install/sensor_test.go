@@ -1,6 +1,8 @@
 package install
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,12 +30,7 @@ func newSensorHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 	h.symlink(t, "gawk", "usr/bin/awk")
 	h.symlink(t, "bash", "usr/bin/sh")
 	h.put(t, auditdConf, []byte(distroAuditd), 0o640)
-	files := map[string][]byte{signersName: h.key.signers}
-	for _, f := range sensorTable {
-		if f.name != signersName {
-			files[f.name] = []byte(f.name + " of the release\n")
-		}
-	}
+	files := sensorFiles(h.key.signers)
 	m := manifestFor("sensor", files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
 	return h, s, files
@@ -142,5 +139,43 @@ func TestSensorAcceptsTheDecoysRules(t *testing.T) {
 	h.put(t, decoyRules, []byte("-w /x\n"), 0o640)
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// sensorFiles is a release of the sensor as release.py bundles it: its own files and the decoys' it carries.
+func sensorFiles(signers []byte) map[string][]byte {
+	files := decoyFiles(signers)
+	for _, f := range sensorTable {
+		if f.name != signersName {
+			files[f.name] = []byte(f.name + " of the release\n")
+		}
+	}
+	return files
+}
+
+// The decoys install from the sensor's directory alone: one download, one signature (ADR 0104). The sensor's own
+// install writes none of the decoys' files it carries.
+func TestDecoysInstallFromTheSensorsRelease(t *testing.T) {
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	must(t, os.Remove(filepath.Join(h.dir, decoyComponent.bundle())))
+	h.bundle = sensorComponent.bundle()
+	files := sensorFiles(h.key.signers)
+	m := manifestFor("sensor", files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, h, decoyTable[0].dest); string(got) != string(files[decoyTable[0].name]) {
+		t.Fatalf("/%s is %q", decoyTable[0].dest, got)
+	}
+	sh, ss, _ := newSensorHost(t)
+	if err := sh.installSensor(t, ss); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range decoyTable[:4] {
+		if _, err := os.Lstat(filepath.Join(sh.cfg.Root, f.dest)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the sensor wrote the decoys' /%s: %v", f.dest, err)
+		}
 	}
 }

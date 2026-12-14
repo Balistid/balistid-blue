@@ -234,6 +234,7 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("balistid-collector", programs)
         package = "".join(go_code((REPO / "internal/install" / f).read_text()) for f in ("recorder.go", "sensor.go"))
         consts = dict(re.findall(r'^(?:\t|const )([a-zA-Z]+) += "([a-z0-9/._-]+)"$', package, re.M))
+        tables = {}
         for component, src in (("recorder", "recorder.go"), ("decoy", "decoy.go"), ("sensor", "sensor.go")):
             code = go_code((REPO / "internal/install" / src).read_text())
             table = code[code.index(f"var {component}Table = []target{{"):]
@@ -246,6 +247,10 @@ class ManifestTest(unittest.TestCase):
                     r'^\t\{"([a-z0-9._-]+)", ([a-zA-Z]+) \+ "([^"]+)" \+ ([a-zA-Z]+), (0o[0-7]+)\},$', table, re.M):
                 rows.append((name, consts[head] + sep + consts[tail], mode))
             names = [name for name, _, _ in rows] + (["allowed_signers"] if "{signersName, " in table else [])
+            tables[component] = names
+            if component == "sensor":  # its bundle carries the decoys' files (sensor.go decoyCarried, ADR 0104)
+                self.assertIn("carries: decoyCarried", code)
+                names = sorted(set(names) | set(tables["decoy"]))
             with self.subTest(component=component):
                 self.assertEqual(sorted(names), sorted(release.files(component)))
             checked = 0
