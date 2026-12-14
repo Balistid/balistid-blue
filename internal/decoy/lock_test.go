@@ -195,3 +195,27 @@ func TestDailyTestChecksTheStatesListNow(t *testing.T) {
 		}
 	}
 }
+
+// ImmutableBit answers for a file with a second name too, where Immutable refuses one; a directory or a link is no file.
+func TestImmutableBitIgnoresTheLinkCount(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	must(t, os.WriteFile(p, []byte("x"), 0o600))
+	must(t, os.Link(p, p+"-2"))
+	if _, err := Immutable(p); err == nil || err.Error() != "decoy: 2 links" {
+		t.Fatalf("Immutable on two links: %v", err)
+	}
+	held, err := ImmutableBit(p)
+	if err != nil && !strings.Contains(err.Error(), "does not report") || held {
+		t.Fatalf("two links: %v, %v", held, err)
+	}
+	if _, err := ImmutableBit(p + "x"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing file: %v", err)
+	}
+	must(t, os.Symlink(p, p+"-link"))
+	if _, err := ImmutableBit(p + "-link"); err == nil || err.Error() != "decoy: not a regular file (mode 0120000)" {
+		t.Fatalf("a link: %v", err)
+	}
+	if _, err := ImmutableBit(filepath.Dir(p)); err == nil || err.Error() != "decoy: not a regular file (mode 040000)" {
+		t.Fatalf("a directory: %v", err)
+	}
+}

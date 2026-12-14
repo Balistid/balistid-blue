@@ -36,6 +36,7 @@ type Config struct {
 	Log           func(ctx context.Context, d Decision) // the decision of a run
 	BootTime      func() (time.Time, error)             // when the host booted: it loaded the rules files older than that
 	Immutable     func(path string) (bool, error)       // whether a file has the immutable attribute: decoy.Immutable
+	ImmutableBit  func(path string) (bool, error)       // the bit alone, any link count: decoy.ImmutableBit
 	Notice        func(line string)                     // a line for the person who runs it; nil drops it
 }
 
@@ -43,7 +44,8 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{Root: "/", SSHKeygen: "/usr/bin/ssh-keygen", VerifyTimeout: 10 * time.Second,
 		Run: runCommand, Show: status.Show, LookupUser: lookupUID, LookupGroup: lookupGID, LookupAccount: lookupAccount,
-		Log: logDecision, BootTime: bootTime, Immutable: decoy.Immutable}
+		Log: logDecision, BootTime: bootTime, Immutable: decoy.Immutable,
+		ImmutableBit: decoy.ImmutableBit}
 }
 
 const (
