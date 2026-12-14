@@ -107,7 +107,7 @@ RELEASE_JOB = """
       # The maintainer downloads one, signs its MANIFEST and installs with balistid-install (ADR 0058, 0068).
       - name: Upload the recorder's bundle and its MANIFEST
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: balistid-recorder-bundle
           path: |
@@ -117,7 +117,7 @@ RELEASE_JOB = """
           retention-days: 30
       - name: Upload the decoys' bundle and its MANIFEST
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: balistid-decoy-bundle
           path: |
