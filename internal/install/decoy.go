@@ -450,10 +450,13 @@ func recorded(home *os.Root, d decoy.Decoy, uid int) (kept bool, fs uint64, err 
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Ino != d.Ino || st.Uid != d.UID ||
 		int64(st.Uid) != int64(uid) || st.Ctim.Sec != d.CtimeSec || st.Ctim.Nsec != d.CtimeNsec ||
 		d.FS != 0 && fs != d.FS || d.FS == 0 && st.Dev != d.Dev {
-		return false, 0, fmt.Errorf("installed decoy %d is not the file the state records: move it away and install again", d.Number)
+		return false, 0, fmt.Errorf("installed decoy %d is not the file the state records: %w", d.Number, errMoveAway)
 	}
 	return true, fs, nil
 }
+
+// errMoveAway is recorded's advice for another file where a decoy was: the remove gives its own.
+var errMoveAway = errors.New("move it away and install again")
 
 // fileAt is the stat and statfs id of name in the home, opened for them alone: no link followed, nothing read.
 func fileAt(home *os.Root, name string) (unix.Stat_t, uint64, error) {
