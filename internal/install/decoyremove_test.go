@@ -863,3 +863,19 @@ func TestNothingInstalledStillSaysUnknownDecoysStay(t *testing.T) {
 		t.Fatalf("%v, plan %q", err, got.Lines)
 	}
 }
+
+// What tmpfiles locks at a lock's path, the remove unlocks: a directory put there (after the user moved ~/.ssh) is
+// unlocked and checked off; a link, which tmpfiles never locks, is named and blocks nothing (Codex on 63d0037).
+func TestADirectoryAtALockIsUnlockedAndALinkIsNamed(t *testing.T) {
+	r := newRemoveHost(t)
+	must(t, os.Remove(filepath.Join(r.cfg.Root, fakeHome, ".zshrc")))
+	r.mkdir(t, path.Join(strings.TrimPrefix(fakeHome, "/"), ".zshrc"), 0o755)
+	must(t, os.Remove(filepath.Join(r.cfg.Root, fakeHome, ".bashrc")))
+	r.symlink(t, ".profile", path.Join(strings.TrimPrefix(fakeHome, "/"), ".bashrc"))
+	got, err := r.remove(t, true)
+	if err != nil || !slices.Contains(got.Lines, "unlock ~/.zshrc, its content kept") || r.held[path.Join(fakeHome, ".zshrc")] ||
+		!slices.ContainsFunc(got.Lines, func(l string) bool { return strings.HasPrefix(l, "~/.bashrc holds no lock now") }) ||
+		strings.Contains(r.confs[0], ".bashrc") {
+		t.Fatalf("%v, plan %q, unlock conf %q", err, got.Lines, r.confs[0])
+	}
+}
