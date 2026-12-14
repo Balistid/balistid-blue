@@ -1067,7 +1067,7 @@ func TestRemoveKeepsAHostsOwnLaurelWhereNoSensorRan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range laurelFiles {
-		if b, err := os.ReadFile(filepath.Join(r.cfg.Root, f)); err != nil || string(b) != "the host's\n" {
+		if b, err := os.ReadFile(filepath.Join(r.cfg.Root, f)); err != nil || string(b) != "the host's\n" { //nolint:gosec // test root
 			t.Errorf("/%s: %q, %v", f, b, err)
 		}
 	}
