@@ -137,12 +137,48 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 	}
 }
 
-// The decoys' own rules beside the sensor's are no host rules.
-func TestSensorAcceptsTheDecoysRules(t *testing.T) {
-	h, s, _ := newSensorHost(t)
-	h.put(t, decoyRules, []byte("-w /x\n"), 0o640)
-	if err := h.installSensor(t, s); err != nil {
+// A decoys' rules file passes only as the installed state's rules, and the sensor's own only where a sensor install
+// ran: a file of the host's own at either name is refused before any write (Codex HIGH on 3095a50).
+func TestSensorTakesRulesByProvenanceNotName(t *testing.T) {
+	for label, c := range map[string]struct {
+		set  func(t *testing.T, h *fakeHost)
+		want string
+	}{
+		"the decoys' name, no state": {func(t *testing.T, h *fakeHost) { h.put(t, decoyRules, []byte("-w /x\n"), 0o640) },
+			"/" + decoyRules + " without"},
+		"the sensor's name, no sensor ran": {func(t *testing.T, h *fakeHost) {
+			h.put(t, rulesDir+"/"+sensorRulesName, []byte("-w /x\n"), 0o640)
+		}, "rules the sensor does not own"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			h, s, _ := newSensorHost(t)
+			c.set(t, h)
+			before := snapshot(t, h.cfg.Root)
+			if err := h.installSensor(t, s); err == nil || !strings.Contains(err.Error(), c.want) || len(s.cmds) != 0 {
+				t.Fatalf("%v, commands %q", err, s.cmds)
+			}
+			unchanged(t, label, h.cfg.Root, before)
+		})
+	}
+}
+
+// The decoys installed over the sensor: their rules are the state's and pass; changed by a byte they do not.
+func TestTheDecoysRulesPassAsTheStatesOnly(t *testing.T) {
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	must(t, h.installDecoys(t, s))
+	host, err := os.OpenRoot(h.cfg.Root)
+	must(t, err)
+	defer host.Close() //nolint:errcheck // test
+	if err := decoyRulesHeld(h.cfg, host); err != nil {
 		t.Fatal(err)
+	}
+	p := filepath.Join(h.cfg.Root, decoyRules)
+	b, err := os.ReadFile(p) //nolint:gosec // test root
+	must(t, err)
+	must(t, os.WriteFile(p, append(b, "-w /x\n"...), 0o640))
+	if err := decoyRulesHeld(h.cfg, host); err == nil || !strings.Contains(err.Error(), "not the installed decoy state's") {
+		t.Fatalf("changed rules: %v", err)
 	}
 }
 
@@ -261,5 +297,24 @@ func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
 	}
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatalf("again: %v", err)
+	}
+}
+
+// auditd wanted by another target than the one its enable makes: the sensor neither enables it nor records it, so the
+// remove's disable never takes that link (Codex HIGH on 3095a50).
+func TestSensorLeavesAuditdEnabledElsewhere(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	other := "etc/systemd/system/sysinit.target.wants"
+	h.mkdir(t, "etc/systemd/system", 0o755)
+	h.mkdir(t, other, 0o755)
+	h.put(t, other+"/auditd.service", []byte("x\n"), 0o644)
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(readFile(t, h, madeFile)), madeEnabled) {
+		t.Errorf("made records the enabling: %q", readFile(t, h, madeFile))
+	}
+	if slices.ContainsFunc(s.cmds, func(c string) bool { return strings.Contains(c, " enable ") }) {
+		t.Errorf("auditd enabled again: %q", s.cmds)
 	}
 }

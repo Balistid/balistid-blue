@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Balistid/balistid-blue/internal/buildinfo"
+	"github.com/Balistid/balistid-blue/internal/decoy"
 	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
@@ -44,6 +46,54 @@ var decoyCarried = func() []string {
 	}
 	return names
 }()
+
+// auditdLinked is whether any unit directory of /etc/systemd/system wants or aliases auditd: the remove's systemctl
+// disable takes every such link, so the install records enabling auditd only where none was (Codex HIGH on 3095a50).
+func auditdLinked(host *os.Root) (bool, error) {
+	if ok, err := present(host, path.Dir(path.Dir(auditdWants))+"/auditd.service"); err != nil || ok {
+		return ok, err
+	}
+	dir, err := host.Open(path.Dir(path.Dir(auditdWants)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("/%s: %w", path.Dir(path.Dir(auditdWants)), err)
+	}
+	defer dir.Close() //nolint:errcheck // read-only
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return false, fmt.Errorf("/%s: %w", path.Dir(path.Dir(auditdWants)), err)
+	}
+	for _, n := range names {
+		if !strings.HasSuffix(n, ".wants") && !strings.HasSuffix(n, ".requires") {
+			continue
+		}
+		if ok, err := present(host, path.Dir(path.Dir(auditdWants))+"/"+n+"/auditd.service"); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// decoyRulesHeld is whether the decoys' rules file is the text of the installed decoy state, both root's.
+func decoyRulesHeld(cfg Config, host *os.Root) error {
+	gid, err := cfg.LookupGroup(decoyGroup)
+	if err != nil {
+		return fmt.Errorf("/%s without the decoys' group %s: %w", decoyRules, decoyGroup, err)
+	}
+	st, err := decoy.LoadState(filepath.Join(cfg.Root, decoyState), decoy.Owner{UID: cfg.UID, GID: gid})
+	if err != nil {
+		return fmt.Errorf("/%s without an installed decoy state: %w", decoyRules, err)
+	}
+	rules, err := rootFile(cfg, host, decoyRules, 0o640, maxConfBytes)
+	if err != nil {
+		return err
+	}
+	if string(rules) != string(decoy.RulesText(st)) {
+		return fmt.Errorf("/%s is not the installed decoy state's rules: move it out first", decoyRules)
+	}
+	return nil
+}
 
 // OverSensor is whether the sensor's rules file lies in rulesDir: the decoys are installed over the sensor.
 func OverSensor(cfg Config) bool {
@@ -207,7 +257,7 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 			made = append(made, "gen "+g)
 		}
 	}
-	switch enabled, err := present(host, auditdWants); {
+	switch enabled, err := auditdLinked(host); {
 	case err != nil:
 		return err
 	case !enabled:
@@ -223,8 +273,11 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
 	}
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
-		return err
+	// auditd linked already starts at boot: enabling it again would add a link the remove does not take back.
+	if slices.Contains(made, madeEnabled) || slices.Contains(before, madeEnabled) {
+		if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
+			return err
+		}
 	}
 	return c.writeInstaller(host, r)
 }
@@ -265,9 +318,22 @@ func sensorHostReady(cfg Config, host *os.Root) error {
 	if err != nil {
 		return err
 	}
+	// A rules file passes by its provenance, not its name (Codex HIGH on 3095a50): the sensor's own only where a sensor
+	// install ran, the decoys' only as the text of the installed decoy state.
+	made, err := readMade(cfg, host)
+	if err != nil {
+		return err
+	}
 	var other []string
 	for _, n := range names {
-		if strings.HasSuffix(n, ".rules") && n != sensorRulesName && n != decoyRulesName {
+		switch {
+		case !strings.HasSuffix(n, ".rules"):
+		case n == sensorRulesName && slices.Contains(made, madeSensor):
+		case n == decoyRulesName:
+			if err := decoyRulesHeld(cfg, host); err != nil {
+				return err
+			}
+		default:
 			other = append(other, n)
 		}
 	}

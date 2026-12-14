@@ -303,7 +303,7 @@ func (r *Removal) planAccount(cfg Config) error {
 	case !absentGroup(err):
 		return fmt.Errorf("cannot tell whether group %s exists: %w", decoyGroup, err)
 	}
-	if !r.alone { // the recorder reads Laurel's file with it
+	if !r.alone { // the recorder reads Laurel's file with it; without it the group is the decoys' own sysusers'
 		return nil
 	}
 	switch _, err := cfg.LookupGroup(readGroup); {
@@ -464,7 +464,9 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 			return err
 		}
 		for _, f := range sensorTable {
-			if slices.Contains(sharedFiles, f.dest) {
+			// Only a host the made file says a sensor install ran on loses the sensor's files: a host's own Laurel
+			// configuration, which the install refused, stays (Codex CRIT on 3095a50).
+			if slices.Contains(sharedFiles, f.dest) || !slices.Contains(r.made, madeSensor) {
 				continue
 			}
 			found, err := rootPresent(cfg, host, f.dest)

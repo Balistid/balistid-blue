@@ -914,7 +914,7 @@ func overSensor(t *testing.T, r *removeHost) {
 	}
 	r.put(t, "etc/balistid/other", []byte("the host's\n"), 0o644)
 	r.put(t, augenrulesFiles[0], []byte("-D\n"), 0o640)
-	r.put(t, madeFile, []byte("dir usr/local/lib/balistid\ndir etc/balistid\ndir etc/laurel\ngen "+augenrulesFiles[0]+
+	r.put(t, madeFile, []byte(madeSensor+"\ndir usr/local/lib/balistid\ndir etc/balistid\ndir etc/laurel\ngen "+augenrulesFiles[0]+
 		"\ngen "+augenrulesFiles[1]+"\n"+madeEnabled+"\n"), 0o644)
 }
 
@@ -1050,5 +1050,25 @@ func TestTheReadGroupLeftByGroupdelStops(t *testing.T) {
 	}
 	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "balistid-read is still there") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A host with no recorder whose own Laurel configuration made the sensor refuse: no made file says a sensor install ran,
+// so the remove of the decoys leaves that configuration (Codex CRIT on 3095a50).
+func TestRemoveKeepsAHostsOwnLaurelWhereNoSensorRan(t *testing.T) {
+	r := newRemoveHost(t)
+	must(t, os.Remove(filepath.Join(r.cfg.Root, rulesDir, "balistid.rules")))
+	r.mkdir(t, "etc/audit/plugins.d", 0o750)
+	r.mkdir(t, "etc/laurel", 0o755)
+	for _, f := range laurelFiles {
+		r.put(t, f, []byte("the host's\n"), 0o644)
+	}
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range laurelFiles {
+		if b, err := os.ReadFile(filepath.Join(r.cfg.Root, f)); err != nil || string(b) != "the host's\n" {
+			t.Errorf("/%s: %q, %v", f, b, err)
+		}
 	}
 }
