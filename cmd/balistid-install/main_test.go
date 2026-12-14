@@ -353,3 +353,48 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// remove decoy runs as root only: the plan without --yes, the removal with it, and any other word a usage error.
+func TestRunRemovesTheDecoyComponent(t *testing.T) {
+	plan := install.Removal{Lines: []string{"stop and disable balistid-decoy.service"}, Home: "/home/m", UID: 961}
+	var yeses []bool
+	in := installers{remove: func(ctx context.Context, cfg install.Config, user string, yes bool) (install.Removal, error) {
+		if ctx.Value(runCtx{}) != true || cfg.Root != testRoot || user != "maint" {
+			t.Errorf("remove got another context, root %q or user %q", cfg.Root, user)
+		}
+		yeses = append(yeses, yes)
+		if yes && len(yeses) == 3 {
+			return plan, errors.New("boom")
+		}
+		return plan, nil
+	}}
+	cfg := install.Config{Root: testRoot}
+	code, out, _ := outputWith(t, cfg, in, []string{"remove", "decoy", "maint"}, 0)
+	if code != 0 || out != plan.Lines[0]+"\nnothing is removed: run again with --yes to remove it\n" {
+		t.Errorf("plan: exit %d, stdout %q", code, out)
+	}
+	code, out, _ = outputWith(t, cfg, in, []string{"remove", "decoy", "maint", "--yes"}, 0)
+	if code != 0 || out != plan.Lines[0]+"\n"+removeDone(plan)+"\n" ||
+		!strings.Contains(out, "setfacl -x u:961 /home/m && { [ ! -d /home/m/.ssh ] || setfacl -x u:961 /home/m/.ssh; }") ||
+		!strings.Contains(out, "\nreboot now: ") {
+		t.Errorf("removed: exit %d, stdout %q", code, out)
+	}
+	if code, _, _ = outputWith(t, cfg, in, []string{"remove", "decoy", "maint", "--yes"}, 0); code != 1 {
+		t.Errorf("a stopped remove exits %d", code)
+	}
+	if !slices.Equal(yeses, []bool{false, true, true}) {
+		t.Errorf("remove called with %v", yeses)
+	}
+	if gone := removeDone(install.Removal{Home: "/home/m", UID: -1}); !strings.Contains(gone, "getfacl /home/m /home/m/.ssh") {
+		t.Errorf("without the uid: %q", gone)
+	}
+	for _, args := range [][]string{{"remove", "decoy", "maint", "--force"}, {"remove", "recorder", "maint"}, {"remove", "decoy"}} {
+		if code, _, _ := outputWith(t, cfg, in, args, 0); code != 2 {
+			t.Errorf("%q: exit %d, want the usage error", args, code)
+		}
+	}
+	if code, _, errs := outputWith(t, cfg, in, []string{"remove", "decoy", "maint", "--yes"}, 1000); code != 1 ||
+		!strings.Contains(errs, "root only") || len(yeses) != 3 {
+		t.Errorf("not root: exit %d, stderr %q", code, errs)
+	}
+}

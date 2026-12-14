@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/Balistid/balistid-blue/internal/install"
 )
@@ -13,7 +14,8 @@ import (
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
 const usage = "usage: balistid-install verify recorder|decoy <dir> [<fingerprint>] | " +
-	"balistid-install recorder <dir> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>]"
+	"balistid-install recorder <dir> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>] | " +
+	"balistid-install remove decoy <user> [--yes]"
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
 // asks the same after every install, as a run that stopped may have drawn a topic it never announced. The decoys are
@@ -47,15 +49,28 @@ func decoyTraverse(home string) string {
 		"\nand again after making ~/.ssh: the daily test fails until then"
 }
 
+// removeDone follows a remove: the kernel keeps the rules it loaded until the reboot, and the home's owner takes back
+// the traverse they gave, by the removed user's number, as passwd no longer names it (ADR 0103).
+func removeDone(r install.Removal) string {
+	acl := "as the home's owner, without root: getfacl " + r.Home + " " + r.Home + "/.ssh, and setfacl -x each entry of the removed user balistid-decoy"
+	if r.UID >= 0 {
+		u := strconv.Itoa(r.UID)
+		acl = "as the home's owner, without root: setfacl -x u:" + u + " " + r.Home + " && { [ ! -d " + r.Home + "/.ssh ] || setfacl -x u:" + u + " " + r.Home + "/.ssh; }"
+	}
+	return "removed. Nothing sends to the phone's topic any more: unsubscribe it there.\n" + acl +
+		"\nreboot now: until then the kernel keeps the decoys' audit rules"
+}
+
 // installers are the install package's entry points. A test replaces them to reach what run prints after each
 // outcome, which on the real host only root sees.
 type installers struct {
 	check    func(ctx context.Context, cfg install.Config, name, dir, fingerprint string) (install.Release, error)
 	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
 	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
+	remove   func(ctx context.Context, cfg install.Config, user string, yes bool) (install.Removal, error)
 }
 
-var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy}
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy, remove: install.RemoveDecoy}
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
@@ -107,6 +122,25 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			home = a.Home
 		}
 		fmt.Println(decoyTraverse(home))
+		return 0
+	case len(args) >= 3 && len(args) <= 4 && args[0] == "remove" && args[1] == "decoy" && (len(args) == 3 || args[3] == "--yes"):
+		if euid != 0 {
+			fmt.Fprintln(os.Stderr, "balistid-install: remove runs as root only")
+			return 1
+		}
+		yes := len(args) == 4
+		r, err := in.remove(ctx, cfg, args[2], yes)
+		for _, l := range r.Lines {
+			fmt.Println(l)
+		}
+		switch {
+		case err != nil:
+			return 1 // RemoveDecoy logged the reason
+		case !yes:
+			fmt.Println("nothing is removed: run again with --yes to remove it")
+		default:
+			fmt.Println(removeDone(r))
+		}
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, usage)
