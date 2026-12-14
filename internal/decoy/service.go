@@ -851,7 +851,7 @@ const (
 func (s *service) gap(ctx context.Context, cause string) {
 	if !slices.Contains(s.gaps, cause) { // logged once until the next test: an unreadable file is a gap every poll
 		slog.WarnContext(ctx, "decoy: gap in laurel's file", "rule_version", ruleVersion, "cause", cause)
-		s.gaps, s.gapUnsaved = append(s.gaps, cause), true
+		s.gaps, s.gapUnsaved, s.saveFailed = append(s.gaps, cause), true, false // new evidence: one save at once, whatever failed before (Codex on a3dceda)
 	}
 	i := slices.IndexFunc(s.gapWins, func(w *watched) bool { return w.label == gapLabel+cause })
 	if i < 0 {

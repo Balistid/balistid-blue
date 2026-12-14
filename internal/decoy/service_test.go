@@ -1657,3 +1657,14 @@ func TestAnUnsavedGapIsDueAtOnceThenEveryCursorPeriod(t *testing.T) {
 		}
 	}
 }
+
+// A new gap gets a save at once even after an earlier save failed: the retry period is for the same evidence, not for
+// new evidence (Codex on a3dceda, MED).
+func TestANewGapIsDueAtOnceAfterAnEarlierFailure(t *testing.T) {
+	u := newUnit(t)
+	u.s.gapUnsaved, u.s.saveFailed, u.s.saved = false, true, u.clock.Now()
+	u.s.gap(t.Context(), gapSilent)
+	if !u.s.gapDue() {
+		t.Fatal("a new gap waits for the retry period of an older failure")
+	}
+}
