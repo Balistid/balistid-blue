@@ -122,6 +122,8 @@ func TestConfigCarriesTheHost(t *testing.T) {
 		t.Errorf("poll %v, silence %v, beat %v", c.Poll, c.Silence, c.Beat)
 	case c.Now == nil || time.Since(c.Now()).Abs() > time.Minute:
 		t.Error("no wall clock")
+	case c.Jitter == nil || reflect.ValueOf(c.Jitter).Pointer() != reflect.ValueOf(decoy.Jitter).Pointer():
+		t.Error("the checks' schedule is not drawn") // defence in depth against timed swaps (ADR 0102)
 	case c.Exec == nil || reflect.ValueOf(c.Exec).Pointer() != reflect.ValueOf(decoy.RunProbe).Pointer():
 		t.Error("the test's child is not RunProbe")
 	case c.Immutable == nil || reflect.ValueOf(c.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer():

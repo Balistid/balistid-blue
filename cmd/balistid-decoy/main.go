@@ -103,7 +103,7 @@ func serve(ctx context.Context, h host) error {
 
 func config(h host, st decoy.State, send decoy.Sender) decoy.Config {
 	return decoy.Config{State: st, Log: h.log, Bin: h.bin, UID: os.Getuid(), Now: time.Now, Poll: poll,
-		Silence: decoy.SilenceLimit, Beat: decoy.BeatEvery, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor, Drain: h.drain,
+		Silence: decoy.SilenceLimit, Beat: decoy.BeatEvery, Jitter: decoy.Jitter, Send: send, Exec: decoy.RunProbe, Cursor: h.cursor, Drain: h.drain,
 		Immutable: decoy.Immutable, Locks: func() ([]string, error) {
 			s, err := decoy.LoadState(h.state, h.owner)
 			return s.Locks, err //nolint:wrapcheck // the daily test names the cause

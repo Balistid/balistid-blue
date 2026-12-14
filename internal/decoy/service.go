@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,7 +69,10 @@ type Config struct {
 	// Beat is how often, on the monotonic clock, the daily test's checks run quietly between the daily tests: BeatEvery;
 	// zero runs none (ADR 0102).
 	Beat time.Duration
-	Send Sender
+	// Jitter is a uniform random duration in [0, max): Jitter in production, so a process of the user's that knows the
+	// rules cannot time the checks (defence in depth, ADR 0102); nil keeps the schedule exact, as tests need.
+	Jitter func(max time.Duration) time.Duration
+	Send   Sender
 	// Drain is how long a stop still sends what waits, the loudest first.
 	Drain time.Duration
 	// Exec runs the probe, RunProbe on the host, and returns the numbers of the decoys its child could open.
@@ -132,13 +136,14 @@ type service struct {
 	removed    []watched  // one per technique, for a removal of its rule
 	home       string     // where the decoys lie, shown as ~
 	keyOnly    detect.Rule
-	own        detect.Rule // a record of the decoy rules made by the service's uid
-	testPath   detect.Rule // a record of the test decoy's path
-	next       time.Time   // the next test, wall clock
-	lastTest   time.Time   // when the last test or check started, monotonic: the next check is a beat after it
-	beatFailed string      // the causes the last check's failure sent or is sending, so the same failure is sent once
-	beatMsg    *outgoing   // the check failure message that holds beatFailed
-	restarted  bool        // no test finished since the service started
+	own        detect.Rule   // a record of the decoy rules made by the service's uid
+	testPath   detect.Rule   // a record of the test decoy's path
+	next       time.Time     // the next test, wall clock
+	lastTest   time.Time     // when the last test or check started, monotonic: the next check is beatGap after it
+	beatGap    time.Duration // this check's distance from the last start: the beat, or a draw between 2/3 and 4/3 of it
+	beatFailed string        // the causes the last check's failure sent or is sending, so the same failure is sent once
+	beatMsg    *outgoing     // the check failure message that holds beatFailed
+	restarted  bool          // no test finished since the service started
 	test       *pending
 	gaps       []string // since the last test
 	fails      int      // sends that failed since the last test message ntfy accepted
@@ -260,9 +265,10 @@ func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
-		keyTools: watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
-		next:     nextTest(c.Now()), restarted: true, lastByte: c.Now(), lastTest: c.Now(),
+		keyTools:  watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
+		restarted: true, lastByte: c.Now(), lastTest: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
+	s.next, s.beatGap = s.nextDaily(c.Now()), s.drawBeat()
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
 			rule: decoyRule(d.Ino), about: said{kind: kindDecoy, decoys: []int{d.Number}}})
@@ -881,15 +887,52 @@ func (s *service) tick(ctx context.Context) {
 		}
 		return
 	}
+	ahead := day // the farthest the next daily test is drawn: a day, and with Jitter up to 2*dailySpread more
+	if s.c.Jitter != nil {
+		ahead += 2 * dailySpread
+	}
 	switch wall := now.UTC(); { // UTC drops the monotonic reading: the schedule is on the wall clock
-	case s.next.Sub(wall) > day: // the wall clock went back: follow it, not wait for the old date
-		s.next = nextTest(now)
+	case s.next.Sub(wall) > ahead: // the wall clock went back: follow it, not wait for the old date
+		s.next = s.nextDaily(now)
 	case !wall.Before(s.next):
-		s.next = nextTest(now)
+		s.next = s.nextDaily(now)
 		s.start(ctx, now, false)
-	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.c.Beat: // one check after a long stretch, not the ones it skipped
+	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.beatGap: // one check after a long stretch, not the ones it skipped
 		s.start(ctx, now, true)
 	}
+}
+
+// dailySpread is how far the daily test may fall either side of testHour:00 when the schedule is drawn.
+const dailySpread = 15 * time.Minute
+
+// nextDaily is the next daily test after t: testHour:00 UTC, or with Jitter a draw within dailySpread of it, never at or
+// before t, so a test early in the spread does not start again the same day.
+func (s *service) nextDaily(t time.Time) time.Time {
+	if s.c.Jitter == nil {
+		return nextTest(t)
+	}
+	return nextTest(t.Add(dailySpread)).Add(s.c.Jitter(2*dailySpread) - dailySpread)
+}
+
+// drawBeat is the distance to the next check: the beat, or with Jitter a draw in [2/3, 4/3) of it, 10 to 20 minutes for
+// BeatEvery, so a process that swaps a tree between checks cannot know when to put it back (Codex on a3dceda, H1).
+func (s *service) drawBeat() time.Duration {
+	if s.c.Jitter == nil || s.c.Beat <= 0 { // no beat, nothing to draw
+		return s.c.Beat
+	}
+	return s.c.Beat*2/3 + s.c.Jitter(s.c.Beat*2/3)
+}
+
+// Jitter is a uniform draw in [0, max) from crypto/rand; zero for a max that is not positive.
+func Jitter(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil { // crypto/rand does not fail; were it to, the exact schedule is still a schedule
+		return 0
+	}
+	return time.Duration(n.Int64())
 }
 
 // nextTest is the first testHour:00 UTC strictly after t, on the wall clock.
@@ -903,7 +946,7 @@ func nextTest(t time.Time) time.Time {
 }
 
 func (s *service) start(ctx context.Context, now time.Time, beat bool) {
-	s.lastTest = now
+	s.lastTest, s.beatGap = now, s.drawBeat()
 	b := make([]byte, 16)
 	_, _ = rand.Read(b) // never fails: crypto/rand crashes the program instead
 	nonce := hex.EncodeToString(b)
