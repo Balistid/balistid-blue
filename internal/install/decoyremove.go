@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -46,7 +47,9 @@ var removeFiles = func() []string {
 }()
 
 // drawnName is a name decoyName draws: the remove deletes no other file in the home, whatever the state says.
-var drawnName = regexp.MustCompile(`^\.?(` + strings.Join(decoyStems, "|") + `)-([0-9]{8}|v[1-4]\.[0-9]{1,2})(` +
+// The tag is optional: installs before 55eb8ca drew stem and suffix alone, and a reinstall keeps those names (Codex on
+// 79522ea); the recorded identity still has to match.
+var drawnName = regexp.MustCompile(`^\.?(` + strings.Join(decoyStems, "|") + `)(-([0-9]{8}|v[1-4]\.[0-9]{1,2}))?(` +
 	strings.Join(quoted(decoySuffixes), "|") + `)$`)
 
 func quoted(ss []string) []string {
@@ -72,6 +75,9 @@ type Removal struct {
 	shared  []string      // sharedFiles present, when no recorder is installed
 	alone   bool          // no recorder is installed: the shared files go too
 	missing []string      // the state's locks no longer in the home: tmpfiles cannot reach them
+	unheld  []string      // the state's locks whose path holds no +i: the locked file may have moved (Codex on 79522ea)
+	stale   []string      // a run's tmpfiles file in /run that a stop left behind
+	noState bool          // no installed state: decoys a stopped first install drew are unknown
 	group   bool          // the service's own group is left without its user, as a stopped userdel leaves it
 	dirs    []string      // decoyDir and followDir, present
 }
@@ -115,6 +121,11 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 		return r, nil
 	}
 	*changing = true
+	for _, s := range r.stale { // a stopped run's own file: root's, in root's /run
+		if err := host.Remove(s); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return r, fmt.Errorf("step /%s: %w", s, err)
+		}
+	}
 	if r.unit {
 		if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "disable", "--now", "--", "balistid-decoy.service"}); err != nil {
 			return r, err
@@ -141,8 +152,13 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 	if err := dropAccount(ctx, cfg); err != nil {
 		return r, err
 	}
-	// The installer goes last: a run stopped before has it to run again.
-	return r, removeFixed(ctx, cfg, host, r.shared, nil)
+	// The signers, checked gone, then the installer alone: a run stopped before has the installer to run again.
+	for _, s := range slices.Backward(r.shared) { // sharedFiles lists the installer first
+		if err := removeFixed(ctx, cfg, host, []string{s}, nil); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 // planRemove runs every check of the remove and makes its plan; it changes nothing.
@@ -164,17 +180,50 @@ func planRemove(ctx context.Context, cfg Config, host *os.Root, user string) (Re
 	if err != nil {
 		return r, nil, err
 	}
-	if err := errors.Join(r.planFixed(ctx, cfg, host), r.planState(cfg, host, home)); err != nil {
+	// The unit first: a running service refuses before any decoy is opened (Codex on 79522ea).
+	err = r.planFixed(ctx, cfg, host)
+	if err == nil {
+		err = r.planState(cfg, host, home)
+	}
+	if err == nil {
+		err = r.planAccount(cfg)
+	}
+	if err != nil {
 		_ = home.Close() // read-only so far
 		return r, nil, err
 	}
-	if uid, err := cfg.LookupUser(decoyGroup); err == nil {
-		r.UID = uid
-	} else if _, err := cfg.LookupGroup(decoyGroup); err == nil {
-		r.group = true
-	}
 	r.Lines = r.say()
 	return r, home, nil
+}
+
+// planAccount finds the service's user and its own group. Only passwd's and group's own "unknown" is absence: any
+// other lookup failure refuses, as it would otherwise read as nothing to delete (Codex on 79522ea).
+func (r *Removal) planAccount(cfg Config) error {
+	uid, err := cfg.LookupUser(decoyGroup)
+	switch {
+	case err == nil:
+		r.UID = uid
+		return nil
+	case !absentUser(err):
+		return fmt.Errorf("cannot tell whether user %s exists: %w", decoyGroup, err)
+	}
+	switch _, err := cfg.LookupGroup(decoyGroup); {
+	case err == nil:
+		r.group = true
+	case !absentGroup(err):
+		return fmt.Errorf("cannot tell whether group %s exists: %w", decoyGroup, err)
+	}
+	return nil
+}
+
+func absentUser(err error) bool {
+	var u user.UnknownUserError
+	return errors.As(err, &u)
+}
+
+func absentGroup(err error) bool {
+	var g user.UnknownGroupError
+	return errors.As(err, &g)
 }
 
 // planState reads the installed state for the decoys and the locks; without one there are none to know.
@@ -189,6 +238,7 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 			return errors.New("/" + lockConf + " is installed without /" + decoyState + ": as root, chattr -i each file " +
 				"it names, remove it, and run remove again")
 		}
+		r.noState = true
 		return nil
 	case err != nil:
 		return fmt.Errorf("/%s: %w", decoyState, err)
@@ -218,13 +268,19 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 		if !ok || !slices.Contains(lockNames, name) || !lockablePath.MatchString(l) {
 			return fmt.Errorf("the installed state names a lock that is no startup file of the user's: %+q", l)
 		}
-		switch fi, err := home.Lstat(name); {
-		case err == nil && fi.Mode().IsRegular(): // tmpfiles locked no link nor other type
-			r.locks = append(r.locks, l)
+		switch _, err := home.Lstat(name); {
 		case errors.Is(err, fs.ErrNotExist):
 			r.missing = append(r.missing, name)
+			continue
 		case err != nil:
 			return fmt.Errorf("lock ~/%s: %w", name, unnamed(err))
+		}
+		// Only a file that holds the bit now is unlocked: a file put at the path after the locked one moved holds
+		// none, and taking nothing off it would read as done (Codex on 79522ea). statx, nothing is opened.
+		if held, err := cfg.Immutable(filepath.Join(cfg.Root, l)); err == nil && held {
+			r.locks = append(r.locks, l)
+		} else {
+			r.unheld = append(r.unheld, name)
 		}
 	}
 	return nil
@@ -268,6 +324,15 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 	}
 	if r.alone, err = lastComponent(host); err != nil {
 		return err
+	}
+	for _, c := range []string{unlockConf, removeConf} { // a directory there refuses here, before any change
+		found, err := rootPresent(cfg, host, c)
+		if err != nil {
+			return err
+		}
+		if found {
+			r.stale = append(r.stale, c)
+		}
 	}
 	for _, n := range removeFiles {
 		found, err := rootPresent(cfg, host, n)
@@ -390,13 +455,24 @@ func removeFixed(ctx context.Context, cfg Config, host *os.Root, files, dirs []s
 
 // dropAccount deletes the service's user, then its own group should userdel leave it; balistid-read stays.
 func dropAccount(ctx context.Context, cfg Config) error {
-	if _, err := cfg.LookupUser(decoyGroup); err == nil {
-		if err := runAll(ctx, cfg, []string{"/usr/bin/userdel", "--", decoyGroup}); err != nil {
-			return err
+	for _, a := range []struct {
+		lookup func(string) (int, error)
+		absent func(error) bool
+		prog   string
+	}{{cfg.LookupUser, absentUser, "/usr/bin/userdel"}, {cfg.LookupGroup, absentGroup, "/usr/bin/groupdel"}} {
+		_, err := a.lookup(decoyGroup)
+		if err == nil {
+			err = runAll(ctx, cfg, []string{a.prog, "--", decoyGroup})
+			if err == nil {
+				_, err = a.lookup(decoyGroup)
+				if err == nil {
+					return fmt.Errorf("step %s: %s is still there", path.Base(a.prog), decoyGroup)
+				}
+			}
 		}
-	}
-	if _, err := cfg.LookupGroup(decoyGroup); err == nil {
-		return runAll(ctx, cfg, []string{"/usr/bin/groupdel", "--", decoyGroup})
+		if err != nil && !a.absent(err) { // only passwd's and group's own "unknown" is gone (Codex on 79522ea)
+			return fmt.Errorf("step %s: %w", path.Base(a.prog), err)
+		}
 	}
 	return nil
 }
@@ -448,8 +524,18 @@ func (r *Removal) say() []string {
 	for _, f := range r.shared {
 		lines = append(lines, "remove /"+f+", last: no other component uses it")
 	}
+	for _, s := range r.stale {
+		lines = append(lines, "remove /"+s+", left by a run that stopped")
+	}
 	if r.Nothing = len(lines) == 0; r.Nothing {
 		return []string{"nothing of the decoy component is installed"}
+	}
+	for _, u := range r.unheld { // the state records a lock's path only: lsattr finds where the locked file went
+		lines = append(lines, "~/"+u+" holds no lock now, so it is not counted as unlocked: if you moved the locked file, "+
+			"find it with lsattr -R ~ 2>/dev/null | grep -- '----i' and as root: chattr -i <that file>")
+	}
+	if r.noState {
+		lines = append(lines, "no installed state: decoys a stopped first install drew, if any, are not known and stay in the home")
 	}
 	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
 		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")

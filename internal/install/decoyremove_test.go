@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Balistid/balistid-blue/internal/decoy"
@@ -29,6 +32,7 @@ type removeHost struct {
 	groupStays bool
 	confs      []string // each conf tmpfiles read, as written
 	userGone   bool     // userdel ran: the service's user is gone, its group as groupStays says
+	nssDown    bool     // every lookup fails with an error that is not passwd's or group's "unknown"
 }
 
 var removeStartup = map[string]string{".bashrc": "alias ll='ls -l'\n", ".zshrc": "setopt nobeep\n"}
@@ -80,12 +84,26 @@ func adoptRemoveHost(t *testing.T, h *fakeHost, s *fakeSystem) *removeHost {
 		}
 		return install(ctx, argv)
 	}
-	lookupUser := h.cfg.LookupUser
-	h.cfg.LookupUser = func(name string) (int, error) {
-		if name == decoyGroup && r.userGone {
-			return 0, errors.New("unknown user")
+	lookupUser, lookupGroup := h.cfg.LookupUser, h.cfg.LookupGroup
+	h.cfg.LookupUser = func(name string) (int, error) { // as os/user answers: UnknownUserError for absence alone
+		uid, err := lookupUser(name)
+		switch {
+		case r.nssDown:
+			return 0, errors.New("look up " + name + ": nss: connection refused")
+		case name == decoyGroup && r.userGone || err != nil:
+			return 0, fmt.Errorf("look up %s: %w", name, user.UnknownUserError(name))
 		}
-		return lookupUser(name)
+		return uid, nil
+	}
+	h.cfg.LookupGroup = func(name string) (int, error) {
+		gid, err := lookupGroup(name)
+		switch {
+		case r.nssDown:
+			return 0, errors.New("look up " + name + ": nss: connection refused")
+		case err != nil:
+			return 0, fmt.Errorf("look up %s: %w", name, user.UnknownGroupError(name))
+		}
+		return gid, nil
 	}
 	keepsCtx(t, h)
 	return r
@@ -369,7 +387,10 @@ func TestTheRemoveTakesExactlyTheDrawnNames(t *testing.T) {
 			t.Fatalf("drawn %q is not taken", n)
 		}
 	}
-	for _, n := range append(slices.Clone(lockNames), ".ssh", ".git", decoyStems[0]+decoySuffixes[0], decoyStems[0]+"-20261214"+decoySuffixes[0]+".bak") {
+	if n := "." + decoyStems[0] + decoySuffixes[0]; !drawnName.MatchString(n) { // drawn before 55eb8ca
+		t.Errorf("legacy %q is not taken", n)
+	}
+	for _, n := range append(slices.Clone(lockNames), ".ssh", ".git", decoyStems[0]+"-20261214"+decoySuffixes[0]+".bak") {
 		if drawnName.MatchString(n) {
 			t.Errorf("%q is taken", n)
 		}
@@ -392,13 +413,14 @@ func TestTheRemoveRunsExactlyItsSteps(t *testing.T) {
 		remove += "r /" + f + "\n"
 	}
 	remove += "R /" + decoyDir + "\nR /" + followDir + "\n"
-	shared := head + "r /" + sharedFiles[0] + "\nr /" + sharedFiles[1] + "\n"
-	if !slices.Equal(r.confs, []string{unlock, remove, shared}) {
-		t.Errorf("tmpfiles read %q\nwant %q", r.confs, []string{unlock, remove, shared})
+	signers, installer := head+"r /"+sharedFiles[1]+"\n", head+"r /"+sharedFiles[0]+"\n"
+	if !slices.Equal(r.confs, []string{unlock, remove, signers, installer}) {
+		t.Errorf("tmpfiles read %q\nwant %q", r.confs, []string{unlock, remove, signers, installer})
 	}
 	want := []string{"/usr/bin/systemctl disable --now -- balistid-decoy.service",
 		"/usr/bin/systemd-tmpfiles --create --remove /" + unlockConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
-		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf}
+		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
+		"/usr/bin/systemd-tmpfiles --remove /" + removeConf}
 	if !slices.Equal(r.s.cmds, want) {
 		t.Errorf("commands %q\nwant %q", r.s.cmds, want)
 	}
@@ -429,8 +451,9 @@ func TestARemoveWithoutAStateTakesTheFixedNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(got.Lines, func(l string) bool { return strings.Contains(l, "decoys") || strings.HasPrefix(l, "unlock") }) ||
-		len(r.confs) != 2 {
+	if slices.ContainsFunc(got.Lines, func(l string) bool { return strings.Contains(l, "remove 4 decoys") || strings.HasPrefix(l, "unlock") }) ||
+		!slices.Contains(got.Lines, "no installed state: decoys a stopped first install drew, if any, are not known and stay in the home") ||
+		len(r.confs) != 3 {
 		t.Errorf("plan %q, %d confs", got.Lines, len(r.confs))
 	}
 	if _, err := os.Lstat(filepath.Join(r.cfg.Root, st.Decoys[0].Path)); err != nil {
@@ -448,12 +471,17 @@ func TestEachStepIsCheckedBeforeTheNext(t *testing.T) {
 	}{
 		"the lock list stays": {func(t *testing.T, r *removeHost, _ decoy.State) { r.keep = "/" + lockConf },
 			"balistid-lock.conf is still there after tmpfiles", false},
-		"a lock cannot be told": {func(t *testing.T, r *removeHost, _ decoy.State) {
-			r.cfg.Immutable = func(string) (bool, error) { return false, errors.New("ioctl") }
+		"a lock cannot be told after tmpfiles": {func(t *testing.T, r *removeHost, _ decoy.State) {
+			asked := map[string]bool{} // the plan's statx answers, the check after tmpfiles fails
+			inner := r.cfg.Immutable
+			r.cfg.Immutable = func(p string) (bool, error) {
+				if asked[p] {
+					return false, errors.New("statx")
+				}
+				asked[p] = true
+				return inner(p)
+			}
 		}, "still immutable after tmpfiles", false},
-		"the unlock conf cannot be written": {func(t *testing.T, r *removeHost, _ decoy.State) {
-			r.mkdir(t, unlockConf, 0o755)
-		}, "step /" + unlockConf, false},
 		"tmpfiles fails on the files": {func(t *testing.T, r *removeHost, _ decoy.State) {
 			inner := r.cfg.Run
 			r.cfg.Run = func(ctx context.Context, argv []string) error {
@@ -550,11 +578,12 @@ func TestAGroupLeftWithoutItsUserIsNamedAndGoes(t *testing.T) {
 	plan, err := r.remove(t, false)
 	if err != nil || plan.Nothing || !slices.Equal(plan.Lines, []string{"delete group balistid-decoy",
 		"remove /" + sharedFiles[0] + ", last: no other component uses it", "remove /" + sharedFiles[1] + ", last: no other component uses it",
+		"no installed state: decoys a stopped first install drew, if any, are not known and stay in the home",
 		"keep group balistid-read: Laurel and the recorder read with it"}) {
 		t.Fatalf("plan %q, %v", plan.Lines, err)
 	}
 	if _, err := r.remove(t, true); err != nil || !slices.Equal(r.s.cmds, []string{"/usr/bin/systemctl daemon-reload",
-		"/usr/bin/groupdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf}) {
+		"/usr/bin/groupdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf}) {
 		t.Fatalf("%v, commands %q", err, r.s.cmds)
 	}
 }
@@ -670,5 +699,126 @@ func TestRemoveLeavesTheRootAsBeforeTheInstall(t *testing.T) {
 		if _, ok := before[p]; !ok && !slices.Contains(decoyComponent.created, strings.TrimPrefix(p, h.cfg.Root+"/")) {
 			t.Errorf("%s %q is left", strings.TrimPrefix(p, h.cfg.Root), e)
 		}
+	}
+}
+
+// A lookup that fails otherwise than with "unknown" is no absence: before any change it refuses, and after userdel it
+// stops the remove rather than report the account gone (Codex on 79522ea, HIGH).
+func TestALookupFailureIsNoAbsentAccount(t *testing.T) {
+	r := newRemoveHost(t)
+	r.nssDown = true
+	before := snapshot(t, r.cfg.Root)
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "nss: connection refused") ||
+		len(r.s.cmds) != 0 || !maps.Equal(snapshot(t, r.cfg.Root), before) {
+		t.Fatalf("plan with the lookup down: %v, commands %q", err, r.s.cmds)
+	}
+	r = newRemoveHost(t) // without a state the plan asks passwd itself
+	must(t, os.Remove(filepath.Join(r.cfg.Root, decoyState)))
+	must(t, os.Remove(filepath.Join(r.cfg.Root, lockConf)))
+	r.nssDown = true
+	if _, err := r.remove(t, false); err == nil || !strings.Contains(err.Error(), "cannot tell whether user balistid-decoy exists") {
+		t.Fatalf("plan without a state, the lookup down: %v", err)
+	}
+	r = newRemoveHost(t)
+	inner := r.cfg.Run
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		err := inner(ctx, argv)
+		if path.Base(argv[0]) == "userdel" {
+			r.nssDown = true
+		}
+		return err
+	}
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "step userdel") ||
+		!strings.Contains(r.s.logs[0], `outcome="remove stopped"`) {
+		t.Fatalf("after userdel with the lookup down: %v, log %q", err, r.s.logs)
+	}
+}
+
+// A running service refuses before any decoy is checked: a decoy another file replaced shows no error of its own.
+func TestARunningServiceRefusesBeforeAnyDecoyIsOpened(t *testing.T) {
+	r := newRemoveHost(t)
+	st := r.state(t)
+	p := filepath.Join(r.cfg.Root, st.Decoys[0].Path)
+	must(t, os.Remove(p))
+	must(t, os.WriteFile(p, []byte("mine\n"), 0o600))
+	r.s.after["balistid-decoy.service"] = map[string]string{"ActiveState": "active"}
+	if _, err := r.remove(t, false); err == nil || !strings.Contains(err.Error(), "stop it first") ||
+		strings.Contains(err.Error(), "decoy 1") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// The signers go, checked gone, before the installer: a stop there keeps the installer to run again.
+func TestTheInstallerOutlivesTheSigners(t *testing.T) {
+	r := newRemoveHost(t)
+	r.keep = "/" + sharedFiles[1]
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), signersName+" is still there") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, sharedFiles[0])); err != nil {
+		t.Fatalf("the installer went before the signers: %v", err)
+	}
+	r.keep = ""
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatalf("the re-run: %v", err)
+	}
+}
+
+// A tmpfiles file a stopped run left in /run is work the plan names and the run removes; a directory there refuses
+// before any change (Codex on 79522ea).
+func TestAStoppedRunsFileInRunIsCleanedAndADirectoryRefuses(t *testing.T) {
+	r := newRemoveHost(t)
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	r.put(t, removeConf, []byte("r /etc/whatever\n"), 0o600)
+	got, err := r.remove(t, true)
+	if err != nil || got.Nothing || !slices.Contains(got.Lines, "remove /"+removeConf+", left by a run that stopped") {
+		t.Fatalf("%v, plan %q", err, got.Lines)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, removeConf)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the left file stays: %v", err)
+	}
+	r = newRemoveHost(t)
+	r.mkdir(t, unlockConf, 0o755)
+	before := snapshot(t, r.cfg.Root)
+	if _, err := r.remove(t, true); err == nil || len(r.s.cmds) != 0 || !maps.Equal(snapshot(t, r.cfg.Root), before) {
+		t.Fatalf("a directory at the conf: %v, commands %q", err, r.s.cmds)
+	}
+}
+
+// A decoy an install before 55eb8ca drew, stem and suffix with no tag, is still removed when its identity matches.
+func TestALegacyDecoyNameIsRemoved(t *testing.T) {
+	r := newRemoveHost(t)
+	st := r.state(t)
+	old := path.Join(fakeHome, "."+decoyStems[0]+decoySuffixes[0])
+	must(t, os.Rename(filepath.Join(r.cfg.Root, st.Decoys[0].Path), filepath.Join(r.cfg.Root, old)))
+	fi, err := os.Lstat(filepath.Join(r.cfg.Root, old))
+	must(t, err)
+	s := fi.Sys().(*syscall.Stat_t) //nolint:forcetypeassert // Linux
+	r.rewriteState(t, func(st *decoy.State) {
+		st.Decoys[0].Path, st.Decoys[0].CtimeSec, st.Decoys[0].CtimeNsec = old, s.Ctim.Sec, s.Ctim.Nsec
+	})
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, old)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the legacy decoy stays: %v", err)
+	}
+}
+
+// A lock path whose file holds no +i is not unlocked and not counted: the plan says how to find the locked file, as
+// one put there after the locked file moved would otherwise read as done (Codex on 79522ea, HIGH 1, lead's decision).
+func TestAnUnheldLockIsNamedNotCounted(t *testing.T) {
+	r := newRemoveHost(t)
+	r.held[path.Join(fakeHome, ".zshrc")] = false
+	got, err := r.remove(t, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(got.Lines, func(l string) bool {
+		return strings.HasPrefix(l, "~/.zshrc holds no lock now") && strings.Contains(l, "lsattr -R ~")
+	}) || slices.Contains(got.Lines, "unlock ~/.zshrc, its content kept") || strings.Contains(r.confs[0], ".zshrc") {
+		t.Fatalf("plan %q, unlock conf %q", got.Lines, r.confs[0])
 	}
 }
