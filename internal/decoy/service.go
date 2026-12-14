@@ -902,7 +902,7 @@ func (s *service) tick(ctx context.Context) {
 // drawBeat is the distance to the next check: the beat, or with Jitter a draw in [2/3, 4/3) of it, 10 to 20 minutes for
 // BeatEvery, so a process that swaps a tree between checks cannot know when to put it back (Codex on a3dceda, H1).
 func (s *service) drawBeat() time.Duration {
-	if s.c.Jitter == nil || s.c.Beat <= 0 { // no beat, nothing to draw
+	if s.c.Jitter == nil {
 		return s.c.Beat
 	}
 	return s.c.Beat*2/3 + s.c.Jitter(s.c.Beat*2/3)
