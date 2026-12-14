@@ -819,6 +819,16 @@ func overTheSensor(t *testing.T, h *fakeHost) {
 	t.Helper()
 	must(t, os.Remove(filepath.Join(h.cfg.Root, rulesDir, "balistid.rules")))
 	h.put(t, rulesDir+"/"+sensorRulesName, []byte("-D\n"), 0o640)
+	for _, d := range []string{"etc/audit/plugins.d", "etc/laurel", "usr/local/lib/balistid", path.Dir(auditdWants)} {
+		if _, err := os.Lstat(filepath.Join(h.cfg.Root, d)); err != nil {
+			h.mkdir(t, d, 0o755)
+		}
+	}
+	for _, f := range laurelFiles {
+		h.put(t, f, []byte("laurel\n"), 0o640)
+	}
+	h.put(t, auditdWants, []byte("x\n"), 0o644)
+	h.put(t, madeFile, []byte(madeSensor+"\n"), 0o644)
 }
 
 // Over the sensor the install adds nothing to the home but the decoys, writes no locks and no persistence rules, runs
@@ -904,5 +914,28 @@ func TestDecoysRefuseWithoutOneComponentUnder(t *testing.T) {
 		if len(s.cmds) != 0 {
 			t.Errorf("%s: ran %q", label, s.cmds)
 		}
+	}
+}
+
+// A sensor install stopped after its rules file, before Laurel's files or auditd's enabling, selects no mode: the decoys
+// refuse before any write (Codex MED on 3095a50).
+func TestDecoysRefuseOverASensorInstallStoppedEarly(t *testing.T) {
+	for label, undo := range map[string]func(t *testing.T, h *fakeHost){
+		"no made line": func(t *testing.T, h *fakeHost) {
+			must(t, os.WriteFile(filepath.Join(h.cfg.Root, madeFile), []byte("dir etc/laurel\n"), 0o644)) //nolint:gosec // the mode readMade checks
+		},
+		"no Laurel": func(t *testing.T, h *fakeHost) { must(t, os.Remove(filepath.Join(h.cfg.Root, laurelFiles[1]))) },
+		"no auditd": func(t *testing.T, h *fakeHost) { must(t, os.Remove(filepath.Join(h.cfg.Root, auditdWants))) },
+	} {
+		t.Run(label, func(t *testing.T) {
+			h, s := newDecoyHost(t)
+			overTheSensor(t, h)
+			undo(t, h)
+			before := snapshot(t, h.cfg.Root)
+			if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "install the sensor again") {
+				t.Fatalf("%v", err)
+			}
+			unchanged(t, label, h.cfg.Root, before)
+		})
 	}
 }

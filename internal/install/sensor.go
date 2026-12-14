@@ -112,15 +112,42 @@ func decoyRulesHeld(cfg Config, host *os.Root) error {
 	return nil
 }
 
-// OverSensor is whether the sensor's rules file lies in rulesDir: the decoys are installed over the sensor.
+// OverSensor is whether a sensor install finished here (sensorDone): the decoys are installed over the sensor.
 func OverSensor(cfg Config) bool {
 	host, err := os.OpenRoot(cfg.Root)
 	if err != nil {
 		return false
 	}
 	defer host.Close() //nolint:errcheck // read-only
-	ok, err := present(host, rulesDir+"/"+sensorRulesName)
-	return ok && err == nil
+	return sensorDone(cfg, host) == nil
+}
+
+// sensorDone is nil where a sensor install got to its end: the made file says one ran, its rules and Laurel's files
+// are root's, and auditd starts at boot. A rules file alone, from an install stopped early, selects no mode the decoy
+// service depends on (Codex MED on 3095a50).
+func sensorDone(cfg Config, host *os.Root) error {
+	made, err := readMade(cfg, host)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(made, madeSensor) {
+		return fmt.Errorf("/%s/%s without a sensor install in /%s: install the sensor again", rulesDir, sensorRulesName, madeFile)
+	}
+	for _, f := range append([]string{rulesDir + "/" + sensorRulesName}, laurelFiles...) {
+		switch ok, err := rootPresent(cfg, host, f); {
+		case err != nil:
+			return err
+		case !ok:
+			return fmt.Errorf("the sensor install did not finish, /%s is missing: install the sensor again", f)
+		}
+	}
+	switch ok, err := auditdLinked(host); {
+	case err != nil:
+		return err
+	case !ok:
+		return errors.New("the sensor install did not finish, auditd is not enabled: install the sensor again")
+	}
+	return nil
 }
 
 // decoyRelease is the decoys' signed release in dir: their own bundle where it lies there, else the sensor's, which
@@ -263,6 +290,16 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 			return err
 		case ok && !again:
 			return fmt.Errorf("/%s is there and no sensor install wrote it: move it away first", f)
+		}
+	}
+	// augenrules replaces audit.rules at the next boot, and the remove could not bring a host's own back: a first install
+	// takes only a host without them (Codex MED on 3095a50).
+	for _, g := range augenrulesFiles {
+		switch ok, err := present(host, g); {
+		case err != nil:
+			return err
+		case ok && !again:
+			return fmt.Errorf("/%s is there and augenrules would replace it at the next boot: move it away first", g)
 		}
 	}
 	made := append([]string{madeSensor}, madeDirsOf(c.created, absent)...)

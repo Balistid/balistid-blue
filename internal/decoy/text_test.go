@@ -42,7 +42,7 @@ func TestSentences(t *testing.T) {
 		{said{kind: kindPersist, technique: "unknown", exe: "/usr/bin/cp"},
 			"Startup place changed", "Trial alert. By cp.\nNot you? Find which file: journalctl -u balistid-decoy -n 50"},
 		{said{kind: kindRemoved, technique: "authorized-keys"},
-			"Stopped watching: allowed SSH logins", "Trial alert. A watched place was moved or deleted.\nPut it back and reboot to watch it again."},
+			"Stopped watching: allowed SSH logins", "Trial alert. A watched place is no longer watched.\nMoved or deleted? Put it back and reboot to watch it again."},
 		{said{kind: kindGap, cause: gapSilent},
 			"Watch gap: records unread", "System records stopped arriving; anything then may be unseen.\nIf it repeats, see: journalctl -u balistid-decoy -n 50"},
 		{said{}, "Unnamed event from before restart", "This version cannot name it.\nSee: journalctl -u balistid-decoy -n 50"},

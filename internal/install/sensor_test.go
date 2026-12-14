@@ -278,8 +278,9 @@ func TestDecoysOverTheSensorRecordWhatTheyMade(t *testing.T) {
 	}
 }
 
-// A host that had every directory, auditd enabled and audit.rules: the first install makes nothing but still records
-// that it ran, so a second install takes the Laurel files it wrote as its own (/code-review on 6c48cdd).
+// A host that had every directory and auditd enabled: the first install makes no directory and enables nothing but
+// still records that it ran, so a second install takes the Laurel files it wrote as its own (/code-review on 6c48cdd).
+// A host's own audit.rules refuses the install (TestSensorRefusesAHostsOwnAuditRules).
 func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
 	h, s, _ := newSensorHost(t)
 	for _, d := range sensorComponent.created {
@@ -287,12 +288,10 @@ func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
 	}
 	h.mkdir(t, path.Dir(auditdWants), 0o755)
 	h.put(t, auditdWants, []byte("x\n"), 0o644)
-	h.put(t, augenrulesFiles[0], []byte("-D\n"), 0o640)
-	h.put(t, augenrulesFiles[1], []byte("-D\n"), 0o640)
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(readFile(t, h, madeFile)); got != madeSensor+"\n" {
+	if got := string(readFile(t, h, madeFile)); got != madeSensor+"\ngen "+augenrulesFiles[0]+"\ngen "+augenrulesFiles[1]+"\n" {
 		t.Fatalf("made %q", got)
 	}
 	if err := h.installSensor(t, s); err != nil {
@@ -333,5 +332,54 @@ func TestSensorRecordsItsDirectoriesBeforeMakingThem(t *testing.T) {
 		if !strings.Contains(made, "dir "+d+"\n") {
 			t.Errorf("made lacks %s: %q", d, made)
 		}
+	}
+}
+
+// A host's own audit.rules or its .prev refuses a first sensor install before any write: augenrules would replace them
+// and the remove could not bring them back (Codex MED on 3095a50).
+func TestSensorRefusesAHostsOwnAuditRules(t *testing.T) {
+	for _, g := range augenrulesFiles {
+		t.Run(path.Base(g), func(t *testing.T) {
+			h, s, _ := newSensorHost(t)
+			h.put(t, g, []byte("-w /etc/shadow -k own\n"), 0o640)
+			before := snapshot(t, h.cfg.Root)
+			if err := h.installSensor(t, s); err == nil || !strings.Contains(err.Error(), "augenrules would replace it") || len(s.cmds) != 0 {
+				t.Fatalf("%v, commands %q", err, s.cmds)
+			}
+			unchanged(t, g, h.cfg.Root, before)
+		})
+	}
+}
+
+// Outside cfg.Run, which every refusal test counts, the package launches only ssh-keygen -Y verify and logger: a new
+// subprocess elsewhere fails here until its place in the refusal contract is decided (Codex MED on 3095a50).
+func TestOnlyRunChangesTheHost(t *testing.T) {
+	want := map[string]int{"checks.go exec.Command": 1, "verify.go exec.Command": 1, "decision.go runCommand(": 1}
+	got := map[string]int{}
+	names, err := filepath.Glob("*.go")
+	must(t, err)
+	for _, n := range names {
+		if strings.HasSuffix(n, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(n) //nolint:gosec // this package's own source
+		must(t, err)
+		for _, s := range []string{"exec.Command", "runCommand(", "os.StartProcess", "syscall.Exec"} {
+			c := strings.Count(string(b), s)
+			if s == "runCommand(" {
+				c -= strings.Count(string(b), "func runCommand(")
+			}
+			if c > 0 {
+				got[n+" "+s] = c
+			}
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("subprocesses outside cfg.Run: %v, want %v", got, want)
+	}
+	b, err := os.ReadFile("decision.go")
+	must(t, err)
+	if !strings.Contains(string(b), `runCommand(ctx, []string{"/usr/bin/logger",`) {
+		t.Fatal("decision.go's runCommand is not logger's")
 	}
 }
