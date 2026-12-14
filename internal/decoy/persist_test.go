@@ -741,12 +741,36 @@ func TestMessagesSoundByWhatTheySay(t *testing.T) {
 // A decoy's parent moved drops its rules even under -e 2 and leaves one CONFIG_CHANGE: it rings at once, high, as a
 // touch would. Before 14.12.2026 the service dropped it, and a parent moved back passed every later check.
 func TestADecoyRuleRemovedRings(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
 	u := newUnit(t)
 	u.record(t, `{"ID":"1796561395.912:546","CONFIG_CHANGE":[{"auid":1000,"ses":"2op=remove_rule","path":"/h/.aws/x","key":"`+
 		auditKey+`","list":4,"res":1}],"SYSCALL":{"syscall":"rename","exe":"/usr/bin/mv","success":"yes"}}`)
 	got := u.out.take()
 	if !same(got, []string{"decoy rule removed"}) {
 		t.Fatalf("got %q", got)
+	}
+	// The whole message says what it is, not a version's fallback (mutation on 562acea: service.go:271, text.go:280).
+	if m := u.out.last; m.Title != "Stopped watching fake keys" || m.Priority != PriorityHigh ||
+		!strings.Contains(m.Text, "A fake key is no longer watched; reads of it go unseen.") ||
+		!strings.Contains(m.Text, "Folder moved? Put it back, reboot.") {
+		t.Errorf("message %+v", m)
+	}
+	if !strings.Contains(logs.String(), `"level":"WARN","msg":"decoy: decoy rule removed"`) {
+		t.Errorf("not in the journal as a warning: %s", logs.String())
+	}
+	// An op field is the kernel's own word: a ses after it never overrides it (mutation on 562acea: service.go:559).
+	for _, items := range []string{
+		`[{"op":"remove_rule","ses":"1op=add_rule","key":"` + auditKey + `"}]`,
+		`[{"ses":"1op=remove_rule","key":"` + auditKey + "\\u0001" + PersistPrefix + `rc"}]`,
+	} {
+		ev := map[string]any{}
+		must(t, json.Unmarshal([]byte(`{"CONFIG_CHANGE":`+items+`}`), &ev))
+		if !decoyRuleRemoved(ev) {
+			t.Errorf("%s: no decoy rule removed", items)
+		}
 	}
 	if title := (said{kind: kindDecoyRemoved}).title(); title != "Stopped watching fake keys" {
 		t.Errorf("title %q", title)
