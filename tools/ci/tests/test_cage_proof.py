@@ -1,6 +1,6 @@
 """The cage's root script ships with a VM run of that very script (ADR 0105, point 6).
 
-deploy/cage/vm/proof.log is the log of a run of deploy/cage/vm/run.sh whose gates all passed: it ends with the sha256
+tools/cage-vm/proof is the log of a run of tools/cage-vm/run whose gates all passed: it ends with the sha256
 of the script it ran and the line run.sh writes only after its last gate. A change to the script without a new run
 fails here, in CI's selftest.
 """
@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "deploy" / "cage" / "cage"
-PROOF = REPO / "deploy" / "cage" / "vm" / "proof.log"
+PROOF = REPO / "tools" / "cage-vm" / "proof"
 
 
 def proven(script: bytes, log: str) -> bool:
@@ -24,7 +24,7 @@ def proven(script: bytes, log: str) -> bool:
 class CageProofTest(unittest.TestCase):
     def test_the_script_has_a_passing_run_of_itself(self):
         self.assertTrue(proven(SCRIPT.read_bytes(), PROOF.read_text(encoding="utf-8")),
-                        "deploy/cage/vm/proof.log is no passing run of deploy/cage/cage: run deploy/cage/vm/run.sh")
+                        "tools/cage-vm/proof is no passing run of deploy/cage/cage: run tools/cage-vm/run")
 
     def test_another_script_or_a_failed_run_is_no_proof(self):
         log = "V| END\nV| cage sha256 " + hashlib.sha256(b"a").hexdigest() + "\nV| run.sh gates passed\n"
