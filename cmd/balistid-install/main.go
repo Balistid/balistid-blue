@@ -123,7 +123,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			return 1 // Sensor logged the reason
 		}
 		// The decoys' rules load with the sensor's at the one reboot after both installs (ADR 0104).
-		fmt.Println("installed; auditd enabled, nothing started. Next: balistid-install decoy <dir> <user>, then reboot.")
+		fmt.Println("installed; auditd enabled, nothing started. Next: /usr/local/lib/balistid/balistid-install decoy <the same download dir> <user>, then reboot.")
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "decoy":
 		if euid != 0 {

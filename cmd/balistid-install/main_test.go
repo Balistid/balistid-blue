@@ -306,7 +306,7 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
 			"balistid-install: " + install.RecorderNotice + "\n"},
 		{"sensor", home, []string{"sensor", dir, fp}, false,
-			"installed; auditd enabled, nothing started. Next: balistid-install decoy <dir> <user>, then reboot.\n", ""},
+			"installed; auditd enabled, nothing started. Next: /usr/local/lib/balistid/balistid-install decoy <the same download dir> <user>, then reboot.\n", ""},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
 			decoyDone + "\n" + decoyTraverse("/home/m", false) + "\n", unwatched},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
