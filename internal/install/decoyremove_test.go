@@ -39,15 +39,21 @@ func newRemoveHost(t *testing.T) *removeHost {
 	for name, text := range removeStartup {
 		h.put(t, path.Join(strings.TrimPrefix(fakeHome, "/"), name), []byte(text), 0o644)
 	}
+	h.mkdir(t, "run", 0o755)
+	for _, p := range removePrograms {
+		h.put(t, p, []byte("#!/bin/sh\n"), 0o755)
+	}
+	return adoptRemoveHost(t, h, s)
+}
+
+// adoptRemoveHost installs the decoys on h, makes the cursor directory systemd would, and fakes what the remove runs.
+func adoptRemoveHost(t *testing.T, h *fakeHost, s *fakeSystem) *removeHost {
+	t.Helper()
 	if err := h.installDecoys(t, s); err != nil {
 		t.Fatal(err)
 	}
 	h.mkdir(t, followDir, 0o700)
 	h.put(t, followDir+"/cursor", []byte("42\n"), 0o600)
-	h.mkdir(t, "run", 0o755)
-	for _, p := range removePrograms {
-		h.put(t, p, []byte("#!/bin/sh\n"), 0o755)
-	}
 	r := &removeHost{fakeHost: h, s: s, held: map[string]bool{}}
 	for name := range removeStartup {
 		r.held[path.Join(fakeHome, name)] = true
@@ -252,7 +258,7 @@ func TestARefusedRemoveChangesNothing(t *testing.T) {
 			p := filepath.Join(r.cfg.Root, st.Decoys[0].Path)
 			must(t, os.Remove(p))
 			must(t, os.WriteFile(p, []byte("mine\n"), 0o600))
-		}, "is not the file the state records, so it stays"},
+		}, "so it stays: move it away"},
 		"a link where a decoy was": {func(t *testing.T, r *removeHost, st decoy.State) {
 			p := filepath.Join(r.cfg.Root, st.Decoys[0].Path)
 			must(t, os.Remove(p))
@@ -382,26 +388,28 @@ func TestTheRemoveRunsExactlyItsSteps(t *testing.T) {
 	head := "# Balistid Blue: balistid-install remove decoy (ADR 0103).\n"
 	unlock := head + "r /" + lockConf + "\nh " + fakeHome + "/.zshrc - - - - -i\nh " + fakeHome + "/.bashrc - - - - -i\n"
 	remove := head
-	for _, f := range append(slices.Clone(removeFiles), sharedFiles...) {
+	for _, f := range removeFiles {
 		remove += "r /" + f + "\n"
 	}
 	remove += "R /" + decoyDir + "\nR /" + followDir + "\n"
-	if !slices.Equal(r.confs, []string{unlock, remove}) {
-		t.Errorf("tmpfiles read %q\nwant %q", r.confs, []string{unlock, remove})
+	shared := head + "r /" + sharedFiles[0] + "\nr /" + sharedFiles[1] + "\n"
+	if !slices.Equal(r.confs, []string{unlock, remove, shared}) {
+		t.Errorf("tmpfiles read %q\nwant %q", r.confs, []string{unlock, remove, shared})
 	}
 	want := []string{"/usr/bin/systemctl disable --now -- balistid-decoy.service",
 		"/usr/bin/systemd-tmpfiles --create --remove /" + unlockConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
-		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy"}
+		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf}
 	if !slices.Equal(r.s.cmds, want) {
 		t.Errorf("commands %q\nwant %q", r.s.cmds, want)
 	}
 	lines := []string{"stop and disable balistid-decoy.service", "remove /" + lockConf, "unlock ~/.zshrc, its content kept",
 		"unlock ~/.bashrc, its content kept", "remove " + strconv.Itoa(len(st.Decoys)) + " decoys from the home, each the file the state records"}
-	for _, f := range append(slices.Clone(removeFiles), sharedFiles...) {
+	for _, f := range removeFiles {
 		lines = append(lines, "remove /"+f)
 	}
 	lines = append(lines, "remove /"+decoyDir+" with what is in it", "remove /"+followDir+" with what is in it",
-		"delete user balistid-decoy", "keep group balistid-read: Laurel and the recorder read with it")
+		"delete user balistid-decoy", "remove /"+sharedFiles[0]+", last: no other component uses it",
+		"remove /"+sharedFiles[1]+", last: no other component uses it", "keep group balistid-read: Laurel and the recorder read with it")
 	if !slices.Equal(got.Lines, lines) || got.Home != fakeHome {
 		t.Errorf("plan %q\nwant %q; home %q", got.Lines, lines, got.Home)
 	}
@@ -422,7 +430,7 @@ func TestARemoveWithoutAStateTakesTheFixedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(got.Lines, func(l string) bool { return strings.Contains(l, "decoys") || strings.HasPrefix(l, "unlock") }) ||
-		len(r.confs) != 1 {
+		len(r.confs) != 2 {
 		t.Errorf("plan %q, %d confs", got.Lines, len(r.confs))
 	}
 	if _, err := os.Lstat(filepath.Join(r.cfg.Root, st.Decoys[0].Path)); err != nil {
@@ -465,7 +473,7 @@ func TestEachStepIsCheckedBeforeTheNext(t *testing.T) {
 				}
 				return inner(ctx, argv)
 			}
-		}, "is not the file the state records, so it stays", false},
+		}, "so it stays: move it away", false},
 	} {
 		t.Run(label, func(t *testing.T) {
 			r := newRemoveHost(t)
@@ -540,10 +548,127 @@ func TestAGroupLeftWithoutItsUserIsNamedAndGoes(t *testing.T) {
 	}
 	r.s.failCmd = ""
 	plan, err := r.remove(t, false)
-	if err != nil || plan.Nothing || !slices.Equal(plan.Lines, []string{"delete group balistid-decoy", "keep group balistid-read: Laurel and the recorder read with it"}) {
+	if err != nil || plan.Nothing || !slices.Equal(plan.Lines, []string{"delete group balistid-decoy",
+		"remove /" + sharedFiles[0] + ", last: no other component uses it", "remove /" + sharedFiles[1] + ", last: no other component uses it",
+		"keep group balistid-read: Laurel and the recorder read with it"}) {
 		t.Fatalf("plan %q, %v", plan.Lines, err)
 	}
-	if _, err := r.remove(t, true); err != nil || !slices.Equal(r.s.cmds, []string{"/usr/bin/groupdel -- balistid-decoy"}) {
+	if _, err := r.remove(t, true); err != nil || !slices.Equal(r.s.cmds, []string{"/usr/bin/systemctl daemon-reload",
+		"/usr/bin/groupdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf}) {
 		t.Fatalf("%v, commands %q", err, r.s.cmds)
+	}
+}
+
+// The checks open each decoy, which its rule records: a running service would alert on the remove's own checks, so
+// the remove refuses before them, plan or not (critic on 4fdafed, MED).
+func TestARunningServiceIsStoppedFirst(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		r := newRemoveHost(t)
+		r.s.after["balistid-decoy.service"] = map[string]string{"ActiveState": "active"} // the install reloaded
+		before := snapshot(t, r.cfg.Root)
+		_, err := r.remove(t, yes)
+		if err == nil || !strings.Contains(err.Error(), "is active: stop it first") || len(r.s.cmds) != 0 ||
+			!maps.Equal(snapshot(t, r.cfg.Root), before) {
+			t.Fatalf("yes %v: %v, commands %q", yes, err, r.s.cmds)
+		}
+	}
+}
+
+// Arch's audit package ships /etc/audit/auditd.conf: it is no sign of the recorder, so the installer and the signers
+// still go (critic on 4fdafed, MED).
+func TestAuditdConfIsNoRecorder(t *testing.T) {
+	r := newRemoveHost(t)
+	r.mkdir(t, "etc/audit", 0o755)
+	r.put(t, auditdConf, []byte("log_format = ENRICHED\n"), 0o640)
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range sharedFiles {
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, n)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("/%s stays: %v", n, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, auditdConf)); err != nil {
+		t.Errorf("the audit package's file went: %v", err)
+	}
+}
+
+// A run stopped at the reload reloads when run again (critic on 4fdafed).
+func TestARunStoppedAtTheReloadReloadsAgain(t *testing.T) {
+	r := newRemoveHost(t)
+	inner := r.cfg.Run
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if slices.Contains(argv, "daemon-reload") {
+			r.s.cmds = append(r.s.cmds, strings.Join(argv, " "))
+			return errors.New("exit status 1")
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); err == nil {
+		t.Fatal("a failed reload passed")
+	}
+	r.cfg.Run = inner
+	if _, err := r.remove(t, true); err != nil || !slices.Contains(r.s.cmds, "/usr/bin/systemctl daemon-reload") {
+		t.Fatalf("the re-run: %v, commands %q", err, r.s.cmds)
+	}
+}
+
+// A remove for a user whose home holds none of the decoys refuses, as the install does: it would forget them with the
+// state (critic on 4fdafed). A lock no longer in the home is named in the plan, with what root does about it.
+func TestDecoysOfAnotherHomeRefuseAndAMovedLockIsNamed(t *testing.T) {
+	r := newRemoveHost(t)
+	r.rewriteState(t, func(st *decoy.State) {
+		st.Decoys[0].Path = path.Join(path.Dir(fakeHome), "someone-else", path.Base(st.Decoys[0].Path))
+	})
+	if _, err := r.remove(t, false); err == nil || !strings.Contains(err.Error(), "is not in the home of user") {
+		t.Fatalf("err %v", err)
+	}
+	r = newRemoveHost(t)
+	must(t, os.Rename(filepath.Join(r.cfg.Root, fakeHome, ".zshrc"), filepath.Join(r.cfg.Root, fakeHome, "zshrc.old")))
+	got, err := r.remove(t, false)
+	want := "~/.zshrc is not there: if you moved it, as root take its lock off: chattr -i <where it is now>"
+	if err != nil || !slices.Contains(got.Lines, want) {
+		t.Fatalf("%v, plan %q", err, got.Lines)
+	}
+}
+
+// A --yes run with nothing installed logs that, not a removal (critic on 4fdafed).
+func TestNothingToRemoveIsLoggedSo(t *testing.T) {
+	r := newRemoveHost(t)
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.remove(t, true); err != nil || !strings.Contains(r.s.logs[0], `outcome="nothing to remove"`) {
+		t.Fatalf("%v, log %q", err, r.s.logs)
+	}
+}
+
+// Install, then remove: the root is as before the install but for the directories the install made, which the sensor
+// shares, and the signers, which go with the last component. A file the install's table gains and the remove's list
+// misses fails here (critic on 4fdafed: removeFiles was a copy of the table).
+func TestRemoveLeavesTheRootAsBeforeTheInstall(t *testing.T) {
+	h, s := newDecoyHost(t)
+	for name, text := range removeStartup {
+		h.put(t, path.Join(strings.TrimPrefix(fakeHome, "/"), name), []byte(text), 0o644)
+	}
+	h.mkdir(t, "run", 0o755)
+	for _, p := range removePrograms {
+		h.put(t, p, []byte("#!/bin/sh\n"), 0o755)
+	}
+	before := snapshot(t, h.cfg.Root)
+	r := adoptRemoveHost(t, h, s)
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	after := snapshot(t, h.cfg.Root)
+	for p, e := range before {
+		if after[p] != e && !strings.HasSuffix(p, "/"+signersName) {
+			t.Errorf("%s: %q before the install, %q after the remove", strings.TrimPrefix(p, h.cfg.Root), e, after[p])
+		}
+	}
+	for p, e := range after {
+		if _, ok := before[p]; !ok && !slices.Contains(decoyComponent.created, strings.TrimPrefix(p, h.cfg.Root+"/")) {
+			t.Errorf("%s %q is left", strings.TrimPrefix(p, h.cfg.Root), e)
+		}
 	}
 }
