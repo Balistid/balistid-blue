@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/Balistid/balistid-blue/internal/install"
 )
@@ -46,25 +45,24 @@ func decoyMessage(rulesLoaded bool) string {
 // the authorized_keys and key rules (ADR 0097). Root never changes the home's permissions, so no change racing the
 // install can widen them; the home's owner runs it (ADR 0087 point 1). It passes in an account without .ssh, which
 // gets its ACL when the command runs again after .ssh is made; the daily test fails until then (ADR 0097 point 5).
-func decoyTraverse(home string) string {
+// Over the sensor no rule watches .ssh, so the service needs the home alone (ADR 0104, critic on 5b62ff4).
+func decoyTraverse(home string, sensor bool) string {
 	acl := "setfacl -m u:balistid-decoy:--x "
+	if sensor {
+		return "as the home's owner, without root: " + acl + home
+	}
 	return "as the home's owner, without root: " + acl + home + " && { [ ! -d " + home + "/.ssh ] || " + acl + home + "/.ssh; }" +
 		"\nand again after making ~/.ssh: the daily test fails until then"
 }
 
-// removeDone follows a remove: the kernel keeps the rules it loaded until the reboot, and the home's owner takes back
+// removeAfter follows a remove that took everything it could: the kernel keeps the rules it loaded until the reboot, and the home's owner takes back
 // the traverse they gave, by the removed user's number, as passwd no longer names it (ADR 0103).
-func removeDone(r install.Removal) string {
+func removeAfter(r install.Removal) string {
 	acl := "as the home's owner, without root: getfacl " + r.Home + " " + r.Home + "/.ssh, and setfacl -x each entry of the removed user balistid-decoy"
 	if r.UID >= 0 {
 		u := strconv.Itoa(r.UID)
 		acl = "as the home's owner, without root: setfacl -x u:" + u + " " + r.Home + " && { [ ! -d " + r.Home + "/.ssh ] || setfacl -x u:" + u + " " + r.Home + "/.ssh; }"
 	}
-	return "removed. " + removeAfter(acl)
-}
-
-// removeAfter is what root does after a remove that took everything it could.
-func removeAfter(acl string) string {
 	return "Nothing sends to the phone's topic any more: unsubscribe it there.\n" + acl +
 		"\nreboot now: until then the kernel keeps the decoys' audit rules"
 }
@@ -142,7 +140,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 		if a, err := cfg.LookupAccount(args[2]); err == nil {
 			home = a.Home
 		}
-		fmt.Println(decoyTraverse(home))
+		fmt.Println(decoyTraverse(home, install.OverSensor(cfg)))
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "remove" && args[1] == "decoy" && (len(args) == 3 || args[3] == "--yes"):
 		if euid != 0 {
@@ -157,7 +155,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 		switch {
 		case errors.Is(err, install.ErrDecoysAway): // the rest went: no success, the count, what to do next
 			fmt.Fprintln(os.Stderr, "balistid-install: not all removed: "+err.Error())
-			fmt.Println(strings.TrimPrefix(removeDone(r), "removed. "))
+			fmt.Println(removeAfter(r))
 			return 1
 		case err != nil:
 			return 1 // RemoveDecoy logged the reason
@@ -165,7 +163,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 		case !yes:
 			fmt.Println("nothing is removed: run again with --yes to remove it")
 		default:
-			fmt.Println(removeDone(r))
+			fmt.Println("removed. " + removeAfter(r))
 		}
 		return 0
 	}

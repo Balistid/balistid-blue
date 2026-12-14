@@ -19,6 +19,7 @@ func newSensorHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
 	for _, dir := range append(slices.Clone(sensorComponent.trusted), "usr/bin") {
 		h.mkdir(t, dir, 0o755)
 	}
+	h.chmod(t, "etc/audit/plugins.d", 0o750) // as audit's tmpfiles.d makes it
 	for _, p := range append(slices.Clone(hostPrograms), "usr/bin/systemctl", "usr/bin/gawk", "usr/bin/bash") {
 		h.put(t, p, []byte("#!/bin/sh\n"), 0o755)
 	}
@@ -69,7 +70,8 @@ func TestSensorInstallsExactlyTheSensor(t *testing.T) {
 			made = append(made, "dir "+d)
 		}
 	}
-	want[filepath.Join(h.cfg.Root, madeFile)] = entryOf(0o644, s.uid, s.gid, []byte(strings.Join(append(made, madeEnabled), "\n")+"\n"))
+	made = append(made, "gen "+augenrulesFiles[0], "gen "+augenrulesFiles[1], madeEnabled)
+	want[filepath.Join(h.cfg.Root, madeFile)] = entryOf(0o644, s.uid, s.gid, []byte(strings.Join(made, "\n")+"\n"))
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
 	}
@@ -88,7 +90,6 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 		want   string
 	}{
 		"the recorder's rules": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.mkdir(t, rulesDir, 0o755)
 			h.put(t, rulesDir+"/balistid.rules", []byte("-D\n"), 0o640)
 		}, "the recorder is installed (/etc/audit/rules.d/balistid.rules)"},
 		"the recorder's collector": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
@@ -100,10 +101,13 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 			h.put(t, auditdOrig, []byte(distroAuditd), 0o640)
 		}, "the recorder is installed"},
 		"rules of the host's own": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
-			h.mkdir(t, rulesDir, 0o755)
 			h.put(t, rulesDir+"/audit.rules", []byte("-w /etc/shadow\n"), 0o640)
 			h.put(t, rulesDir+"/"+persistRulesName, []byte("-w /x\n"), 0o640)
 		}, "does not own, which its -D would delete; move them out first: 01-balistid-persist.rules audit.rules"},
+		"a Laurel configuration of the host's": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, "etc/laurel", 0o755)
+			h.put(t, "etc/laurel/config.toml", []byte("[auditlog]\n"), 0o644)
+		}, "/etc/laurel/config.toml is there and no sensor install wrote it"},
 		"no _laurel": {func(_ *testing.T, _ *fakeHost, s *fakeSystem) {
 			s.noLaurel = true
 		}, "no user _laurel"},
@@ -135,7 +139,6 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 // The decoys' own rules beside the sensor's are no host rules.
 func TestSensorAcceptsTheDecoysRules(t *testing.T) {
 	h, s, _ := newSensorHost(t)
-	h.mkdir(t, rulesDir, 0o755)
 	h.put(t, decoyRules, []byte("-w /x\n"), 0o640)
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
@@ -179,6 +182,61 @@ func TestDecoysInstallFromTheSensorsRelease(t *testing.T) {
 	for _, f := range decoyTable[:4] {
 		if _, err := os.Lstat(filepath.Join(sh.cfg.Root, f.dest)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("the sensor wrote the decoys' /%s: %v", f.dest, err)
+		}
+	}
+}
+
+// With both bundles in the directory the decoys use their own: a sensor bundle beside it is never read.
+func TestDecoysPreferTheirOwnBundle(t *testing.T) {
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	must(t, os.WriteFile(filepath.Join(h.dir, sensorComponent.bundle()), []byte("not a tar"), 0o644))
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A made file with a line no install writes refuses both installs before their first write.
+func TestAForeignMadeFileRefusesBothInstalls(t *testing.T) {
+	sh, ss, _ := newSensorHost(t)
+	sh.mkdir(t, "usr/local/lib/balistid", 0o755)
+	sh.put(t, madeFile, []byte("dir etc\n"), 0o644)
+	before := snapshot(t, sh.cfg.Root)
+	if err := sh.installSensor(t, ss); err == nil || !strings.Contains(err.Error(), "no line an install writes") || len(ss.cmds) != 0 {
+		t.Errorf("sensor: %v, commands %q", err, ss.cmds)
+	}
+	unchanged(t, "sensor", sh.cfg.Root, before)
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	h.mkdir(t, "usr/local/lib/balistid", 0o755)
+	h.put(t, madeFile, []byte("dir etc\n"), 0o644)
+	before = snapshot(t, h.cfg.Root)
+	if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "no line an install writes") || len(s.cmds) != 0 {
+		t.Errorf("decoys: %v, commands %q", err, s.cmds)
+	}
+	unchanged(t, "decoys", h.cfg.Root, before)
+}
+
+// The decoys' install over the sensor records each directory it made, so the remove takes it back.
+func TestDecoysOverTheSensorRecordWhatTheyMade(t *testing.T) {
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	var absent []string
+	for _, d := range decoyComponent.created {
+		if _, err := os.Lstat(filepath.Join(h.cfg.Root, d)); errors.Is(err, fs.ErrNotExist) {
+			absent = append(absent, "dir "+d)
+		}
+	}
+	if len(absent) == 0 {
+		t.Fatal("the test host lacks no directory the decoys make")
+	}
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatal(err)
+	}
+	made := strings.Split(strings.TrimSpace(string(readFile(t, h, madeFile))), "\n")
+	for _, a := range absent {
+		if !slices.Contains(made, a) {
+			t.Errorf("no %q in %q", a, made)
 		}
 	}
 }
