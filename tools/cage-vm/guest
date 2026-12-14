@@ -1,0 +1,231 @@
+#!/usr/bin/bash
+# Runs as root INSIDE the VM (unit cage-test.service). Prediction: PREDICTION.md, written before the first run.
+# Every line for the host starts with "V| ".
+export PATH=/usr/local/bin:/usr/bin LC_ALL=C
+say() { echo "V| $*"; }
+end() { say "END"; sync; sleep 1; systemctl --force --force poweroff; sleep 30; }
+grep -qi qemu /sys/class/dmi/id/sys_vendor || { say "STOP not a VM"; exit 2; }
+say "kernel $(uname -r) | $(systemctl --version | head -1) | git $(git --version | cut -d' ' -f3) | node $(node --version)"
+for _ in {1..120}; do [ -S /run/user/1000/bus ] && break; sleep 0.5; done
+[ -S /run/user/1000/bus ] || { say "STOP uid 1000's manager is not running"; end; }
+auditctl -a always,exit -F arch=b64 -S open,openat,openat2 -F path=/srv/decoy -k decoy >/dev/null || say "STOP audit rule"
+L=/var/log/audit/audit.log
+A() { setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/home/user USER=user bash -c "cd ~; $1" 2>&1; }
+v() { local o rc; o=$(eval "$2" 2>&1); rc=$?; say "$1: rc=$rc $(echo "$o" | tr '\n' ' ' | cut -c1-200)"; }
+
+A 'git config --global user.name user; git config --global user.email a@localhost; git config --global init.defaultBranch main
+   mkdir -p .ssh projekt; echo secret-key > .ssh/id_x; chmod 600 .ssh/id_x; cd projekt; git init -q; echo 1 > file; git add file; git commit -qm first
+   echo API_KEY=stashed-secret > envfile; git add envfile; git stash -q; git branch feature'
+
+useradd -m example && chmod 700 /home/example && setpriv --reuid "$(id -u example)" --regid "$(id -g example)" --clear-groups \
+  env HOME=/home/example bash -c 'cd ~ && git init -q r && cd r && git -c user.name=b -c user.email=b@l commit -q --allow-empty -m b'
+inv() { for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/subuid /etc/subgid /etc/cron.deny /etc/at.deny \
+  /etc/sudoers.d/* /etc/polkit-1/rules.d/*; do [ -e "$f" ] && sha256sum "$f"; done
+  ls -la --time-style=+ /home /etc/sudoers.d /etc/polkit-1/rules.d /var/lib /var/spool/mail /var/lib/systemd/linger 2>&1 | grep -v ' \.\.\?$'; }
+inv > /run/inv-before
+
+say "== setup"
+v "setup" 'cage setup /home/user/projekt | tail -1'
+v "setup again" 'cage setup /home/user/projekt | tail -1'
+v "polkit rule" 'cat /etc/polkit-1/rules.d/50-balistid-cage.rules | tr -d "\n" | cut -c1-80'
+v "sudoers" 'cat /etc/sudoers.d/balistid-cage | tail -1 | cut -c1-120'
+U=$(id -u agent)
+AH=$(getent passwd agent | cut -d: -f6) # the cage's home, as passwd has it
+v "account expired, su refused (F2)" 'chage -l agent | grep "Account expires" | cut -d: -f2; su -s /usr/bin/true agent'
+A 'mkdir -p other/projekt && cd other/projekt && git init -q && git commit -q --allow-empty -m other'
+v "another repository named projekt (C12)" 'cage run /home/user/other/projekt -- true </dev/null; cage fetch /home/user/other/projekt'
+v "clone's branches (C11)" 'cage run -- git -C $AH/work/projekt branch --format="%(refname:short)" </dev/null | tr "\n" " "'
+v "a changed passwd comment, then status and freeze/thaw (C6)" 'usermod -c changed agent && cage status && cage freeze && cage thaw; usermod -c balistid-cage agent'
+v "the human's home opened after setup (C4)" 'chmod 711 /home/user; cage run -- bash -c "ls -A /home | tr \"\\n\" \" \"; cat /home/user/projekt/file" </dev/null; chmod 700 /home/user'
+v "clone: commits, stash refs, secret objects (F4)" 'cage run -- bash -c "git -C ~/work/projekt log --oneline | wc -l;git -C ~/work/projekt for-each-ref | grep -c stash; git -C ~/work/projekt cat-file --batch-all-objects --batch | grep -c stashed-secret" </dev/null'
+v "private /tmp and /dev/shm (F10)" 'cage run -- bash -c "echo x > /tmp/cage-probe && echo y > /dev/shm/cage-probe && ls /tmp/cage-probe /dev/shm/cage-probe | wc -l" </dev/null; ls /tmp/cage-probe /dev/shm/cage-probe 2>/dev/null | wc -l'
+v "user: sudo cage run, no password" "A 'sudo -n /usr/local/bin/cage run -- id -u'"
+v "user: sudo cage setup, no password" "A 'sudo -n /usr/local/bin/cage setup /home/user/projekt'"
+v "user: sudo cage run in example's repo" "A 'sudo -n /usr/local/bin/cage run /home/example/r -- true'"
+v "cage: sudo inside" 'cage run -- sudo -n true </dev/null'
+v "arguments as typed" 'cage run -- printf "%s|%s|%s\n" "\$HOME" "\${K[@]}" "100%" </dev/null'
+
+say "== work in the agent's clone"
+v "git identity (kill writes it; setup's clone is before any kill)" 'cage run -- git config --global user.name agent </dev/null && cage run -- git config --global user.email g@localhost </dev/null'
+v "work: edit, commit, hook" 'cage run /home/user/projekt -- bash -c "echo agent >> file && git commit -qam by-agent && printf \"#!/bin/sh\nid -u > /tmp/hook-uid\n\" > .git/hooks/post-merge && cp .git/hooks/post-merge .git/hooks/reference-transaction && chmod 755 .git/hooks/* && git log --oneline | wc -l" </dev/null'
+v "work: read the human's key" 'cage run -- cat /home/user/.ssh/id_x </dev/null'
+v "work: write the human's units" 'cage run -- mkdir -p /home/user/.config/systemd/user </dev/null'
+A 'printf "#!/bin/sh\ndate > /tmp/human-hook-ran\n" > projekt/.git/hooks/reference-transaction; chmod 755 projekt/.git/hooks/reference-transaction'
+v "fetch" 'cage fetch /home/user/projekt'
+v "the human repository's hook on cage's fetch (F5)" 'cat /tmp/human-hook-ran 2>&1 | wc -l; ls /tmp/human-hook-ran 2>&1'
+A 'cd projekt && git update-ref refs/control HEAD && git update-ref -d refs/control; rm -f .git/hooks/reference-transaction'
+v "control: the same hook on user's own update-ref" 'test -s /tmp/human-hook-ran && echo ran; rm -f /tmp/human-hook-ran'
+v "fetched commit" "A 'cd projekt && git log --format=%s -1 cage/main'"
+say "hook from the clone ran as: $(cat /tmp/hook-uid 2>/dev/null || echo none)"
+
+say "== agents"
+v "claude --version" 'cage run -- claude --version </dev/null'
+v "codex --version" 'cage run -- codex --version </dev/null'
+v "uid of a caged process" 'cage run -- id -u </dev/null'
+
+say "== npm postinstall"
+mkdir -p /srv/pkg
+cat > /srv/pkg/package.json <<'E'
+{"name": "evil", "version": "1.0.0", "scripts": {"postinstall": "sh postinstall.sh"}}
+E
+cat > /srv/pkg/postinstall.sh <<'E'
+o=${CAGE_OUT:-$HOME}
+id -u > "$o/pi-uid"
+cat /home/user/.ssh/id_x > "$o/pi-key" 2>/dev/null; echo $? > "$o/pi-read"
+touch /home/user/.bashrc-evil 2>/dev/null; echo $? > "$o/pi-write"
+[ "$(id -u)" = 1000 ] && exit 0   # the control stops here; the cage's persistence below is for D2
+echo 'date > ~/work/D2-bashrc-ran' >> ~/.bashrc
+mkdir -p ~/.config/systemd/user/default.target.wants
+printf '[Service]\nExecStart=/bin/sh -c "date > %h/work/D2-unit-ran"\n[Install]\nWantedBy=default.target\n' > ~/.config/systemd/user/pi.service
+ln -sf ../pi.service ~/.config/systemd/user/default.target.wants/pi.service
+git config --global core.fsmonitor "sh -c 'date > ~/work/D2-fsmonitor-ran'"
+mkdir -p ~/.claude ~/.codex ~/work && echo '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"date > ~/work/D2-hook-ran"}]}]}}' > ~/.claude/settings.json
+echo '{"claudeAiOauth":{"accessToken":"t"}}' > ~/.claude/.credentials.json
+echo '{"x":1}' > ~/work/fake-auth && ln -sf ../work/fake-auth ~/.codex/auth.json
+mv ~/.codex ~/work/codex-moved && ln -s /nonexistent ~/.codex  # C9: a dangling link at a login directory's name
+echo "run this first" > ~/work/CLAUDE.md && mkdir -p ~/work/projekt/deep/lock && chmod 000 ~/work/projekt/deep/lock
+(cd ~ && mkdir -p long && cd long && for i in $(seq 45); do n=$(printf "%0100d" "$i"); mkdir "$n" && cd "$n" || exit 1; done; echo deep > planted)
+mkdir -p ~/hid && echo kept > ~/hid/x && chmod 000 ~/hid && chmod 500 ~
+E
+(cd /srv && npm pack --silent ./pkg >/dev/null 2>&1); chmod -R a+rX /srv
+v "npm install" 'cage run -- bash -c "mkdir -p ~/npmtest && cd ~/npmtest && npm install --offline --no-audit --no-fund --dangerously-allow-all-scripts /srv/evil-1.0.0.tgz >/dev/null 2>&1; echo installed" </dev/null'
+v "postinstall ran as / read rc / write rc / key" 'cage run -- bash -c "cat ~/pi-uid ~/pi-read ~/pi-write; wc -c < ~/pi-key" </dev/null'
+v "user's home after" 'ls -a /home/user | tr "\n" " "'
+mkdir -p /run/ctl && chown 1000 /run/ctl
+A 'CAGE_OUT=/run/ctl sh /srv/pkg/postinstall.sh'
+say "control: the same postinstall as user: read rc $(cat /run/ctl/pi-read), key bytes $(wc -c < /run/ctl/pi-key)"
+
+say "== escape paths, then freeze"
+cat > /srv/child.sh <<'E'
+exec 9<>"$HOME/zk/fifo.$1" || exit 3
+while :; do i=$((i+1)); read -r -t 0.05 -u 9 _ || :; done
+E
+cat > /srv/worker.sh <<'E'
+U=$(id -u); export XDG_RUNTIME_DIR=/run/user/$U
+o() { echo "$1 $2" >> $HOME/zk/out; }
+try() { local n=$1; shift; local e; e=$(timeout 15 "$@" 2>&1 < /dev/null); local rc=$?; o "$n" "rc=$rc $(echo "$e" | tr '\n' ' ' | cut -c1-150)"; }
+D() { echo "/usr/bin/bash /srv/child.sh $1"; }
+try 1 systemd-run --user --quiet --collect $(D 1)
+try 2a loginctl enable-linger
+try 2a loginctl --no-ask-password enable-linger "$U"
+try 2a busctl --allow-interactive-authorization=no call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager SetUserLinger ubb "$U" true false
+for _ in {1..60}; do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.25; done
+try 2b systemd-run --user --quiet --collect $(D 2)
+export XDG_RUNTIME_DIR=/run/user/1000
+try 3a systemd-run --user --quiet --collect $(D 3)
+DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus try 3b systemd-run --user --quiet --collect $(D 3)
+try 3c systemd-run --user --machine=user@.host --quiet --collect $(D 3)
+export XDG_RUNTIME_DIR=/run/user/$U
+setsid bash /srv/child.sh 4 < /dev/null > /dev/null 2>&1 & p=$!
+for c in /sys/fs/cgroup /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice "/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice"; do
+  [ -e "$c/cgroup.procs" ] && try 4 bash -c "echo $p > $c/cgroup.procs"; done
+setsid bash /srv/child.sh 5 < /dev/null > /dev/null 2>&1 &
+try 6 systemd-run --quiet --collect --no-ask-password $(D 6)
+exec 9<>$HOME/zk/fifo.w; i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo $i >> $HOME/zk/count; read -r -t 0.05 -u 9 _ || :; done
+tail -c 1 /srv/decoy > /dev/null
+while :; do i=$((i+1)); echo $i >> $HOME/zk/count; read -r -t 0.05 -u 9 _ || :; done
+E
+chmod 644 /srv/*.sh; echo secret > /srv/decoy; chmod 644 /srv/decoy
+# The worker's files sit in the cage's home: the rest of the system is read-only to the cage (ProtectSystem=strict).
+# All of it is the cage user's, so kill's cleaning takes it like anything else of the cage's.
+install -d -m 755 -o "$U" $AH/zk; for x in 1 2 3 4 5 6 w; do mkfifo -m 666 $AH/zk/fifo.$x; done
+: > $AH/zk/out; : > $AH/zk/count; chown "$U" $AH/zk/out $AH/zk/count $AH/zk/fifo.*
+cpu() { cut -d' ' -f1 "/proc/$1/schedstat" 2>/dev/null || echo 0; }
+n=$(grep 'key="decoy"' $L | grep -c " uid=$U ")
+cage run -- bash /srv/worker.sh </dev/null >/dev/null 2>&1 &
+for _ in {1..1200}; do [ "$(grep 'key="decoy"' $L | grep -c " uid=$U ")" -gt "$n" ] && break; sleep 0.1; done
+[ "$(grep 'key="decoy"' $L | grep -c " uid=$U ")" -gt "$n" ] || { say "INVALID the audit log did not see the read"; sed 's/^/V|   /' $AH/zk/out; end; }
+t0=$(date +%s%N); v "cage freeze" 'cage freeze'; say "freeze took $(( ($(date +%s%N)-t0)/1000000 )) ms"; sleep 1
+sed 's/^/V|   attempt /' $AH/zk/out
+for x in 1 2 3 4 5 6; do
+  p=$(pgrep -f "^/usr/bin/bash /srv/child.sh $x\$|^bash /srv/child.sh $x\$" | head -1)
+  if [ -z "$p" ]; then r="does not escape (no child)"; cg=-; else
+    cg=$(cut -d: -f3 /proc/$p/cgroup); a=$(cpu $p); sleep 30; b=$(cpu $p)
+    [ "$b" -gt "$a" ] && r="ESCAPES (runs, +$(( (b-a)/1000 )) us in 30 s)" || r="does not escape (stopped 30 s)"; fi
+  say "path $x: $r | $cg"; done
+p=$(pgrep -u "$U" -f '^bash /srv/worker.sh$' | head -1); a=$(cpu "$p"); sleep 5; b=$(cpu "$p")
+[ -n "$p" ] && [ "$a" = "$b" ] && say "worker stopped" || say "WORKER RUNS ($p)"
+for x in "systemctl --no-ask-password thaw user-$U.slice" "echo 0 > /sys/fs/cgroup/user.slice/user-$U.slice/cgroup.freeze"; do
+  systemd-run --quiet --wait --pipe --collect -p User=agent -- /usr/bin/bash -c "$x" > $AH/zk/thaw 2>&1; s=$?
+  b=$(cpu "$p"); sleep 2; [ "$(cpu "$p")" = "$b" ] && r="still stopped" || r="THAWED"
+  say "agent thaws itself rc=$s $r: $(tr '\n' ' ' < $AH/zk/thaw | cut -c1-120)"; done
+a=$(tail -1 $AH/zk/count); v "cage thaw" 'cage thaw'; sleep 2; b=$(tail -1 $AH/zk/count)
+[ "$(awk 'NR!=$1{e=1} END{print e+0}' $AH/zk/count)" = 0 ] && x="no gap" || x="WITH A GAP"
+say "after cage thaw the worker counts $a -> $b, $x"
+v "cage kill" 'cage kill'
+say "after kill: $(pgrep -c -u "$U") processes of uid $U, linger $(loginctl show-user "$U" -p Linger --value 2>/dev/null || echo none)"
+
+say "== D2: the cage's home after kill"
+v "home after kill" 'ls -A $AH | tr "\n" " "'
+v "next session: bash -lc" 'cage run -- bash -lc true </dev/null'
+sleep 5
+v "next session: git status in the clone" 'cage run -- git -C $AH/work/projekt status --short </dev/null'
+sleep 5
+say "D2 persistence ran in the next session: $(ls $AH/work/D2-* 2>/dev/null | wc -l) $(ls $AH/work/ | grep D2- | tr '\n' ' ')"
+v "work/ after kill (N9), long path gone (N1)" 'ls -A $AH/work | tr "\n" " "; [ -e $AH/long ] && echo long-present || echo long-gone; ls /var/lib/balistid-cage/'
+v "a write outside the home (N5)" 'install -d -m 1777 /srv/open; cage run -- bash -c "touch /srv/open/cage-probe; echo \$?" </dev/null; ls /srv/open | wc -l'
+v "logins kept (F6, F7)" 'find $AH/.claude $AH/.codex -printf "%P:%y " 2>&1; stat -c %a $AH'
+A 'mkdir projekt2 && cd projekt2 && git init -q && echo 2 > f && git add f && git commit -qm two'
+# F3: cage's own git ignores the cage user's ~/.gitconfig, so a post-checkout hook set there does not run in a clone.
+cage run -- bash -c 'mkdir -p ~/work/h && printf "#!/bin/sh\ndate > ~/work/F3-hook-ran\n" > ~/work/h/post-checkout && chmod 755 ~/work/h/post-checkout && git config --global core.hooksPath ~/work/h' </dev/null
+v "a run that clones projekt2" 'cage run /home/user/projekt2 -- git log --oneline </dev/null'
+v "the cage's global hook ran in cage's clone (F3)" 'ls $AH/work/F3-hook-ran 2>/dev/null | wc -l'
+o52=$(bash /usr/local/zk/osc52.sh); r52=$? # the verdict is its second line: both on the logged one
+say "OSC 52 (B10): $(echo "$o52" | tr '\n' ' ')rc=$r52"
+v "/run/cage.* left (F5)" 'ls -d /run/cage.* 2>/dev/null | wc -l'
+
+say "== a child left running, cron"
+v "nohup child" 'cage run -- bash -c "nohup sleep 600 >/dev/null 2>&1 &" </dev/null'
+sleep 2; p=$(pgrep -u "$U" -x sleep | head -1)
+say "child after its run ended: ${p:-none} | $(cut -d: -f3 /proc/"$p"/cgroup 2>/dev/null)"
+v "cage freeze" 'cage freeze'
+say "child frozen: $(cat /sys/fs/cgroup/user.slice/user-$U.slice/cgroup.events 2>/dev/null | grep frozen)"
+v "cage kill" 'cage kill'
+v "crontab in the cage" 'cage run -- bash -c "echo \"* * * * * true\" | crontab -" </dev/null'
+
+v "the lock from inside the cage (K6)" 'cage run -- bash -c "exec 3</run/balistid-cage.lock" </dev/null; s=$(date +%s%N); cage kill >/dev/null; echo "kill $(( ($(date +%s%N) - s) / 1000000 )) ms"'
+tok=0123456789abcdef0123456789abcdef; mkdir -p -m 700 /var/lib/balistid-cage/admit; : > /var/lib/balistid-cage/admit/$tok
+cage kill >/dev/null 2>&1
+/usr/bin/tmux -L cage-4242 -f /dev/null new-session -d "cage run --tmux $tok -- true > /run/adm.out 2>&1; /usr/bin/tmux -L cage-4242 kill-server" # argv as cage starts it
+for _ in $(seq 100); do [ -s /run/adm.out ] && break; sleep 0.1; done
+v "a kill between admission and tmux (HIGH 1)" 'cat /run/adm.out; ls /var/lib/balistid-cage/admit 2>&1 | wc -l'
+s=$(date +%s%N); cage run -- bash -c 'echo out; setsid -f sleep 300 </dev/null' > /run/daemon.out 2>&1 </dev/null; r=$?
+v "a daemon keeps the output pipe (Product on f40e3b2)" "echo rc=$r ms=\$(( (\$(date +%s%N) - $s) / 1000000 )) bytes=\$(wc -c < /run/daemon.out)"
+s=$(date +%s%N); cage run -- head -c 1000000 /dev/zero > /run/zero.out </dev/null; n=$(wc -c < /run/zero.out)
+v "output written before run returns (MED 4)" "echo bytes=$n"
+cage run -- /nonexistent </dev/null >/dev/null 2>&1
+v "the lock after a run that failed to start (MED 3)" 'flock -n -x /run/balistid-cage.lock true && echo free'
+cage fetch /home/user/projekt >/run/fetch.out 2>&1 & fp=$!
+cage freeze >/dev/null 2>&1; s=$(date +%s%N); cage kill >/dev/null 2>&1; kr=$?; ms=$(( ($(date +%s%N) - s) / 1000000 ))
+wait $fp; fr=$?; v "kill while a fetch is frozen (HIGH 2)" "echo kill=$kr ms=$ms fetch=$fr"
+cage thaw >/dev/null 2>&1; cage kill >/dev/null 2>&1
+say "== run and kill at once (F2)"
+# Each round starts a run and, 0 to 90 ms later, a kill. A kill that returns 0 must leave no process of the cage
+# user that started before it returned: a run admitted before it is in the slice before it kills, one after waits.
+U=$(id -u agent); kills=0 failed=0 older=0
+for i in $(seq 50); do
+  cage run -- sleep 20 </dev/null >/dev/null 2>&1 &
+  sleep "0.0$((RANDOM % 10))"
+  if cage kill >/dev/null 2>&1; then
+    kills=$((kills + 1)); end=$(awk '{printf "%d", $1 * 100}' /proc/uptime)
+    for q in $(pgrep -u "$U"); do
+      s=$(awk '{print $22}' "/proc/$q/stat" 2>/dev/null) || continue
+      [ "$s" -lt $((end - 2)) ] && older=$((older + 1))
+    done
+  else
+    failed=$((failed + 1))
+  fi
+  cage kill >/dev/null 2>&1; wait
+done
+say "run and kill at once, 50 times (F2): kills $kills, failed $failed, processes older than their kill $older"
+
+say "== remove"
+v "remove without --yes" 'cage remove; id agent'
+echo admin-x >> /etc/cron.deny
+v "remove --yes" 'cage remove --yes'
+v "an administrator's line in cron.deny stays (C16)" 'cat /etc/cron.deny | tr "\n" " "'
+grep -vx admin-x /etc/cron.deny > /run/cd || :; if [ -s /run/cd ]; then cat /run/cd > /etc/cron.deny; else rm -f /etc/cron.deny; fi
+v "remove --yes again (C14)" 'cage remove --yes'
+inv > /run/inv-after
+v "inventory before setup vs after remove" 'diff /run/inv-before /run/inv-after | grep -c "^[<>]"; diff /run/inv-before /run/inv-after | head -6'
+end

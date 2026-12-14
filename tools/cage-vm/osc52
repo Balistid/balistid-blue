@@ -1,0 +1,27 @@
+#!/usr/bin/bash
+# Runs as root in the VM: does an OSC 52 the cage prints reach the terminal? script(1) is the terminal; the count is
+# of raw ESC ] 52 in what it received. pty: through cage's tmux; pipe: stdin a pipe, stdout the terminal;
+# control: the inner run that skips tmux, which must show it, or the test sees nothing. semi: an argument ending in
+# ";" reaches the command through tmux (Codex C3), shown by find's output.
+export TERM=xterm-256color
+p='printf "\033]52;c;aGk=\007VISIBLE\n"; sleep 1'
+n() { script -qec "$1" /dev/null 2>&1 | tee /run/osc52."$2" | grep -c $'\e\]52;' ; }
+v() { grep -c VISIBLE /run/osc52."$1"; }
+a=$(n "cage run -- bash -c '$p'" pty); b=$(n "echo | cage run -- bash -c '$p'" pipe)
+c=$(n "bash -c '$p'" control) # the same sequence straight to the terminal: the probe sees it
+t=$(script -qec "cage run --tmux -- true" /dev/null 2>&1 | grep -c "cage's own") # F7: refused outside its tmux
+q=$(n "cage run -- bash -c '$p' </dev/null | cat" piped) # B10: through a pipe to the terminal
+w=$(cage run --raw -- bash -c "$p" </dev/null 2>/dev/null | grep -c $'\e\]52;') # --raw to a program keeps the bytes
+x=$(script -qec "cage run --raw -- true" /dev/null 2>&1 | grep -c "send them to a file") # --raw to a terminal: refused
+script -qec "cage run -- find /etc/hostname -maxdepth 0 -exec echo SEMI-{} ';' -exec sleep 1 ';'" /dev/null > /run/osc52.semi 2>&1
+s=$(grep -c 'SEMI-/etc/hostname' /run/osc52.semi)
+echo "pty $a (visible $(v pty)), pipe $b (visible $(v pipe)), control $c, semi $s, --tmux by hand refused $t, piped $q, raw to a program $w, raw to a terminal refused $x"
+# Asserts (Codex C15): the control must see the sequence, else the probe sees nothing; the cage's paths must not.
+# tmux draws its screen again as it closes, so a line it showed can count twice (runs 17, 18: visible 2, semi 2).
+if [ "$c" -ge 1 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$(v pty)" -ge 1 ] && [ "$(v pipe)" -ge 1 ] && [ "$s" -ge 1 ] && [ "$t" = 1 ] &&
+    [ "$q" = 0 ] && [ "$w" = 1 ] && [ "$x" = 1 ]; then
+    echo "OSC52 PASS"
+else
+    echo "OSC52 FAIL; pty saw: $(sed 's/\x1b\]3008;[^\x1b\x07]*[\x07]\?\(\x1b\\\)\?//g' /run/osc52.pty | tail -c 600 | cat -v | tr '\n' ' ')"
+    exit 1
+fi

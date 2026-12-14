@@ -1,0 +1,82 @@
+#!/bin/bash
+# Builds a small system from the host's package files (read only) and runs tools/cage-vm/guest in a VM with the host's kernel.
+# No network. Usage: run.sh <out.log>. Adapted from the S5 VM harness (balistid-blue s2-gate s5-uid/run.sh).
+# CLAUDE_BIN and CODEX_DIR name the agents copied in read-only (the host's installed Claude Code and Codex).
+set -euo pipefail
+: "${CLAUDE_BIN:?}" "${CODEX_DIR:?}"
+D=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d "$D/disk.XXXX"); R=$W/init; E=$W/etc
+# 1) soubory balicku: systemd, polkit, dbus, git, acl, audit a jejich zavislosti
+for p in systemd systemd-sysvcompat polkit dbus-broker dbus-broker-units git acl audit shadow pam pambase util-linux gawk procps-ng which nodejs-lts-jod npm sudo cronie diffutils tmux; do
+  pactree -lu "$p" 2>/dev/null || true; done | sort -u > "$W/baliky"
+pacman -Qlq $(cat "$W/baliky") | grep -vE '/$|^/(boot|home|root|var|run|srv)/|/share/(man|doc|locale|info|licenses|i18n|gtk-doc|help|perl5/vendor_perl/Tk)/|/usr/lib/(firmware|modules)/|/usr/include/|\.a$' | sort -u > "$W/soubory.vse"
+while read -r f; do [ -r "$f" ] || [ -L "$f" ] && printf '%s\n' "${f#/}"; done < "$W/soubory.vse" > "$W/soubory"
+echo "baliku $(wc -l < "$W/baliky"), souboru $(wc -l < "$W/soubory") z $(wc -l < "$W/soubory.vse")"
+(cd / && tar --owner=0 --group=0 --numeric-owner --no-recursion -cf "$W/os.tar" -T "$W/soubory") 2> "$W/tar.err" || true
+[ "$(tar -tf "$W/os.tar" | wc -l)" -gt 10000 ] || { echo "STOP the system's tar is short: $(head -2 "$W/tar.err")"; exit 1; }
+tar -C "$(dirname "$CLAUDE_BIN")" --owner=0 --group=0 --numeric-owner --transform "s,^$(basename "$CLAUDE_BIN"),opt/agents/claude/claude," -rf "$W/os.tar" "$(basename "$CLAUDE_BIN")"
+tar -C "$(dirname "$CODEX_DIR")" --owner=0 --group=0 --numeric-owner --transform "s,^$(basename "$CODEX_DIR"),opt/agents/codex," -rf "$W/os.tar" "$(basename "$CODEX_DIR")"
+# 2) vlastni /etc a zkouska
+mkdir -p "$E"/etc/{systemd/system/multi-user.target.wants,polkit-1/rules.d,audit} "$E"/{srv,var/lib/systemd/linger,usr/local/zk,usr/local/bin}
+printf 'root:x:0:0::/root:/usr/bin/bash\nalex:x:1000:1000::/home/user:/usr/bin/bash\n' > "$E/etc/passwd"
+printf 'root:x:0:\nalex:x:1000:\n' > "$E/etc/group"
+printf 'root:!*::0:99999:7:::\nalex:*:20000:0:99999:7:::\n' > "$E/etc/shadow"; printf 'root:::\nalex:!::\n' > "$E/etc/gshadow"
+mkdir -p "$E/etc/sudoers.d"; printf 'root ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$E/etc/sudoers"
+echo 0123456789abcdef0123456789abcdef > "$E/etc/machine-id"; echo zkouska > "$E/etc/hostname"
+printf 'passwd: files systemd\ngroup: files systemd\nshadow: files systemd\nhosts: files\n' > "$E/etc/nsswitch.conf"
+printf '/usr/bin/bash\n/bin/bash\n' > "$E/etc/shells"
+printf 'log_file = /var/log/audit/audit.log\nlog_format = RAW\nflush = NONE\nnum_logs = 2\nmax_log_file = 64\nmax_log_file_action = ignore\nspace_left = 2\nadmin_space_left = 1\nspace_left_action = ignore\nadmin_space_left_action = ignore\ndisk_full_action = ignore\ndisk_error_action = ignore\n' > "$E/etc/audit/auditd.conf"
+: > "$E/var/lib/systemd/linger/user"
+for prazdny in fstab crypttab; do : > "$E/etc/$prazdny"; done   # prazdne, ne ty z hostu
+install -m755 "$D/guest" "$E/usr/local/zk/test.sh"; install -m755 "$D/osc52" "$E/usr/local/zk/osc52.sh"; install -m755 "${CAGE_SRC:-$D/../../deploy/cage/cage}" "$E/usr/local/bin/cage" # CAGE_SRC: an older cage, for a failing baseline
+ln -s /opt/agents/claude/claude "$E/usr/local/bin/claude"; ln -s /opt/agents/codex/bin/codex.js "$E/usr/local/bin/codex"
+printf '[Unit]\nAfter=dbus.service systemd-logind.service auditd.service polkit.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/bash /usr/local/zk/test.sh\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/ttyS0\nTimeoutStartSec=3000\n' > "$E/etc/systemd/system/cage-test.service"
+ln -s /etc/systemd/system/cage-test.service "$E/etc/systemd/system/multi-user.target.wants/cage-test.service"
+ln -s /usr/lib/systemd/system/auditd.service "$E/etc/systemd/system/multi-user.target.wants/auditd.service"
+ln -s /usr/lib/systemd/system/multi-user.target "$E/etc/systemd/system/default.target"
+for u in serial-getty@ttyS0.service getty@tty1.service systemd-vconsole-setup.service; do ln -s /dev/null "$E/etc/systemd/system/$u"; done
+chmod -R go+rX "$E"; chmod 600 "$E/etc/shadow" "$E/etc/gshadow"; chmod 440 "$E/etc/sudoers"; chmod 750 "$E/etc/sudoers.d"
+(cd "$E" && tar --owner=0 --group=0 --numeric-owner -cf "$W/etc.tar" .)
+cat "$W/os.tar" > "$W/vdb.img"; truncate -s %1M "$W/vdb.img"
+# 3) initramfs, ktery rozbali system na btrfs a predá rizeni systemd
+mkdir -p "$R"/{usr/bin,usr/lib,proc,sys,dev,run,new}
+ln -s usr/bin "$R/bin"; ln -s usr/lib "$R/lib"; ln -s usr/lib "$R/lib64"; ln -s lib "$R/usr/lib64"
+for b in bash mount tar mkdir chown chmod ln switch_root sync; do cp -L "/usr/bin/$b" "$R/usr/bin/"
+  { ldd "/usr/bin/$b" || true; } | grep -o '/[^ ]*\.so[^ ]*' | while read -r l; do [ -e "$R/usr/lib/${l##*/}" ] || cp -L "$l" "$R/usr/lib/"; done; done
+cp "$W/etc.tar" "$R/etc.tar"
+cat > "$R/init" <<'I'
+#!/usr/bin/bash
+export PATH=/usr/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+mount -t btrfs -o compress=zstd:1 /dev/vda /new || { echo "V| STOP btrfs"; exit 1; }
+mkdir -p /new/{usr/bin,usr/lib,etc,proc,sys,dev,run,tmp,var/log/audit,root,home/user,srv}
+ln -s usr/bin /new/bin; ln -s usr/bin /new/sbin; ln -s usr/lib /new/lib; ln -s usr/lib /new/lib64; ln -s bin /new/usr/sbin; ln -s lib /new/usr/lib64
+tar -C /new -xpf /dev/vdb --keep-directory-symlink; echo "rozbaleno rc=$?"; tar -C /new -xpf /etc.tar --keep-directory-symlink
+chmod -R a+rX /new/opt/agents
+chown 1000:1000 /new/home/user; chmod 700 /new/home/user /new/var/log/audit /new/root; chmod 1777 /new/tmp
+mount --move /dev /new/dev; mount --move /proc /new/proc; mount --move /sys /new/sys
+exec switch_root /new /usr/lib/systemd/systemd
+I
+chmod 755 "$R/init"; chmod -R go+rX "$R"
+(cd "$R" && /usr/bin/find . | cpio -o -H newc -R 0:0 --quiet) > "$W/i.cpio"
+truncate -s 8G "$W/d.img"; mkfs.btrfs -q "$W/d.img"
+timeout 3300 qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 4 -m 2500 -nodefaults -no-user-config -nographic -nic none -no-reboot \
+  -kernel /boot/vmlinuz-linux -initrd "$W/i.cpio" -drive "file=$W/d.img,format=raw,if=virtio,cache=unsafe" \
+  -drive "file=$W/vdb.img,format=raw,if=virtio,readonly=on" -serial "file:$W/serial.log" \
+  -append "console=ttyS0 audit=1 panic=-1 rdinit=/init systemd.firstboot=off systemd.show_status=1 loglevel=4 ${APPEND:-}" < /dev/null || echo "qemu rc=$?"
+echo "seriovy log: $W/serial.log"
+tr -d '\r' < "$W/serial.log" | grep -a '^V|' > "$D/$1" || { tail -c 3500 "$W/serial.log"; exit 1; }
+cat "$D/$1"
+grep -q '^V| OSC 52 (B10): .*OSC52 PASS rc=0$' "$D/$1" || { echo "STOP the OSC 52 assertion is missing or failed"; exit 1; }
+grep -q '^V| run and kill at once, 50 times (F2): kills 50, failed 0, processes older than their kill 0$' "$D/$1" ||
+    { echo "STOP the F2 counters are missing or not 50, 0, 0"; exit 1; }
+grep -q '^V| the lock from inside the cage (K6): .*Permission denied' "$D/$1" || { echo "STOP K6 is missing or open"; exit 1; }
+grep -Eq '^V\| a daemon keeps the output pipe \(Product on f40e3b2\): rc=0 rc=0 ms=([0-9]{1,3}|[1-9][0-9]{3}) bytes=4 ?$' "$D/$1" ||
+    { echo "STOP run waits on a daemon's pipe, or lost the output"; exit 1; }
+grep -q '^V| the lock after a run that failed to start (MED 3): rc=0 free' "$D/$1" || { echo "STOP MED 3 row"; exit 1; }
+grep -Eq '^V\| kill while a fetch is frozen \(HIGH 2\): rc=0 kill=0 ms=([0-9]{1,3}|[1-9][0-9]{3}) fetch=[1-9]' "$D/$1" ||
+    { echo "STOP HIGH 2 row"; exit 1; }
+grep -Eq '^V\| output written before run returns \(MED 4\): rc=0 bytes=2000000 ?$' "$D/$1" || { echo "STOP MED 4 row"; exit 1; }
+grep -q '^V| a kill between admission and tmux (HIGH 1): .*a kill came after this run was admitted' "$D/$1" ||
+    { echo "STOP the revoked admission row is missing or passed"; exit 1; }
+# Every gate passed: the log carries the script's sha256, which tools/ci/tests/test_cage_proof.py checks (ADR 0105).
+printf 'V| cage sha256 %s\nV| run.sh gates passed\n' "$(sha256sum <"${CAGE_SRC:-$D/../../deploy/cage/cage}" | cut -d' ' -f1)" >>"$D/$1"
