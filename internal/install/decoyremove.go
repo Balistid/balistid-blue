@@ -80,7 +80,17 @@ type Removal struct {
 	noState bool          // no installed state: decoys a stopped first install drew are unknown
 	group   bool          // the service's own group is left without its user, as a stopped userdel leaves it
 	dirs    []string      // decoyDir and followDir, present
+	made    []string      // madeFile's lines when no recorder is installed: what the installs made, taken back
+	read    bool          // the group Laurel reads with is there and no recorder is: it goes too
+	away    int           // the state's decoys not at their path, moved or deleted: they stay and the remove fails
 }
+
+// readGroup is the group Laurel's file is readable by: the decoys' sysusers.conf makes it, the recorder shares it.
+const readGroup = "balistid-read"
+
+// ErrDecoysAway ends a remove that took everything else while decoys of the state were not where the install put
+// them: moved or deleted, they stay, and the remove says how many, never where (ADR 0103, Product's bar M1).
+var ErrDecoysAway = errors.New("decoys are not where the install put them")
 
 // RemoveDecoy removes the decoy component that Decoy installed for user. Every check runs before the first change and
 // a refusal changes nothing; without yes it only checks and says what it would do. It deletes only the component's
@@ -152,13 +162,58 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 	if err := dropAccount(ctx, cfg); err != nil {
 		return r, err
 	}
+	if slices.Contains(r.made, madeEnabled) { // auditd refuses a stop by hand: it stops at the reboot (ADR 0104)
+		if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "disable", "--", "auditd.service"}); err != nil {
+			return r, err
+		}
+	}
+	if r.read {
+		if err := runAll(ctx, cfg, []string{"/usr/bin/groupdel", "--", readGroup}); err != nil {
+			return r, err
+		}
+		if _, err := cfg.LookupGroup(readGroup); !absentGroup(err) {
+			return r, fmt.Errorf("step groupdel: %s is still there: %w", readGroup, err)
+		}
+	}
 	// The signers, checked gone, then the installer alone: a run stopped before has the installer to run again.
-	for _, s := range slices.Backward(r.shared) { // sharedFiles lists the installer first
+	for _, s := range slices.Backward(r.shared) { // sharedFiles lists the installer first, madeFile goes before it
 		if err := removeFixed(ctx, cfg, host, []string{s}, nil); err != nil {
 			return r, err
 		}
 	}
+	for _, d := range deepestFirst(r.made) { // only what the installs made, and only empty: rmdir
+		switch fi, err := host.Lstat(d); {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return r, fmt.Errorf("step /%s: %w", d, err)
+		case !fi.IsDir():
+			return r, fmt.Errorf("step /%s: not a directory", d)
+		}
+		switch err := host.Remove(d); {
+		case err == nil:
+		case errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST):
+			r.Lines = append(r.Lines, "kept /"+d+": it holds what no install of this component made")
+		default:
+			return r, fmt.Errorf("step /%s: %w", d, err)
+		}
+	}
+	if r.away > 0 {
+		return r, fmt.Errorf("%w: %d of them, moved or deleted, stay", ErrDecoysAway, r.away)
+	}
 	return r, nil
+}
+
+// deepestFirst is the directories of made lines, a child before its parent.
+func deepestFirst(made []string) []string {
+	var dirs []string
+	for _, l := range made {
+		if d, ok := strings.CutPrefix(l, "dir "); ok {
+			dirs = append(dirs, d)
+		}
+	}
+	slices.SortStableFunc(dirs, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+	return dirs
 }
 
 // planRemove runs every check of the remove and makes its plan; it changes nothing.
@@ -212,6 +267,15 @@ func (r *Removal) planAccount(cfg Config) error {
 	case !absentGroup(err):
 		return fmt.Errorf("cannot tell whether group %s exists: %w", decoyGroup, err)
 	}
+	if !r.alone { // the recorder reads Laurel's file with it
+		return nil
+	}
+	switch _, err := cfg.LookupGroup(readGroup); {
+	case err == nil:
+		r.read = true
+	case !absentGroup(err):
+		return fmt.Errorf("cannot tell whether group %s exists: %w", readGroup, err)
+	}
 	return nil
 }
 
@@ -256,6 +320,7 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 		}
 		switch err := removable(home, d, r.acct.UID); {
 		case errors.Is(err, fs.ErrNotExist):
+			r.away++
 		case err != nil:
 			return err
 		default:
@@ -356,6 +421,26 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 		}
 		if found && r.alone {
 			r.shared = append(r.shared, n)
+		}
+	}
+	if r.alone { // over the sensor: its files and what the installs made go too (ADR 0104)
+		if r.made, err = readMade(cfg, host); err != nil {
+			return err
+		}
+		for _, f := range sensorTable {
+			if slices.Contains(sharedFiles, f.dest) {
+				continue
+			}
+			found, err := rootPresent(cfg, host, f.dest)
+			if err != nil {
+				return err
+			}
+			if found {
+				r.files = append(r.files, f.dest)
+			}
+		}
+		if len(r.made) > 0 {
+			r.shared = append(r.shared, madeFile)
 		}
 	}
 	for _, n := range []string{decoyDir, followDir} {
@@ -535,6 +620,15 @@ func (r *Removal) say() []string {
 	for _, s := range r.stale {
 		lines = append(lines, "remove /"+s+", left by a run that stopped")
 	}
+	if slices.Contains(r.made, madeEnabled) {
+		lines = append(lines, "disable auditd.service, which the sensor's install enabled: it stops at the reboot")
+	}
+	if r.read {
+		lines = append(lines, "delete group "+readGroup)
+	}
+	for _, d := range deepestFirst(r.made) {
+		lines = append(lines, "remove /"+d+" if it is empty: an install made it")
+	}
 	if r.Nothing = len(lines) == 0; r.Nothing {
 		lines = []string{"nothing of the decoy component is installed"}
 		if r.noState { // a stopped first install may have left decoys no state names (Codex on 4ee3cd9, F7)
@@ -549,11 +643,16 @@ func (r *Removal) say() []string {
 	if r.noState {
 		lines = append(lines, noStateLine)
 	}
+	if r.away > 0 { // a count, never a name or a path (ADR 0085)
+		lines = append(lines, strconv.Itoa(r.away)+" decoys are not where the install put them, moved or deleted: "+
+			"they stay, and the remove ends with an error; a moved one is a fake key file you may delete yourself")
+	}
 	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
 		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")
 	}
 	if !r.alone {
-		lines = append(lines, "keep /"+sharedFiles[0]+" and /"+sharedFiles[1]+": the recorder uses them")
+		lines = append(lines, "keep /"+sharedFiles[0]+" and /"+sharedFiles[1]+": the recorder uses them",
+			"keep group "+readGroup+": Laurel and the recorder read with it")
 	}
-	return append(lines, "keep group balistid-read: Laurel and the recorder read with it")
+	return lines
 }

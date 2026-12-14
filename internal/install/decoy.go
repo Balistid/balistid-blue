@@ -260,9 +260,19 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		newLock = newLock || err != nil || !held || !slices.Contains(p.wasLocked, l) || !changedBefore(filepath.Join(cfg.Root, l), boot)
 	}
 	*rulesLoaded = p.loaded && persistLoaded && !newLock && !newTree
+	if sensor { // what it creates over the sensor, the remove takes back (ADR 0104)
+		if _, err := readMade(cfg, host); err != nil {
+			return err
+		}
+	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
+	}
+	if sensor {
+		if err := recordMade(cfg, host, madeDirsOf(c.created, absent)); err != nil {
+			return err
+		}
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
