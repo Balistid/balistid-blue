@@ -87,7 +87,7 @@ RELEASE_JOB = """
             python3 tools/ci/go_gate.py same "$a/$cmd" "$b/$cmd"
             sha256sum "$a/$cmd"
           done
-          for c in recorder decoy; do
+          for c in recorder decoy cage; do
             python3 tools/ci/release.py manifest --component "$c" --bin "$a" --tree "$a" \\
               --signers "$a/deploy/install/allowed_signers" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/files-$c"
             mkdir "$RUNNER_TEMP/$c"
@@ -96,10 +96,10 @@ RELEASE_JOB = """
           done
       # The maintainer signs a MANIFEST only if it equals the one this step prints on a push to main (ADR 0058,
       # point 1). A pull request runs its own workflow and can print anything, so the main workflow prints nothing there.
-      - name: MANIFESTs of the recorder and the decoys, and the first-install command
+      - name: MANIFESTs of the recorder, the decoys and the cage, and the first-install command
         if: github.event_name == 'push'
         run: |
-          for c in recorder decoy; do
+          for c in recorder decoy cage; do
             echo "MANIFEST of the $c at $GITHUB_SHA:"
             cat "$RUNNER_TEMP/$c/MANIFEST"
           done
@@ -123,6 +123,16 @@ RELEASE_JOB = """
           path: |
             ${{ runner.temp }}/decoy/balistid-decoy-bundle.tar
             ${{ runner.temp }}/decoy/MANIFEST
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload the cage's bundle and its MANIFEST
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: balistid-cage-bundle
+          path: |
+            ${{ runner.temp }}/cage/balistid-cage-bundle.tar
+            ${{ runner.temp }}/cage/MANIFEST
           if-no-files-found: error
           retention-days: 30
 """
@@ -222,7 +232,7 @@ class ManifestTest(unittest.TestCase):
         image = {src: (dst, mode) for src, dst, mode in re.findall(r'^\t\{"([^"]+)", "([^"]+)", (0o[0-7]+)\},$', session, re.M)}
         programs = dict(re.findall(r'^\t\{"[^"]+", "\.", "\./cmd/([a-z-]+)", "([a-z/._-]+)"\},$', session, re.M))
         self.assertIn("balistid-collector", programs)
-        for component, src in (("recorder", "recorder.go"), ("decoy", "decoy.go")):
+        for component, src in (("recorder", "recorder.go"), ("decoy", "decoy.go"), ("cage", "cage.go")):
             code = go_code((REPO / "internal/install" / src).read_text())
             table = code[code.index(f"var {component}Table = []target{{"):]
             table = table[:table.index("\n}\n")]
@@ -247,7 +257,7 @@ class ManifestTest(unittest.TestCase):
                     with self.subTest(component=component, name=name):
                         self.assertEqual((dest, mode), (programs[name], "0o755"))
                     checked += 1
-            self.assertEqual(checked, {"recorder": 9, "decoy": 0}[component])
+            self.assertEqual(checked, {"recorder": 9, "decoy": 0, "cage": 0}[component])
         self.assertIn('return "balistid-" + c.name + "-bundle.tar"',
                       go_code((REPO / "internal/install/component.go").read_text()))
         self.assertEqual(release.BUNDLE, "balistid-recorder-bundle.tar")

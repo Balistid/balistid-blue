@@ -4,6 +4,7 @@
 # the maintainer (ADR 0044): a decision takes effect only through the owned files below. README.md publishes
 # the fingerprint the first install is compared with (ADR 0053, point 4).
 /tools/ci/ @Jvc0n
+/deploy/cage/ @Jvc0n
 /.github/ @Jvc0n
 /githooks/ @Jvc0n
 /.gitleaks.toml @Jvc0n

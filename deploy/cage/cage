@@ -1,0 +1,587 @@
+#!/usr/bin/bash
+# balistid-cage: run any command (an agent, its plugins and MCP servers, npm install, a downloaded script) as the cage
+# user instead of the human, so it cannot read or write the human's files, and freeze, thaw or kill everything that
+# user runs at once: the whole user-<uid>.slice, a systemd manager the user started included (adr/0001).
+#
+#   sudo cage setup <project>      once, with the password: the cage user, its clone of <project>, the rules
+#   sudo cage run [<repo>] -- <cmd>  <cmd> as the cage user in its slice, in its clone of <repo> (or of <project>)
+#   sudo cage fetch <repo>         the clone's branches into <repo> as refs/remotes/cage/*, through a bundle
+#   sudo cage freeze|thaw|kill|status [--user]   the whole slice; kill also cleans the cage's home
+#   sudo cage remove [--yes]       with the password: everything setup made, gone
+#
+# setup lets the project's owner run run, fetch, freeze, thaw, kill and status through sudo without a password
+# (adr/0002). Under sudo the human is the caller: a repository of anyone else is refused.
+# The human and the cage user share no path: root carries a repository each way as a git bundle, written to stdout by
+# git running as its owner. The human's git never reads the cage's repository or its config, and root runs no git.
+# Everything the cage user runs, the cage's own git commands included, starts in its slice, so a freeze holds it.
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+umask 077
+
+USER_NAME=agent                   # the cage user
+MARK=balistid-cage                # its passwd comment: cage refuses a user of that name it did not make
+SELF=/usr/local/bin/cage          # the path sudoers names
+STATE=/var/lib/balistid-cage      # root's: the human, the project, what setup changed
+POLKIT=/etc/polkit-1/rules.d/50-balistid-cage.rules
+SUDOERS=/etc/sudoers.d/balistid-cage
+DENY=(/etc/cron.deny /etc/at.deny) # a cron or at job would run outside the slice
+# What survives cage kill in the cage's home besides work/: the agents' logins, each kept only as a regular file. None
+# of them names a program to run; settings, hooks, MCP servers and .gitconfig can, and go (critic F6 on 02f5dce). gh's
+# hosts.yml is no login file here: a host's entry can set its editor, pager and browser.
+LOGINS=(.claude/.credentials.json .codex/auth.json)
+GIT_NAME=agent GIT_EMAIL=agent@cage.invalid # the .gitconfig each kill writes anew
+MAXB=$((1 << 30)) # a bundle in /run, RAM, is at most 1 GiB, so neither side fills it (Codex C8 on a8c5564)
+
+die() { echo "cage: $*" >&2; exit 1; }
+
+# LOCK orders every launch into the slice against kill and remove (Codex F2): run and fetch hold it shared from their
+# admission until their unit exists, kill and remove hold it alone from the kill to the check that nothing runs. A run
+# admitted before a kill reaches systemd before the kill starts; one admitted after waits for it. Root's 0600: no other
+# user can open it, so none can hold it to stop a kill. flock(1), no daemon.
+LOCK=/run/balistid-cage.lock
+lock() {
+    (umask 077 && : >>"$LOCK") || die "cannot open $LOCK"
+    [ "$(stat -c '%u %a %h' -- "$LOCK")" = "0 600 1" ] && [ ! -L "$LOCK" ] || die "$LOCK is not root's 0600 file"
+    exec 9>>"$LOCK"
+    flock "$1" -w 120 9 || die "another cage command holds $LOCK: try again"
+}
+unlock() { flock -u 9 && exec 9>&-; }
+need_root() { [ "$(id -u)" = 0 ] || die "$1 runs as root: sudo cage $1 ..."; }
+
+# caller is the uid that asked: sudo's (and run0's) SUDO_UID, else root's 0.
+caller() {
+    if [ -n "${SUDO_UID-}" ]; then
+        [[ $SUDO_UID =~ ^[0-9]{1,10}$ ]] || die "SUDO_UID is not a number"
+        echo "$SUDO_UID"
+    else
+        echo 0
+    fi
+}
+
+# cage_entry sets uid, home and slice of the cage user, refusing a user cage did not make. After setup that is the uid
+# setup recorded in root's state; the passwd comment, which the cage user may change itself (chfn, AccountsService),
+# counts only before (Codex C6 on a8c5564).
+cage_entry() {
+    local e gecos want
+    e=$(getent passwd "$USER_NAME") || die "no user $USER_NAME: sudo cage setup <project> first"
+    IFS=: read -r _ _ uid _ gecos home _ <<<"$e"
+    want=$(state_get uid)
+    if [ -n "$want" ]; then
+        [ "$uid" = "$want" ] || die "user $USER_NAME has uid $uid, not the $want cage setup made"
+    else
+        [ "$gecos" = "$MARK" ] || die "user $USER_NAME exists but cage did not make it (comment '$gecos')"
+    fi
+    [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || die "user $USER_NAME has uid $uid, not a regular user's"
+    slice=user-$uid.slice
+    cg=/sys/fs/cgroup/user.slice/$slice
+}
+
+# frozen asks the kernel: what a finished run left behind keeps the slice's cgroup while systemd counts it inactive.
+frozen() { [ -r "$cg/cgroup.events" ] && grep -qx 'frozen 1' "$cg/cgroup.events"; }
+
+# as_cage runs a command as the cage user in its slice, waiting for it, stdin, stdout and stderr piped: no descriptor of
+# the caller's terminal reaches the cage user (critic F3).
+as_cage() {
+    frozen && die "$slice is frozen: cage thaw first"
+    # --expand-environment=no: systemd would replace each $NAME in the arguments before the command saw it.
+    local u=(systemd-run --quiet --wait --pipe --collect --expand-environment=no --slice="$slice" -p User="$USER_NAME"
+        -p NoNewPrivileges=yes "${PRIVATE[@]}" -p BindPaths="$home" -p ReadWritePaths="$home" -p WorkingDirectory="$home"
+        -- "$@")
+    if [ -t 1 ]; then "${u[@]}" > >(cat -v) 2> >(cat -v >&2); else "${u[@]}" 2> >(cat -v >&2); fi
+}
+
+# PRIVATE gives each run its own /tmp, /var/tmp, /dev/shm and IPC, gone when the run's last process ends, and makes the
+# rest of the system read-only to it but its home: nothing the cage writes outside its home outlives the run or waits
+# there for the human (critic F10, N5).
+# ProtectHome=tmpfs hides every home, /root and /run/user; each run binds its own home back. A home a later chmod opens
+# stays out of sight (Codex C4 on a8c5564).
+PRIVATE=(-p PrivateTmp=yes -p TemporaryFileSystem=/dev/shm:mode=1777 -p PrivateIPC=yes -p ProtectSystem=strict
+    -p ProtectHome=tmpfs)
+
+# GIT is git for cage's own commands in the cage: without the cage user's ~/.gitconfig, so no hook, fsmonitor or
+# filter it set runs inside a cage command (critic F3).
+GIT=(/usr/bin/env GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+
+# human_entry sets hname, huid, hhome of a regular user other than the cage's.
+human_entry() {
+    local e
+    e=$(getent passwd "$1") || die "no user $1"
+    IFS=: read -r hname _ huid _ _ hhome _ <<<"$e"
+    [ "$huid" -ge 1000 ] && [ "$huid" -le 60000 ] || die "$1 is not a regular user"
+    [ "$hname" != "$USER_NAME" ] || die "the human is not the cage user"
+}
+
+# repo_of checks a git work tree of the caller (any regular user's when root asks) and sets repo, name and the owner.
+repo_of() {
+    local who cname
+    who=$(caller)
+    if [ "$who" != 0 ]; then # the caller resolves and inspects it alone: root tells nothing of a path the caller
+        # cannot see, and resolves nothing again (critic F11, Codex C1 on a8c5564)
+        cname=$(getent passwd "$who" | cut -d: -f1) && [ -n "$cname" ] || die "no user of uid $who"
+        repo=$(runuser -u "$cname" -- realpath -e -- "$1" 2>/dev/null) &&
+            runuser -u "$cname" -- test -d "$repo/.git" &&
+            [ "$(runuser -u "$cname" -- stat -c %u -- "$repo")" = "$who" ] || die "no git work tree of yours at $1"
+        human_entry "$cname"
+    else
+        repo=$(realpath -e -- "$1") || die "no directory $1"
+        [ -d "$repo/.git" ] || die "$repo is no git work tree"
+        human_entry "$(stat -c %U -- "$repo")"
+    fi
+    name=$(basename -- "$repo")
+    [[ $name =~ ^[A-Za-z0-9._-]{1,64}$ && $name != .* ]] || die "repository name $name is not plain"
+}
+
+# state_get prints a key of setup's state, empty when absent.
+state_get() { if [ -e "$STATE/$1" ]; then cat -- "$STATE/$1" || die "cannot read $STATE/$1"; fi; }
+
+# clone makes the cage's clone of repo at dest unless it exists: the owner's git bundles it to stdout, root writes the
+# file, the cage user clones from it: the branches and tags only, never the stash or refs/original (critic F4). t is
+# global: the EXIT trap reads it after this function returned, and run removes it before its exec (critic F5).
+t=''
+clone() {
+    local dest=$1 src
+    # The clone's source is root's record, so two repositories of one name never share a clone (Codex C12).
+    src=$(state_get "clones/$name")
+    [ -z "$src" ] || [ "$src" = "$repo" ] ||
+        die "$dest is the clone of $src; $repo has the same name: rename one of them"
+    as_cage /usr/bin/mkdir -p -m 0700 "$home/work" </dev/null
+    if as_cage /usr/bin/test -e "$dest" </dev/null; then
+        # A clone stopped before its record: the pending record, written before it, says whose (Codex reply, new 2).
+        [ -n "$src" ] || [ "$repo" = "$(state_get "clones/$name.pending")" ] || [ "$repo" = "$(state_get project)" ] ||
+            die "$dest has no recorded source: sudo cage kill, then remove it"
+        [ -n "$src" ] || record_clone
+        return 0
+    fi
+    [ -d "$STATE/clones" ] || mkdir -m 0700 -- "$STATE/clones"
+    printf '%s\n' "$repo" >"$STATE/clones/$name.pending"
+    t=$(mktemp -d /run/cage.XXXXXXXX)
+    trap 'rm -rf -- "$t"' EXIT
+    runuser -u "$hname" -- git -C "$repo" bundle create - HEAD --branches --tags </dev/null 2>/dev/null |
+        head -c $((MAXB + 1)) >"$t/in.bundle" || die "git bundle of $repo as $hname failed"
+    [ "$(stat -c %s -- "$t/in.bundle")" -le "$MAXB" ] || die "the bundle of $repo is over $MAXB bytes"
+    chgrp -- "$(id -g -- "$USER_NAME")" "$t" "$t/in.bundle" && chmod 0750 "$t" && chmod 0440 "$t/in.bundle"
+    as_cage "${GIT[@]}" clone -q --no-hardlinks -o human "$t/in.bundle" "$dest" </dev/null
+    # Each branch of the bundle a local branch, so removing the remote keeps them all (Codex C11 on a8c5564).
+    # shellcheck disable=SC2016 # expanded by the cage user's bash
+    as_cage /usr/bin/bash -c 'g() { GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -C "$1" "${@:2}"; }
+        g "$1" for-each-ref --format="%(refname:strip=3)" refs/remotes/human/ | while IFS= read -r b; do
+            [ "$b" = HEAD ] || g "$1" show-ref -q --verify "refs/heads/$b" ||
+                g "$1" update-ref "refs/heads/$b" "refs/remotes/human/$b" "" || exit 1 # any valid name, -x too
+        done' cage-branches "$dest" </dev/null
+    as_cage "${GIT[@]}" -C "$dest" remote remove human </dev/null
+    record_clone
+}
+
+record_clone() {
+    [ -d "$STATE/clones" ] || mkdir -m 0700 -- "$STATE/clones"
+    printf '%s\n' "$repo" >"$STATE/clones/$name" && rm -f -- "$STATE/clones/$name.pending"
+}
+
+# put writes a root-owned file through a temporary file and a rename, after an optional check of the temporary file.
+put() {
+    local dest=$1 mode=$2 tmp
+    tmp=$(mktemp "$dest.XXXXXX")
+    cat >"$tmp"
+    chmod "$mode" -- "$tmp"
+    if [ -e "$dest" ]; then chown --reference="$dest" -- "$tmp"; fi # at.deny may be root:daemon (critic F12)
+    if [ $# -gt 2 ]; then "${@:3}" "$tmp" >/dev/null || { rm -f -- "$tmp"; die "$dest did not pass ${*:3}"; }; fi
+    mv -f -- "$tmp" "$dest"
+}
+
+setup() {
+    need_root setup
+    [ $# = 1 ] || die "usage: cage setup <project>"
+    repo_of "$1"
+    local own
+    own=$(stat -c '%u %a %F' -- "$SELF" 2>/dev/null) || die "cage is not installed at $SELF"
+    [[ $own =~ ^0\ [0-7][0145][0145]\ regular ]] || die "$SELF is not root's and closed to writes ($own)"
+    [ "$(stat -c '%u %a' /usr/local/bin)" = "0 755" ] || die "/usr/local/bin is not root's 0755"
+    install -d -m 0700 -o root -g root "$STATE"
+    if ! getent passwd "$USER_NAME" >/dev/null; then
+        useradd --create-home --user-group --comment "$MARK" --shell /usr/bin/bash -- "$USER_NAME"
+    fi
+    cage_entry
+    [ -n "$(state_get uid)" ] || printf '%s\n' "$uid" >"$STATE/uid"
+    [ -n "$(state_get gid)" ] || id -g -- "$USER_NAME" >"$STATE/gid"
+    # Expired: sshd, su, cron and at refuse the cage user at PAM's account check, so a key it writes in its own
+    # authorized_keys starts no shell outside cage (critic F2). systemd-run's User= without PAMName= asks no PAM.
+    usermod --expiredate 1 -- "$USER_NAME"
+    chown "$USER_NAME:$USER_NAME" -- "$home" && chmod 0700 -- "$home"
+    local g bad=''
+    for g in $(id -G -- "$USER_NAME"); do
+        [ "$g" = "$(id -g -- "$USER_NAME")" ] || bad="$bad group $g"
+    done
+    [ -z "$bad" ] || die "$USER_NAME is in other groups:$bad; take it out first"
+    # The human's home must be closed to the cage user: checked as that user, changed never.
+    if as_cage /usr/bin/test -x "$hhome" </dev/null; then
+        die "$USER_NAME can enter $hhome: make it 0700 (chmod 700 $hhome) and remove ACL entries that open it"
+    fi
+    # Linger would start the cage user's manager at boot, outside any run: its units would persist unfrozen.
+    printf '%s\n' 'polkit.addRule(function(action, subject) {' \
+        "  if (subject.user == \"$USER_NAME\" && action.id.indexOf(\"org.freedesktop.login1.set-\") == 0 &&" \
+        '      action.id.indexOf("linger") > 0) { return polkit.Result.NO; }' '});' | put "$POLKIT" 0644
+    loginctl disable-linger "$USER_NAME" 2>/dev/null || :
+    [ ! -e "/var/lib/systemd/linger/$USER_NAME" ] || die "linger of $USER_NAME is still on"
+    local f
+    for f in "${DENY[@]}"; do
+        if [ ! -e "$f" ]; then
+            printf '%s\n' "$USER_NAME" | put "$f" 0644
+            grep -qxF "created $f" "$STATE/deny" 2>/dev/null || echo "created $f" >>"$STATE/deny"
+        elif ! grep -qxF -- "$USER_NAME" "$f"; then
+            { cat -- "$f"; printf '%s\n' "$USER_NAME"; } | put "$f" "$(stat -c %a -- "$f")"
+            echo "appended $f" >>"$STATE/deny"
+        fi
+    done
+    clone "$home/work/$name"
+    # Only a setup that got this far lets the human run cage without a password (Codex C14).
+    printf '%s\n' "$hname" >"$STATE/human"
+    printf '%s\n' "$repo" >"$STATE/project"
+    local c=$SELF
+    printf '%s\n' "# balistid-cage: $hname runs these without a password; setup and remove ask for it." \
+        "$hname ALL=(root) NOPASSWD: $c run *, $c fetch *, $c freeze, $c thaw, $c kill, $c status, $c status --user" |
+        put "$SUDOERS" 0440 visudo -cqf
+    echo "cage user $USER_NAME, uid $uid, slice $slice; $hhome closed to it; linger, cron and at denied"
+    echo "$hname may run: sudo cage run -- <command> | fetch $repo | freeze | thaw | kill | status"
+    echo "$home/work/$name"
+}
+
+run() {
+    need_root run
+    cage_entry
+    lock -s
+    [ ! -e "$STATE/dirty" ] || die "the last kill left $home unclean: sudo cage kill again, or sudo cage remove"
+    local intmux=no raw=no
+    if [ "${1-}" = --raw ]; then # the cage's bytes unchanged, for a file or a program, never a terminal (B10)
+        [ ! -t 1 ] && [ ! -t 2 ] || die "--raw writes the cage's bytes unchanged: send them to a file or a program"
+        raw=yes && shift
+    fi
+    if [ "${1-}" = --tmux ]; then # the run inside cage's own tmux, below, and only there (Codex F7)
+        in_cage_tmux || die "--tmux is cage's own, for the run inside its tmux: sudo cage run -- <command>" \
+            "(ancestors: $(ancestors))"
+        # The outer run's admission, which a kill since revokes (Codex narrow round on 3d07904, HIGH 1).
+        [[ ${2-} =~ ^[0-9a-f]{32}$ ]] || die "--tmux without its admission"
+        [ -e "$STATE/admit/$2" ] || die "a kill came after this run was admitted: run it again"
+        rm -f -- "$STATE/admit/$2"
+        intmux=yes && shift 2
+    fi
+    local orig=("$@") dest="$home/work" project
+    repo='' name=''
+    if [ $# -ge 1 ] && [ "$1" != -- ]; then
+        repo_of "$1"
+        shift
+    elif project=$(state_get project) || die "cannot read $STATE/project"; [ -n "$project" ]; then
+        repo_of "$project"
+    fi
+    [ "${1-}" = -- ] || die "usage: cage run [<repo>] -- <command> [args]"
+    shift
+    [ $# -ge 1 ] || die "no command"
+    if [ -n "$repo" ]; then
+        dest="$home/work/$name"
+        clone "$dest"
+    else
+        as_cage /usr/bin/mkdir -p -m 0700 "$dest" </dev/null
+    fi
+    # A terminal never reaches the cage, since a child left running would keep reading what the human types (critic
+    # F3): on 0 and 1 together it gets a pty of systemd-run's; otherwise a terminal on 0 is replaced by /dev/null, and
+    # one on 1 or 2 by a pipe through cat (N3: output piped to a file keeps its bytes).
+    local pty=(--pipe) in=/dev/stdin
+    [ -t 0 ] && [ -t 1 ] && pty=(--pty)
+    [ "${pty[0]}" = --pipe ] && [ -t 0 ] && in=/dev/null
+    local term=dumb
+    [[ ${TERM-} =~ ^[A-Za-z0-9._+-]{1,64}$ ]] && term=$TERM
+    frozen && die "$slice is frozen: cage thaw first"
+    if [ -n "$t" ]; then rm -rf -- "$t"; fi # exec runs no EXIT trap
+    trap - EXIT
+    # An interactive run shows the cage's output in a private tmux server of the human's, never raw: tmux draws the
+    # pane itself, and with set-clipboard off it "will neither accept the clipboard escape sequence nor attempt to set
+    # the clipboard" (tmux(1)); passthrough, title and rename are off too. The cage user cannot reach that server's
+    # socket. tmux runs as the human, not as root (/sharp-edges on d3d7bc5).
+    if [ "${pty[0]}" = --pty ] && [ "$intmux" = no ]; then
+        local human a args=() who
+        who=$(caller) # tmux runs as whoever asked, root's own run as the recorded human (Codex C3 on a8c5564)
+        if [ "$who" != 0 ]; then human=$(getent passwd "$who" | cut -d: -f1); else human=$(state_get human); fi
+        [ -n "$human" ] || die "no human recorded: sudo cage setup <project> first"
+        for a in "${orig[@]}"; do # tmux ends a command at an argument ending in ";", unless escaped
+            if [[ $a == *';' ]]; then args+=("${a%;}\\;"); else args+=("$a"); fi
+        done
+        [ -x /usr/bin/tmux ] || die "an interactive run needs tmux, which keeps the cage from your clipboard: install it"
+        local tok
+        tok=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        [ -d "$STATE/admit" ] || mkdir -m 0700 -- "$STATE/admit"
+        : >"$STATE/admit/$tok"
+        unlock # the inner run, in tmux, takes the lock itself and its admission only if no kill came between
+        exec runuser -u "$human" -- /usr/bin/tmux -L "cage-$$" -f /dev/null start-server \; \
+            set -s set-clipboard off \; set -g allow-passthrough off \; set -g allow-set-title off \; \
+            set -g allow-rename off \; set -g set-titles off \; set -s escape-time 0 \; set -g status off \; \
+            new-session -- /usr/bin/sudo -n "$SELF" run --tmux "$tok" "${args[@]}"
+    fi
+    # KillMode=process: what the command leaves running (an MCP server, nohup) stays in the slice when it exits, where
+    # freeze and kill reach it, instead of systemd killing it unseen.
+    local unit="cage-run-$$-${EPOCHSECONDS}.service"
+    local u=(systemd-run --quiet --wait --collect --expand-environment=no "${pty[@]}" --unit="$unit" --slice="$slice"
+        -p User="$USER_NAME"
+        -p NoNewPrivileges=yes -p KillMode=process "${PRIVATE[@]}" -p BindPaths="$home" -p ReadWritePaths="$home"
+        -p WorkingDirectory="$dest"
+        --setenv=TERM="$term" --setenv=PATH="$home/.local/bin:/usr/local/bin:/usr/bin" -- /usr/bin/env -- "$@")
+    local rc=0
+    if [ "${pty[0]}" = --pty ]; then
+        "${u[@]}" <&0 9>&- &
+        started $! "$unit"
+        wait $! || rc=$?
+        exit "$rc"
+    fi
+    # Output goes through cat -v, a pipe too: `cage run ... | cat` ends on the human's terminal as surely as a terminal
+    # on 1 does, so escape sequences show as text and none sets the clipboard (Product's B10 on 6cf296e). --raw, never
+    # to a terminal, keeps the bytes for a file or a program.
+    local p fo='' fe=''
+    if [ "$raw" = yes ]; then
+        "${u[@]}" <"$in" 9>&- &
+        p=$!
+    else # the filters start without fd 9, so none holds the lock, and run waits for both (Codex narrow, MED 3, 4)
+        exec 5> >(exec 9>&-; exec cat -v)
+        fo=$!
+        exec 6> >(exec 9>&-; exec cat -v >&2)
+        fe=$!
+        "${u[@]}" <"$in" >&5 2>&6 9>&- &
+        p=$!
+        exec 5>&- 6>&-
+    fi
+    started "$p" "$unit"
+    wait "$p" || rc=$?
+    # The filters end when every writer closes the pipe; a daemon the command left in the slice may hold it for good
+    # (Product's cagetest on f40e3b2: setsid -f never returned). So run waits for them at most 2 s after the command:
+    # by then they wrote what the command wrote, and what a daemon writes later still goes through cat -v.
+    if [ -n "$fo" ]; then
+        local i
+        for ((i = 0; i < 100; i++)); do
+            kill -0 "$fo" 2>/dev/null || kill -0 "$fe" 2>/dev/null || break
+            sleep 0.02
+        done
+    fi
+    exit "$rc"
+}
+
+fetch() {
+    need_root fetch
+    [ $# = 1 ] || die "usage: cage fetch <repo>"
+    cage_entry
+    lock -s
+    repo_of "$1"
+    local src="$home/work/$name"
+    as_cage /usr/bin/test -d "$src/.git" </dev/null || die "no clone $src: cage run $repo -- ... makes it"
+    [ "$(state_get "clones/$name")" = "$repo" ] || die "$src is no clone of $repo (Codex C12)"
+    t=$(mktemp -d /run/cage.XXXXXXXX)
+    trap 'rm -rf -- "$t"' EXIT
+    as_cage "${GIT[@]}" -C "$src" bundle create - --branches </dev/null | head -c $((MAXB + 1)) >"$t/out.bundle" ||
+        die "git bundle of the clone failed (an empty clone has no branch)"
+    [ "$(stat -c %s -- "$t/out.bundle")" -le "$MAXB" ] || die "the clone's bundle is over $MAXB bytes: nothing fetched"
+    chown -- "$huid" "$t/out.bundle" && chmod 0400 "$t/out.bundle" && chmod 0711 "$t" # the human's only (critic F13)
+    runuser -u "$hname" -- git -C "$repo" -c fetch.fsckObjects=true -c transfer.fsckObjects=true -c core.hooksPath=/dev/null \
+        -c maintenance.auto=false -c gc.auto=0 fetch --no-recurse-submodules --no-tags --no-write-fetch-head \
+        "$t/out.bundle" '+refs/heads/*:refs/remotes/cage/*'
+    echo "fetched into $repo as refs/remotes/cage/*: look before you merge or run any of it"
+}
+
+# started waits until systemd-run, pid $1, has unit $2 running or has ended, then lets the lock go: from then on the
+# run's processes are in the slice, where a kill finds them. A unit not started in 60 s ends the run.
+started() {
+    local i m
+    for ((i = 0; i < 3000; i++)); do
+        kill -0 "$1" 2>/dev/null || break
+        m=$(systemctl show -p MainPID --value -- "$2" 2>/dev/null || :)
+        [ -z "$m" ] || [ "$m" = 0 ] || break
+        sleep 0.02
+    done
+    if ((i == 3000)); then kill "$1" 2>/dev/null; die "$2 did not start in 60 s"; fi
+    unlock
+}
+
+# in_cage_tmux is whether this run is the one cage's own tmux started: an ancestor within four is a tmux server of
+# the caller's that cage started, its argv "/usr/bin/tmux -L cage-<pid> ...". On Linux tmux renames only its comm,
+# so the argv is the one cage gave (run 20 and 21 showed a title pattern never matches). Run by hand in a
+# terminal, --tmux would print the cage's output raw.
+in_cage_tmux() {
+    local p=$PPID i who
+    who=$(caller)
+    for ((i = 0; i < 4; i++)); do
+        [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 1
+        local a=()
+        mapfile -d '' -t a <"/proc/$p/cmdline" 2>/dev/null || :
+        if [ "$(stat -c %u -- "/proc/$p")" = "$who" ] && [ "${#a[@]}" -ge 3 ] && [ "${a[0]}" = /usr/bin/tmux ] &&
+            [ "${a[1]}" = -L ] && [[ ${a[2]} =~ ^cage-[0-9]+$ ]]; then
+            return 0
+        fi
+        p=$(awk '{print $4}' "/proc/$p/stat")
+    done
+    return 1
+}
+
+# ancestors names this process's four nearest ancestors, uid and title, for a refused --tmux.
+ancestors() {
+    local p=$PPID i
+    for ((i = 0; i < 4; i++)); do
+        [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || break
+        printf '%s:%s:%s:%s; ' "$p" "$(stat -c %u -- "/proc/$p")" "$(cat -v "/proc/$p/comm")" \
+            "$(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-60 | cat -v)"
+        p=$(awk '{print $4}' "/proc/$p/stat")
+    done
+}
+
+# reset_home deletes everything in the cage's home but the clones in work/ and the login files, as the cage user in its
+# slice: root never follows a path the cage user controls. Each entry goes whole with rm -rf after chmod -R opens it,
+# so a closed directory or a path too long for one call keeps nothing (critic F1, N1). In work/ only a directory with a
+# .git directory stays: a work/CLAUDE.md an agent would read in the next session goes (N9). Then it fails if anything
+# else is left, and writes .gitconfig anew. A failed cleaning leaves $STATE/dirty, and run refuses until a kill cleans.
+reset_home() {
+    # shellcheck disable=SC2016 # expanded by the cage user's bash
+    : >"$STATE/dirty"
+    # shellcheck disable=SC2016 # expanded by the cage user's bash
+    as_cage /usr/bin/bash -c 'set -u -o pipefail; N=$1 E=$2; shift 2; K=("$@"); cd ~ && chmod u+rwx . || exit 1
+        gone() { [ -L "$1" ] || chmod -R u+rwX -- "$1" 2>/dev/null; rm -rf -- "$1"; }
+        # only: each entry of directory $1 goes but those test $2 accepts; $1 a real directory or it goes whole.
+        only() { local e; if [ -L "$1" ] || [ ! -d "$1" ]; then gone "$1"; return; fi; chmod u+rwx -- "$1" || return 1
+            find "$1" -mindepth 1 -maxdepth 1 -print0 | while IFS= read -r -d "" e; do "$2" "$e" || gone "$e" || exit 1; done; }
+        login() { local k; for k in "${K[@]}"; do [ "$1" = "./$k" ] && [ -f "$1" ] && [ ! -L "$1" ] && return 0; done; return 1; }
+        clone() { [ -d "$1" ] && [ ! -L "$1" ] && [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; }
+        top() { local k; [ "$1" = ./work ] && return 0; for k in "${K[@]}"; do [ "$1" = "./${k%/*}" ] && return 0; done; return 1; }
+        only . top || exit 1
+        has() { [ -e "$1" ] || [ -L "$1" ]; } # a dangling link too (Codex C9 on a8c5564)
+        ! has work || only ./work clone || exit 1
+        for k in "${K[@]}"; do ! has "${k%/*}" || only "./${k%/*}" login || exit 1; done
+        left=$(find . -mindepth 1 -maxdepth 2 ! -path "./work/*" -printf "%p\n" | while IFS= read -r p; do
+            top "$p" || login "$p" || echo "${p#./}"; done)
+        [ -z "$left" ] || { echo "left in the home: $left" | cat -v >&2; exit 1; }
+        git config --global user.name "$N" && git config --global user.email "$E"' \
+        cage-reset "$GIT_NAME" "$GIT_EMAIL" "${LOGINS[@]}" </dev/null || die "cleaning $home failed: kill again, or remove"
+    rm -f -- "$STATE/dirty"
+}
+
+# freeze_slice freezes the slice through systemd and through the kernel's freezer on its cgroup: systemd refuses a slice it
+# counts inactive, as when only what a finished run left behind is in it, and the cgroup holds every process below it.
+freeze_slice() {
+    systemctl freeze "$slice" 2>/dev/null || :
+    if [ ! -d "$cg" ]; then # no cgroup is fine only with no process: another cgroup layout must not pass as frozen
+        [ "$(pgrep -c -u "$uid" || :)" = 0 ] || die "$slice has no cgroup at $cg while $USER_NAME runs processes"
+        return 0
+    fi
+    echo 1 >"$cg/cgroup.freeze"
+    local _
+    for _ in $(seq 100); do
+        frozen && return 0
+        sleep 0.01
+    done
+    die "$slice did not freeze"
+}
+
+thaw_slice() {
+    if [ -d "$cg" ]; then echo 0 >"$cg/cgroup.freeze"; fi
+    systemctl thaw "$slice" 2>/dev/null || :
+}
+
+kill_slice() {
+    if [ -d "$cg" ]; then echo 1 >"$cg/cgroup.kill"; fi # every process below, frozen or not, at once
+    thaw_slice
+    systemctl stop "$slice" 2>/dev/null || :
+    local _
+    for _ in $(seq 50); do
+        [ "$(pgrep -c -u "$uid" || :)" = 0 ] && return 0
+        sleep 0.1
+    done
+    die "processes of $USER_NAME survived the kill"
+}
+
+slicecmd() {
+    need_root "$1"
+    if [ "$1" = status ] && [ "${2-}" = --user ]; then
+        echo "$USER_NAME"
+        return 0
+    fi
+    [ $# = 1 ] || die "usage: cage $1"
+    cage_entry
+    case $1 in
+    freeze) freeze_slice ;;
+    thaw) thaw_slice ;;
+    kill) # a run admitted before the kill may start after it: the slice must be empty after the cleaning too (C2)
+        kill_slice # first without the lock: caged work a run or fetch waits on ends (Codex narrow, HIGH 2)
+        lock -x
+        rm -rf -- "$STATE/admit" # admitted interactive runs not yet in tmux do not start (HIGH 1)
+        kill_slice && reset_home
+        [ "$(pgrep -c -u "$uid" || :)" = 0 ] || die "a process of $USER_NAME outlived the kill: sudo cage kill again"
+        ;;
+    status) ;;
+    esac
+    local n linger=no
+    n=$(pgrep -c -u "$uid" || :)
+    [ -e "/var/lib/systemd/linger/$USER_NAME" ] && linger=yes
+    local state=running
+    frozen && state=frozen
+    echo "$slice: $state, $n process(es) of uid $uid, linger $linger"
+}
+
+remove() {
+    need_root remove
+    local yes=no
+    [ $# = 0 ] || { [ $# = 1 ] && [ "$1" = --yes ] && yes=yes; } || die "usage: cage remove [--yes]"
+    if ! getent passwd "$USER_NAME" >/dev/null; then # a remove stopped after userdel runs again (Codex C14)
+        [ -d "$STATE" ] || die "no cage here: nothing to remove"
+        [ "$yes" = yes ] || { echo "nothing removed: cage remove --yes finishes the last remove"; return 0; }
+        remove_files
+        return
+    fi
+    cage_entry
+    local project human b sha
+    project=$(state_get project)
+    human=$(state_get human)
+    if [ -n "$project" ] && [ -n "$human" ] && [ -d "$project/.git" ] && ! frozen &&
+        as_cage /usr/bin/test -d "$home/work/$(basename -- "$project")/.git" </dev/null; then
+        while read -r b sha; do
+            [ "$(runuser -u "$human" -- git -C "$project" rev-parse -q --verify "refs/remotes/cage/$b" 2>/dev/null)" = "$sha" ] ||
+                echo "not fetched: branch $b of the cage's clone (sudo cage fetch $project)"
+        done < <(as_cage "${GIT[@]}" -C "$home/work/$(basename -- "$project")" for-each-ref \
+            --format='%(refname:short) %(objectname)' refs/heads </dev/null)
+    fi
+    echo "removes: user $USER_NAME and its home $home with every clone, $SUDOERS, $POLKIT, its line in ${DENY[*]}"
+    [ "$yes" = yes ] || { echo "nothing removed: cage remove --yes removes it"; return 0; }
+    kill_slice
+    lock -x
+    rm -rf -- "$STATE/admit"
+    kill_slice
+    userdel -r -- "$USER_NAME" 2>/dev/null || userdel -- "$USER_NAME"
+    remove_files
+}
+
+# remove_files takes back what setup wrote but the user: the sudoers rule first, then the polkit rule, the cage's line
+# in each deny file, and the journal last, kept when a deny file was not restored, so remove --yes can run again.
+remove_files() {
+    local gid want
+    want=$(state_get gid)
+    gid=$(getent group "$USER_NAME" | cut -d: -f3 || :)
+    # Only the group setup made: an administrator's own of that name stays (Codex reply, LOW 6).
+    if [ -n "$gid" ] && [ "$gid" = "$want" ]; then groupdel -- "$USER_NAME"; fi
+    rm -f -- "$SUDOERS" "$POLKIT"
+    local how f rest deny ok=yes
+    deny=$(state_get deny)
+    while read -r how f; do
+        [ -n "$how" ] && [ -e "$f" ] || continue
+        local rc=0
+        rest=$(grep -vxF -- "$USER_NAME" "$f") || rc=$? # only the cage's line: an administrator's own stay (Codex C16)
+        [ "$rc" -le 1 ] || { ok=no; continue; } # 1 is no line left; more is an error, and the file stays (Codex LOW 5)
+        if [ "$how" = created ] && [ -z "$rest" ]; then
+            rm -f -- "$f" || ok=no
+        elif [ "$rest" != "$(cat -- "$f")" ]; then
+            { [ -z "$rest" ] || printf '%s\n' "$rest"; } | put "$f" "$(stat -c %a -- "$f")" || ok=no
+        fi
+    done <<<"$deny"
+    [ "$ok" = yes ] || die "a deny file was not restored; $STATE kept: sudo cage remove --yes again"
+    rm -rf -- "$STATE"
+    echo "removed"
+}
+
+case ${1-} in
+setup) shift && setup "$@" ;;
+run) shift && run "$@" ;;
+fetch) shift && fetch "$@" ;;
+freeze | thaw | kill | status) slicecmd "$@" ;;
+remove) shift && remove "$@" ;;
+*) die "usage: cage setup <project> | run [<repo>] -- <cmd> | fetch <repo> | freeze | thaw | kill | status | remove [--yes]" ;;
+esac
