@@ -537,8 +537,9 @@ func TestEachStepIsCheckedBeforeTheNext(t *testing.T) {
 			if gone := errors.Is(err, os.ErrNotExist); gone != c.gone {
 				t.Errorf("the last decoy gone: %v, want %v", gone, c.gone)
 			}
-			if _, err := os.Lstat(filepath.Join(r.cfg.Root, decoyState)); err != nil {
-				t.Errorf("the state went: %v", err)
+			// The state goes with its decoys, so a run again never counts a decoy it took as moved (critic on 5b62ff4).
+			if _, err := os.Lstat(filepath.Join(r.cfg.Root, decoyState)); errors.Is(err, os.ErrNotExist) != c.gone {
+				t.Errorf("the state gone: %v, want %v", err, c.gone)
 			}
 			if slices.ContainsFunc(r.s.cmds, func(c string) bool { return strings.Contains(c, "userdel") }) {
 				t.Errorf("the user went: %q", r.s.cmds)
@@ -906,14 +907,15 @@ func TestADirectoryAtALockIsUnlockedAndALinkIsNamed(t *testing.T) {
 func overSensor(t *testing.T, r *removeHost) {
 	t.Helper()
 	must(t, os.Remove(filepath.Join(r.cfg.Root, rulesDir, "balistid.rules")))
-	r.mkdir(t, "etc/audit/plugins.d", 0o755)
+	r.mkdir(t, "etc/audit/plugins.d", 0o750)
 	r.mkdir(t, "etc/laurel", 0o755)
 	for _, f := range sensorTable[:3] {
 		r.put(t, f.dest, []byte(f.name+"\n"), f.mode)
 	}
-	r.put(t, "etc/audit/plugins.d/af_unix.conf", []byte("active = no\n"), 0o640)
-	r.put(t, madeFile, []byte("dir usr/local/lib/balistid\ndir etc/laurel\ndir etc/audit/rules.d\ndir etc/audit/plugins.d\n"+
-		madeEnabled+"\n"), 0o644)
+	r.put(t, "etc/balistid/other", []byte("the host's\n"), 0o644)
+	r.put(t, augenrulesFiles[0], []byte("-D\n"), 0o640)
+	r.put(t, madeFile, []byte("dir usr/local/lib/balistid\ndir etc/balistid\ndir etc/laurel\ngen "+augenrulesFiles[0]+
+		"\ngen "+augenrulesFiles[1]+"\n"+madeEnabled+"\n"), 0o644)
 }
 
 // Over the sensor the remove takes the sensor's files, disables auditd the sensor enabled, deletes the group Laurel
@@ -926,8 +928,9 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"remove /" + sensorTable[0].dest, "disable auditd.service, which the sensor's install enabled: it stops at the reboot",
-		"delete group balistid-read", "remove /etc/audit/plugins.d if it is empty: an install made it",
-		"kept /etc/audit/plugins.d: it holds what no install of this component made"} {
+		"delete group balistid-read", "remove /etc/balistid if it is empty: an install made it",
+		"kept /etc/balistid: it holds what no install of this component made",
+		"remove /" + augenrulesFiles[0] + ": augenrules wrote it at a boot after the sensor's install"} {
 		if !slices.Contains(got.Lines, want) {
 			t.Errorf("no line %q in %q", want, got.Lines)
 		}
@@ -938,13 +941,15 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 		}
 	}
 	for _, gone := range []string{sensorTable[0].dest, sensorTable[1].dest, sensorTable[2].dest, madeFile, "etc/laurel",
-		rulesDir, "usr/local/lib/balistid"} {
+		"usr/local/lib/balistid", augenrulesFiles[0]} {
 		if _, err := os.Lstat(filepath.Join(r.cfg.Root, gone)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("/%s is still there: %v", gone, err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(r.cfg.Root, "etc/audit/plugins.d/af_unix.conf")); err != nil {
-		t.Errorf("the host's own plugin went: %v", err)
+	for _, stays := range []string{"etc/balistid/other", rulesDir, "etc/audit/plugins.d"} { // the host's, audit's
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, stays)); err != nil {
+			t.Errorf("/%s went: %v", stays, err)
+		}
 	}
 }
 
@@ -985,5 +990,65 @@ func TestADecoyMovedAwayEndsTheRemoveWithACount(t *testing.T) {
 	}
 	if !slices.Contains(r.s.cmds, "/usr/bin/userdel -- balistid-decoy") {
 		t.Errorf("the rest was not removed: %q", r.s.cmds)
+	}
+}
+
+// A run stopped after the decoys went, run again, counts none of them as moved away: the state went with them (critic
+// on 5b62ff4).
+func TestARunAgainAfterTheDecoysWentCountsNoneAway(t *testing.T) {
+	r := newRemoveHost(t)
+	inner, failed := r.cfg.Run, false
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if !failed && slices.Contains(argv, "/"+removeConf) {
+			failed = true
+			return errors.New("exit status 1")
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); err == nil {
+		t.Fatal("the stopped run passed")
+	}
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatalf("run again: %v", err)
+	}
+}
+
+// The directories the installs made go before the made file that names them: a run stopped at the made file has
+// them gone already, never a made file gone with its directories left (critic on 5b62ff4).
+func TestTheMadeDirectoriesGoBeforeTheMadeFile(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	inner := r.cfg.Run
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if slices.Contains(argv, "/"+removeConf) {
+			if b, _ := os.ReadFile(filepath.Join(r.cfg.Root, removeConf)); strings.Contains(string(b), "r /"+madeFile+"\n") {
+				return errors.New("exit status 1")
+			}
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); err == nil {
+		t.Fatal("the stopped run passed")
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, "etc/laurel")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("/etc/laurel is still there: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, madeFile)); err != nil {
+		t.Errorf("the made file went: %v", err)
+	}
+}
+
+// A groupdel that left the group Laurel reads with stops the remove: gone is checked, not assumed.
+func TestTheReadGroupLeftByGroupdelStops(t *testing.T) {
+	r := newRemoveHost(t)
+	inner := r.cfg.LookupGroup
+	r.cfg.LookupGroup = func(name string) (int, error) {
+		if name == readGroup {
+			return 0, nil
+		}
+		return inner(name)
+	}
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "balistid-read is still there") {
+		t.Fatalf("%v", err)
 	}
 }

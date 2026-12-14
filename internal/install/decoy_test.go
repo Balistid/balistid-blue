@@ -898,6 +898,12 @@ func TestDecoysRefuseWithoutOneComponentUnder(t *testing.T) {
 			must(t, h.installDecoys(t, s))
 			overTheSensor(t, h)
 		}, "remove decoy first"},
+		"a recorder's state alone over the sensor": {func(t *testing.T, h *fakeHost, s *fakeSystem) {
+			must(t, h.installDecoys(t, s))
+			overTheSensor(t, h)
+			must(t, os.Remove(filepath.Join(h.cfg.Root, persistRules)))
+			must(t, os.Remove(filepath.Join(h.cfg.Root, lockConf)))
+		}, "the installed state locks or watches the home as over the recorder"},
 	} {
 		h, s := newDecoyHost(t)
 		c.change(t, h, s)

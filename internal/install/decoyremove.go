@@ -87,6 +87,8 @@ type Removal struct {
 	made    []string      // madeFile's lines when no recorder is installed: what the installs made, taken back
 	read    bool          // the group Laurel reads with is there and no recorder is: it goes too
 	away    int           // the state's decoys not at their path, moved or deleted: they stay and the remove fails
+	// generated are augenrules' files the made file says no host had before the sensor, present.
+	generated []string
 }
 
 // readGroup is the group Laurel's file is readable by: the decoys' sysusers.conf makes it, the recorder shares it.
@@ -156,6 +158,10 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 			return r, fmt.Errorf("step decoy %d: %w", d.Number, unnamed(err))
 		}
 	}
+	// The state goes with its decoys: a run stopped after them would count them as moved away (critic on 5b62ff4).
+	if err := host.Remove(decoyState); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return r, fmt.Errorf("step /%s: %w", decoyState, err)
+	}
 	if err := removeFixed(ctx, cfg, host, r.files, r.dirs); err != nil {
 		return r, err
 	}
@@ -179,33 +185,59 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 			return r, fmt.Errorf("step groupdel: %s is still there: %w", readGroup, err)
 		}
 	}
-	// The signers, checked gone, then the installer alone: a run stopped before has the installer to run again.
-	for _, s := range slices.Backward(r.shared) { // sharedFiles lists the installer first, madeFile goes before it
-		if err := removeFixed(ctx, cfg, host, []string{s}, nil); err != nil {
-			return r, err
-		}
+	if err := removeFixed(ctx, cfg, host, r.generated, nil); err != nil { // augenrules' files from the sensor's boots
+		return r, err
 	}
-	for _, d := range deepestFirst(r.made) { // only what the installs made, and only empty: rmdir
-		switch fi, err := host.Lstat(d); {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
-			return r, fmt.Errorf("step /%s: %w", d, err)
-		case !fi.IsDir():
-			return r, fmt.Errorf("step /%s: not a directory", d)
-		}
-		switch err := host.Remove(d); {
-		case err == nil:
-		case errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST):
-			r.Lines = append(r.Lines, "kept /"+d+": it holds what no install of this component made")
-		default:
-			return r, fmt.Errorf("step /%s: %w", d, err)
+	// The signers, checked gone; the directories the installs made but the installer's; then madeFile, which names
+	// them, and the installer alone; its directory last. A run stopped before the installer goes can run again.
+	installerDir := path.Dir(sharedFiles[0])
+	for _, s := range []string{sharedFiles[1], "", madeFile, sharedFiles[0], installerDir} {
+		switch {
+		case s == "":
+			for _, d := range deepestFirst(r.made) {
+				if d != installerDir {
+					if err := r.rmdir(host, d); err != nil {
+						return r, err
+					}
+				}
+			}
+		case s == installerDir:
+			if slices.Contains(deepestFirst(r.made), s) {
+				if err := r.rmdir(host, s); err != nil {
+					return r, err
+				}
+			}
+		case slices.Contains(r.shared, s):
+			if err := removeFixed(ctx, cfg, host, []string{s}, nil); err != nil {
+				return r, err
+			}
 		}
 	}
 	if r.away > 0 {
 		return r, fmt.Errorf("%w: %d of them, moved or deleted, stay", ErrDecoysAway, r.away)
 	}
 	return r, nil
+}
+
+// rmdir removes directory d of the made file only when it is empty; one holding another file stays and is named.
+func (r *Removal) rmdir(host *os.Root, d string) error {
+	switch fi, err := host.Lstat(d); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("step /%s: %w", d, err)
+	case !fi.IsDir():
+		return fmt.Errorf("step /%s: not a directory", d)
+	}
+	switch err := host.Remove(d); {
+	case err == nil:
+		return nil
+	case errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST):
+		r.Lines = append(r.Lines, "kept /"+d+": it holds what no install of this component made")
+		return nil
+	default:
+		return fmt.Errorf("step /%s: %w", d, err)
+	}
 }
 
 // deepestFirst is the directories of made lines, a child before its parent.
@@ -446,6 +478,19 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 		if len(r.made) > 0 {
 			r.shared = append(r.shared, madeFile)
 		}
+		for _, l := range r.made {
+			g, ok := strings.CutPrefix(l, "gen ")
+			if !ok {
+				continue
+			}
+			found, err := rootPresent(cfg, host, g)
+			if err != nil {
+				return err
+			}
+			if found {
+				r.generated = append(r.generated, g)
+			}
+		}
 	}
 	for _, n := range []string{decoyDir, followDir} {
 		if _, err := trustedPath(cfg, host, path.Dir(n)); err != nil {
@@ -636,6 +681,9 @@ func (r *Removal) say() []string {
 	}
 	if r.read {
 		lines = append(lines, "delete group "+readGroup)
+	}
+	for _, g := range r.generated {
+		lines = append(lines, "remove /"+g+": augenrules wrote it at a boot after the sensor's install")
 	}
 	for _, d := range deepestFirst(r.made) {
 		lines = append(lines, "remove /"+d+" if it is empty: an install made it")

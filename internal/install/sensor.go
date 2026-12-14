@@ -27,10 +27,11 @@ var sensorTable = []target{
 	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
 }
 
-// The audit package makes neither rules.d nor plugins.d: on a clean Arch the sensor creates them.
+// The audit package's tmpfiles.d makes rules.d (0755) and plugins.d (0750) at install and at every boot: they are
+// the host's, checked and never made or removed (critic on 5b62ff4).
 var sensorComponent = component{name: "sensor", table: sensorTable, carries: decoyCarried,
-	trusted: []string{"usr/local/lib", "etc/audit"},
-	created: []string{"usr/local/lib/balistid", signersDir, "etc/laurel", rulesDir, "etc/audit/plugins.d"},
+	trusted: []string{"usr/local/lib", "etc/audit", rulesDir, "etc/audit/plugins.d"},
+	created: []string{"usr/local/lib/balistid", signersDir, "etc/laurel"},
 }
 
 // decoyCarried are the decoys' files the sensor's bundle carries: every name of decoyTable the sensor's has not.
@@ -43,6 +44,17 @@ var decoyCarried = func() []string {
 	}
 	return names
 }()
+
+// OverSensor is whether the sensor's rules file lies in rulesDir: the decoys are installed over the sensor.
+func OverSensor(cfg Config) bool {
+	host, err := os.OpenRoot(cfg.Root)
+	if err != nil {
+		return false
+	}
+	defer host.Close() //nolint:errcheck // read-only
+	ok, err := present(host, rulesDir+"/"+sensorRulesName)
+	return ok && err == nil
+}
 
 // decoyRelease is the decoys' signed release in dir: their own bundle where it lies there, else the sensor's, which
 // carries their files under the same signature (ADR 0104). Either is checked whole before anything is used.
@@ -69,6 +81,14 @@ const (
 // madeDirs are the directories a made line may name: those the sensor and the decoy component create.
 var madeDirs = slices.Compact(slices.Sorted(slices.Values(slices.Concat(sensorComponent.created, decoyComponent.created))))
 
+// augenrulesFiles are what augenrules writes at each boot once auditd runs; a host without them before the sensor
+// gets a "gen" line, so the remove takes them (critic on 5b62ff4).
+var augenrulesFiles = []string{"etc/audit/audit.rules", "etc/audit/audit.rules.prev"}
+
+// laurelFiles are the sensor's Laurel configuration: a host's own, which no sensor install wrote, is refused, as the
+// install would replace it and the remove delete it (critic on 5b62ff4).
+var laurelFiles = []string{"etc/audit/plugins.d/laurel.conf", "etc/laurel/config.toml"}
+
 // readMade reads madeFile, root's 0644, every line one the installs write; none when it is absent.
 func readMade(cfg Config, host *os.Root) ([]string, error) {
 	if ok, err := present(host, madeFile); err != nil || !ok {
@@ -80,7 +100,10 @@ func readMade(cfg Config, host *os.Root) ([]string, error) {
 	}
 	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 	for _, l := range lines {
-		if d, ok := strings.CutPrefix(l, "dir "); !(ok && slices.Contains(madeDirs, d)) && l != madeEnabled {
+		d, dir := strings.CutPrefix(l, "dir ")
+		g, gen := strings.CutPrefix(l, "gen ")
+		known := dir && slices.Contains(madeDirs, d) || gen && slices.Contains(augenrulesFiles, g) || l == madeEnabled
+		if !known {
 			return nil, fmt.Errorf("/%s: %+q is no line an install writes", madeFile, l)
 		}
 	}
@@ -158,10 +181,27 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 	if err != nil {
 		return err
 	}
-	if _, err := readMade(cfg, host); err != nil {
+	before, err := readMade(cfg, host)
+	if err != nil {
 		return err
 	}
+	for _, f := range laurelFiles { // a reinstall has the made file: its Laurel files are the sensor's
+		switch ok, err := present(host, f); {
+		case err != nil:
+			return err
+		case ok && before == nil:
+			return fmt.Errorf("/%s is there and no sensor install wrote it: move it away first", f)
+		}
+	}
 	made := madeDirsOf(c.created, absent)
+	for _, g := range augenrulesFiles {
+		switch ok, err := present(host, g); {
+		case err != nil:
+			return err
+		case !ok && before == nil:
+			made = append(made, "gen "+g)
+		}
+	}
 	switch enabled, err := present(host, auditdWants); {
 	case err != nil:
 		return err
@@ -215,9 +255,6 @@ func sensorHostReady(cfg Config, host *os.Root) error {
 		case !errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("cannot stat /%s: %w", m, err)
 		}
-	}
-	if ok, err := present(host, rulesDir); err != nil || !ok { // a clean Arch has no rules.d: no rules to merge
-		return err
 	}
 	names, err := dirNames(cfg, host, rulesDir)
 	if err != nil {

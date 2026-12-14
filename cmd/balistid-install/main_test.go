@@ -92,7 +92,7 @@ func TestDecoyLoadedAsksForARestart(t *testing.T) {
 func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
 	const prefix = "as the home's owner, without root: "
 	const later = "\nand again after making ~/.ssh: the daily test fails until then" // its own line, as a pasted line runs whole
-	got := decoyTraverse("/home/user")
+	got := decoyTraverse("/home/user", false)
 	if got != prefix+"setfacl -m u:balistid-decoy:--x /home/user && { [ ! -d /home/user/.ssh ] || setfacl -m u:balistid-decoy:--x /home/user/.ssh; }"+later {
 		t.Fatalf("%q", got)
 	}
@@ -107,7 +107,7 @@ func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
 			must(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
 		}
 		must(t, os.WriteFile(log, nil, 0o600))
-		cmd := strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home), prefix), later)
+		cmd := strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home, false), prefix), later)
 		run := exec.CommandContext(t.Context(), "/bin/sh", "-c", cmd) //nolint:gosec // the command under test
 		run.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
 		if out, err := run.CombinedOutput(); err != nil {
@@ -128,7 +128,7 @@ func TestDecoyTraverseIsTheOwnersCommand(t *testing.T) {
 	must(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
 	must(t, os.WriteFile(filepath.Join(bin, "fail"), nil, 0o600))
 	must(t, os.WriteFile(log, nil, 0o600))
-	run := exec.CommandContext(t.Context(), "/bin/sh", "-c", strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home), prefix), later)) //nolint:gosec // the command under test
+	run := exec.CommandContext(t.Context(), "/bin/sh", "-c", strings.TrimSuffix(strings.TrimPrefix(decoyTraverse(home, false), prefix), later)) //nolint:gosec // the command under test
 	run.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
 	if err := run.Run(); err == nil {
 		t.Error("a refused home ACL passed")
@@ -309,11 +309,11 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 		{"sensor", home, []string{"sensor", dir, fp}, false,
 			"installed; auditd enabled, nothing started. Next: balistid-install decoy <dir> <user>, then reboot.\n", ""},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", unwatched},
+			decoyDone + "\n" + decoyTraverse("/home/m", false) + "\n", unwatched},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
-			decoyLoaded + "\n" + decoyTraverse("/home/m") + "\n", unwatched},
+			decoyLoaded + "\n" + decoyTraverse("/home/m", false) + "\n", unwatched},
 		{"decoy, no passwd entry", noHome, []string{"decoy", dir, user, fp}, false,
-			decoyDone + "\n" + decoyTraverse("~maint") + "\n", unwatched},
+			decoyDone + "\n" + decoyTraverse("~maint", false) + "\n", unwatched},
 	} {
 		in, calls := fakeInstallers(t, dir, user, fp, c.loaded, nil)
 		want := []string{c.args[0]}
@@ -385,7 +385,7 @@ func TestRunRemovesTheDecoyComponent(t *testing.T) {
 		t.Errorf("plan: exit %d, stdout %q", code, out)
 	}
 	code, out, _ = outputWith(t, cfg, in, []string{"remove", "decoy", "maint", "--yes"}, 0)
-	if code != 0 || out != plan.Lines[0]+"\n"+removeDone(plan)+"\n" ||
+	if code != 0 || out != plan.Lines[0]+"\n"+"removed. "+removeAfter(plan)+"\n" ||
 		!strings.Contains(out, "setfacl -x u:961 /home/m && { [ ! -d /home/m/.ssh ] || setfacl -x u:961 /home/m/.ssh; }") ||
 		!strings.Contains(out, "\nreboot now: ") {
 		t.Errorf("removed: exit %d, stdout %q", code, out)
@@ -403,7 +403,7 @@ func TestRunRemovesTheDecoyComponent(t *testing.T) {
 		out != "nothing of the decoy component is installed\n" {
 		t.Errorf("nothing installed: exit %d, stdout %q", code, out) // no reboot, no ACL, for a run that changed nothing
 	}
-	if gone := removeDone(install.Removal{Home: "/home/m", UID: -1}); !strings.Contains(gone, "getfacl /home/m /home/m/.ssh") {
+	if gone := removeAfter(install.Removal{Home: "/home/m", UID: -1}); !strings.Contains(gone, "getfacl /home/m /home/m/.ssh") {
 		t.Errorf("without the uid: %q", gone)
 	}
 	for _, args := range [][]string{{"remove", "decoy", "maint", "--force"}, {"remove", "recorder", "maint"}, {"remove", "decoy"}} {
@@ -455,5 +455,12 @@ func TestRunSaysDecoysAwayWithoutSuccess(t *testing.T) {
 	if code != 1 || strings.Contains(out, "removed") || !strings.Contains(out, "\nreboot now: ") ||
 		!strings.Contains(errs, "not all removed: decoys are not where the install put them: 1 of them") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+// Over the sensor the advice gives the service the home alone: no rule there needs ~/.ssh (ADR 0104).
+func TestTraverseOverTheSensorIsTheHomeAlone(t *testing.T) {
+	if got := decoyTraverse("/home/u", true); got != "as the home's owner, without root: setfacl -m u:balistid-decoy:--x /home/u" {
+		t.Errorf("%q", got)
 	}
 }
