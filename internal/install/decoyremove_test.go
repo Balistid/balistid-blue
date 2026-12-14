@@ -1121,3 +1121,34 @@ func TestAStopAtTheInstallerKeepsItsDirectoryKnown(t *testing.T) {
 		t.Errorf("the installer's directory stayed: %v", err)
 	}
 }
+
+// A remove over the sensor stopped after the installer went: a second remove, run from the download's copy of the
+// installer, finishes it, taking the made file and the installer's directory (Codex reply round on 4c0fa0b, new MED 2).
+func TestAStopAfterTheInstallerAnotherRemoveFinishes(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	inner, failed := r.cfg.Run, false
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if !failed && slices.Contains(argv, "/"+removeConf) {
+			if b, _ := os.ReadFile(filepath.Join(r.cfg.Root, removeConf)); strings.Contains(string(b), "r /"+madeFile+"\n") {
+				failed = true
+				return errors.New("exit status 1")
+			}
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "run the downloaded balistid-install remove decoy") {
+		t.Fatalf("the stopped run: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, sharedFiles[0])); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the installer is still there: %v", err)
+	}
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatalf("run again: %v", err)
+	}
+	for _, gone := range []string{madeFile, path.Dir(sharedFiles[0])} {
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, gone)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("/%s stayed: %v", gone, err)
+		}
+	}
+}
