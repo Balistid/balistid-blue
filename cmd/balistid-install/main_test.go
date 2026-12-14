@@ -17,7 +17,7 @@ import (
 	"github.com/Balistid/balistid-blue/internal/install"
 )
 
-// Anything but the three subcommands with their arguments is a usage error, and recorder and decoy refuse
+// Anything but the four subcommands with their arguments is a usage error, and recorder, sensor and decoy refuse
 // without root before they read anything; no case here reaches the host.
 func TestRunRefusesUsageAndAnUnprivilegedInstall(t *testing.T) {
 	dir := t.TempDir()
@@ -36,6 +36,9 @@ func TestRunRefusesUsageAndAnUnprivilegedInstall(t *testing.T) {
 		"recorder, extra words": {[]string{"recorder", dir, "SHA256:x", "more"}, 2},
 		"recorder not as root":  {[]string{"recorder", dir}, 1},
 		"judge is gone":         {[]string{"judge", dir}, 2},
+		"sensor without dir":    {[]string{"sensor"}, 2},
+		"sensor, extra words":   {[]string{"sensor", dir, "SHA256:x", "more"}, 2},
+		"sensor not as root":    {[]string{"sensor", dir}, 1},
 		"decoy without user":    {[]string{"decoy", dir}, 2},
 		"decoy, extra words":    {[]string{"decoy", dir, "maint", "SHA256:x", "more"}, 2},
 		"decoy not as root":     {[]string{"decoy", dir, "maint"}, 1},
@@ -169,7 +172,7 @@ func TestInstallsRefuseWithoutRootSayingSo(t *testing.T) {
 	dir := t.TempDir()
 	for _, euid := range []int{1000, 1, -1} {
 		for _, args := range [][]string{{"decoy", dir, "maint"}, {"decoy", dir, "maint", "SHA256:x"},
-			{"recorder", dir}, {"recorder", dir, "SHA256:x"}} {
+			{"recorder", dir}, {"recorder", dir, "SHA256:x"}, {"sensor", dir}, {"sensor", dir, "SHA256:x"}} {
 			want := "balistid-install: " + args[0] + " installs as root only\n"
 			if code, out, errs := output(t, args, euid); code != 1 || out != "" || errs != want {
 				t.Errorf("euid %d, %q: exit %d, stdout %q, stderr %q", euid, args, code, out, errs)
@@ -190,8 +193,8 @@ func TestRunUsesTheInstallPackage(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	for name, pair := range map[string][2]any{
 		"check": {hostInstallers.check, install.Check}, "recorder": {hostInstallers.recorder, install.Recorder},
-		"decoy": {hostInstallers.decoy, install.Decoy}, "cage": {hostInstallers.cage, install.Cage},
-		"unCage": {hostInstallers.unCage, install.RemoveCage},
+		"decoy": {hostInstallers.decoy, install.Decoy}, "sensor": {hostInstallers.sensor, install.Sensor},
+		"cage": {hostInstallers.cage, install.Cage}, "unCage": {hostInstallers.unCage, install.RemoveCage},
 	} {
 		if pair[0] == nil || ptr(pair[0]) != ptr(pair[1]) {
 			t.Errorf("%s is not install's", name)
@@ -253,6 +256,10 @@ func fakeInstallers(t *testing.T, dir, user, fp string, loaded bool, err error) 
 			got(ctx, cfg, "recorder", d, f)
 			return err
 		},
+		sensor: func(ctx context.Context, cfg install.Config, d, f string) error {
+			got(ctx, cfg, "sensor", d, f)
+			return err
+		},
 		decoy: func(ctx context.Context, cfg install.Config, d, u, f string) (bool, error) {
 			got(ctx, cfg, "decoy", d, u, f)
 			if err == nil {
@@ -298,6 +305,8 @@ func TestRunPrintsEachOutcome(t *testing.T) {
 		{"recorder", home, []string{"recorder", dir, fp}, false,
 			"installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.\n",
 			"balistid-install: " + install.RecorderNotice + "\n"},
+		{"sensor", home, []string{"sensor", dir, fp}, false,
+			"installed; auditd enabled, nothing started. Next: balistid-install decoy <dir> <user>, then reboot.\n", ""},
 		{"decoy, rules written", home, []string{"decoy", dir, user, fp}, false,
 			decoyDone + "\n" + decoyTraverse("/home/m") + "\n", unwatched},
 		{"decoy, rules loaded", home, []string{"decoy", dir, user, fp}, true,
