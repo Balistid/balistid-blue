@@ -26,6 +26,9 @@ func TestDefaultConfigIsTheHosts(t *testing.T) {
 		got.LookupAccount == nil || got.BootTime == nil {
 		t.Fatal("a host command is missing")
 	}
+	if got.ImmutableBit == nil || reflect.ValueOf(got.ImmutableBit).Pointer() != reflect.ValueOf(decoy.ImmutableBit).Pointer() {
+		t.Error("the remove's immutable bit is not decoy.ImmutableBit")
+	}
 	if got.Immutable == nil || reflect.ValueOf(got.Immutable).Pointer() != reflect.ValueOf(decoy.Immutable).Pointer() {
 		t.Fatal("the locks are not checked by statx")
 	}

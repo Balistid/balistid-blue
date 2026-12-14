@@ -203,13 +203,12 @@ func (r *Removal) planAccount(cfg Config) error {
 	switch {
 	case err == nil:
 		r.UID = uid
-		return nil
 	case !absentUser(err):
 		return fmt.Errorf("cannot tell whether user %s exists: %w", decoyGroup, err)
 	}
-	switch _, err := cfg.LookupGroup(decoyGroup); {
+	switch _, err := cfg.LookupGroup(decoyGroup); { // asked with the user too: groupdel may follow userdel
 	case err == nil:
-		r.group = true
+		r.group = r.UID < 0
 	case !absentGroup(err):
 		return fmt.Errorf("cannot tell whether group %s exists: %w", decoyGroup, err)
 	}
@@ -276,10 +275,14 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 			return fmt.Errorf("lock ~/%s: %w", name, unnamed(err))
 		}
 		// Only a file that holds the bit now is unlocked: a file put at the path after the locked one moved holds
-		// none, and taking nothing off it would read as done (Codex on 79522ea). statx, nothing is opened.
-		if held, err := cfg.Immutable(filepath.Join(cfg.Root, l)); err == nil && held {
+		// none, and taking nothing off it would read as done (Codex on 79522ea). The bit alone, as tmpfiles sets it on
+		// a file with a second name too (Codex on 4ee3cd9); statx, nothing is opened; not telling refuses.
+		switch held, err := cfg.ImmutableBit(filepath.Join(cfg.Root, l)); {
+		case err != nil:
+			return fmt.Errorf("lock ~/%s: %w", name, err)
+		case held:
 			r.locks = append(r.locks, l)
-		} else {
+		default:
 			r.unheld = append(r.unheld, name)
 		}
 	}
@@ -419,7 +422,7 @@ func (r *Removal) unlock(ctx context.Context, cfg Config, host *os.Root) error {
 		return fmt.Errorf("step unlock: /%s is still there after tmpfiles: %w", lockConf, errors.Join(err, errNotGone))
 	}
 	for _, l := range r.locks {
-		if held, err := cfg.Immutable(filepath.Join(cfg.Root, l)); err != nil || held {
+		if held, err := cfg.ImmutableBit(filepath.Join(cfg.Root, l)); err != nil || held {
 			return fmt.Errorf("step unlock ~/%s: still immutable after tmpfiles, so nothing more is removed: %w",
 				strings.TrimPrefix(l, r.acct.Home+"/"), errors.Join(err, errNotGone))
 		}
@@ -494,6 +497,8 @@ func runConf(ctx context.Context, cfg Config, host *os.Root, name, text string, 
 	return err
 }
 
+const noStateLine = "no installed state: decoys a stopped first install drew, if any, are not known and stay in the home"
+
 // say is the plan for root: what goes and what stays; the decoys by count only.
 func (r *Removal) say() []string {
 	var lines []string
@@ -528,14 +533,18 @@ func (r *Removal) say() []string {
 		lines = append(lines, "remove /"+s+", left by a run that stopped")
 	}
 	if r.Nothing = len(lines) == 0; r.Nothing {
-		return []string{"nothing of the decoy component is installed"}
+		lines = []string{"nothing of the decoy component is installed"}
+		if r.noState { // a stopped first install may have left decoys no state names (Codex on 4ee3cd9, F7)
+			lines = append(lines, noStateLine)
+		}
+		return lines
 	}
 	for _, u := range r.unheld { // the state records a lock's path only: lsattr finds where the locked file went
 		lines = append(lines, "~/"+u+" holds no lock now, so it is not counted as unlocked: if you moved the locked file, "+
-			"find it with lsattr -R ~ 2>/dev/null | grep -- '----i' and as root: chattr -i <that file>")
+			"find it with lsattr -aR ~ 2>/dev/null | grep -- '----i' and as root: chattr -i <that file>")
 	}
 	if r.noState {
-		lines = append(lines, "no installed state: decoys a stopped first install drew, if any, are not known and stay in the home")
+		lines = append(lines, noStateLine)
 	}
 	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
 		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")

@@ -1081,6 +1081,20 @@ func Immutable(path string) (bool, error) {
 	return lockedIn(st.Mode, st.Nlink, st.Attributes_mask, st.Attributes)
 }
 
+// ImmutableBit is whether path, a regular file not followed if a link, has the immutable bit, whatever its link count:
+// the remove asks it, as tmpfiles sets the bit by path at boot also on a startup file the user gave a second name, and
+// that bit must come off too (Codex on 4ee3cd9, F1). Immutable is the stricter question of a held lock.
+func ImmutableBit(path string) (bool, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &st); err != nil {
+		return false, fmt.Errorf("decoy: statx: %w", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return false, fmt.Errorf("decoy: not a regular file (mode %#o)", st.Mode&unix.S_IFMT)
+	}
+	return immutableIn(st.Attributes_mask, st.Attributes)
+}
+
 // lockedIn is a held lock: a regular file with one link and the immutable bit (Codex on #368, H1). tmpfiles sets the
 // bit on whatever the path names at boot; a directory or a second link the user put there is no locked startup file.
 func lockedIn(mode uint16, nlink uint32, mask, attributes uint64) (bool, error) {

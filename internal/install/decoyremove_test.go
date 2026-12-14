@@ -33,6 +33,7 @@ type removeHost struct {
 	confs      []string // each conf tmpfiles read, as written
 	userGone   bool     // userdel ran: the service's user is gone, its group as groupStays says
 	nssDown    bool     // every lookup fails with an error that is not passwd's or group's "unknown"
+	groupDown  bool     // group lookups alone fail so
 }
 
 var removeStartup = map[string]string{".bashrc": "alias ll='ls -l'\n", ".zshrc": "setopt nobeep\n"}
@@ -63,6 +64,7 @@ func adoptRemoveHost(t *testing.T, h *fakeHost, s *fakeSystem) *removeHost {
 		r.held[path.Join(fakeHome, name)] = true
 	}
 	h.cfg.Immutable = func(p string) (bool, error) { return r.held[strings.TrimPrefix(p, h.cfg.Root)], nil }
+	h.cfg.ImmutableBit = h.cfg.Immutable
 	install := h.cfg.Run
 	h.cfg.Run = func(ctx context.Context, argv []string) error {
 		if path.Base(argv[0]) == s.failCmd {
@@ -98,7 +100,7 @@ func adoptRemoveHost(t *testing.T, h *fakeHost, s *fakeSystem) *removeHost {
 	h.cfg.LookupGroup = func(name string) (int, error) {
 		gid, err := lookupGroup(name)
 		switch {
-		case r.nssDown:
+		case r.nssDown || r.groupDown:
 			return 0, errors.New("look up " + name + ": nss: connection refused")
 		case err != nil:
 			return 0, fmt.Errorf("look up %s: %w", name, user.UnknownGroupError(name))
@@ -225,7 +227,7 @@ func TestRemoveTakesWhatTheInstallMadeAndNothingElse(t *testing.T) {
 		t.Errorf("uid %d, log %q", got.UID, r.s.logs)
 	}
 	again, err := r.remove(t, true) // nothing left: a second run changes nothing and says so
-	if err != nil || len(r.s.cmds) != 0 || !again.Nothing || !slices.Equal(again.Lines, []string{"nothing of the decoy component is installed"}) {
+	if err != nil || len(r.s.cmds) != 0 || !again.Nothing || !slices.Equal(again.Lines, []string{"nothing of the decoy component is installed", noStateLine}) {
 		t.Fatalf("again: %v, %q, %q", err, r.s.cmds, again.Lines)
 	}
 }
@@ -473,8 +475,8 @@ func TestEachStepIsCheckedBeforeTheNext(t *testing.T) {
 			"balistid-lock.conf is still there after tmpfiles", false},
 		"a lock cannot be told after tmpfiles": {func(t *testing.T, r *removeHost, _ decoy.State) {
 			asked := map[string]bool{} // the plan's statx answers, the check after tmpfiles fails
-			inner := r.cfg.Immutable
-			r.cfg.Immutable = func(p string) (bool, error) {
+			inner := r.cfg.ImmutableBit
+			r.cfg.ImmutableBit = func(p string) (bool, error) {
 				if asked[p] {
 					return false, errors.New("statx")
 				}
@@ -817,8 +819,47 @@ func TestAnUnheldLockIsNamedNotCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(got.Lines, func(l string) bool {
-		return strings.HasPrefix(l, "~/.zshrc holds no lock now") && strings.Contains(l, "lsattr -R ~")
+		return strings.HasPrefix(l, "~/.zshrc holds no lock now") && strings.Contains(l, "lsattr -aR ~")
 	}) || slices.Contains(got.Lines, "unlock ~/.zshrc, its content kept") || strings.Contains(r.confs[0], ".zshrc") {
 		t.Fatalf("plan %q, unlock conf %q", got.Lines, r.confs[0])
+	}
+}
+
+// tmpfiles sets +i by path at boot also on a startup file the user gave a second name: the remove takes that bit off
+// and checks it off, where the held-lock question (one link) would call it no lock and leave it (Codex on 4ee3cd9, F1).
+func TestALockWithASecondNameIsUnlocked(t *testing.T) {
+	r := newRemoveHost(t)
+	p := filepath.Join(r.cfg.Root, fakeHome, ".bashrc")
+	must(t, os.Link(p, p+".bak"))
+	r.cfg.Immutable = func(string) (bool, error) { return false, errors.New("decoy: 2 links") }
+	got, err := r.remove(t, true)
+	if err != nil || !slices.Contains(got.Lines, "unlock ~/.bashrc, its content kept") || r.held[path.Join(fakeHome, ".bashrc")] {
+		t.Fatalf("%v, plan %q, still held %v", err, got.Lines, r.held[path.Join(fakeHome, ".bashrc")])
+	}
+}
+
+// Without a state and with the user there, a failing group lookup still refuses before any change (Codex on 4ee3cd9,
+// F2): groupdel would follow userdel.
+func TestAFailingGroupLookupRefusesWithTheUserThere(t *testing.T) {
+	r := newRemoveHost(t)
+	must(t, os.Remove(filepath.Join(r.cfg.Root, decoyState)))
+	must(t, os.Remove(filepath.Join(r.cfg.Root, lockConf)))
+	r.groupDown = true
+	before := snapshot(t, r.cfg.Root)
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "cannot tell whether group") ||
+		len(r.s.cmds) != 0 || !maps.Equal(snapshot(t, r.cfg.Root), before) {
+		t.Fatalf("%v, commands %q", err, r.s.cmds)
+	}
+}
+
+// With nothing installed and no state, the plan still says decoys of a stopped first install stay (Codex on 4ee3cd9, F7).
+func TestNothingInstalledStillSaysUnknownDecoysStay(t *testing.T) {
+	r := newRemoveHost(t)
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.remove(t, false)
+	if err != nil || !got.Nothing || !slices.Contains(got.Lines, noStateLine) {
+		t.Fatalf("%v, plan %q", err, got.Lines)
 	}
 }
