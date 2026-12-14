@@ -75,6 +75,9 @@ func decoyRelease(ctx context.Context, cfg Config, host *os.Root, dir, fingerpri
 const (
 	madeFile    = "usr/local/lib/balistid/made"
 	madeEnabled = "enabled auditd.service"
+	// madeSensor is the line every sensor install records before its first write, so a reinstall knows the Laurel
+	// files there are its own even when it made nothing else (/code-review on 6c48cdd).
+	madeSensor  = "installed sensor"
 	auditdWants = "etc/systemd/system/multi-user.target.wants/auditd.service"
 )
 
@@ -102,7 +105,8 @@ func readMade(cfg Config, host *os.Root) ([]string, error) {
 	for _, l := range lines {
 		d, dir := strings.CutPrefix(l, "dir ")
 		g, gen := strings.CutPrefix(l, "gen ")
-		known := dir && slices.Contains(madeDirs, d) || gen && slices.Contains(augenrulesFiles, g) || l == madeEnabled
+		known := dir && slices.Contains(madeDirs, d) || gen && slices.Contains(augenrulesFiles, g) || l == madeEnabled ||
+			l == madeSensor
 		if !known {
 			return nil, fmt.Errorf("/%s: %+q is no line an install writes", madeFile, l)
 		}
@@ -185,20 +189,21 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 	if err != nil {
 		return err
 	}
-	for _, f := range laurelFiles { // a reinstall has the made file: its Laurel files are the sensor's
+	again := slices.Contains(before, madeSensor) // a sensor install ran here: its Laurel files are its own
+	for _, f := range laurelFiles {
 		switch ok, err := present(host, f); {
 		case err != nil:
 			return err
-		case ok && before == nil:
+		case ok && !again:
 			return fmt.Errorf("/%s is there and no sensor install wrote it: move it away first", f)
 		}
 	}
-	made := madeDirsOf(c.created, absent)
+	made := append([]string{madeSensor}, madeDirsOf(c.created, absent)...)
 	for _, g := range augenrulesFiles {
 		switch ok, err := present(host, g); {
 		case err != nil:
 			return err
-		case !ok && before == nil:
+		case !ok && !again:
 			made = append(made, "gen "+g)
 		}
 	}

@@ -766,3 +766,20 @@ func TestADecoyRuleRemovedRings(t *testing.T) {
 		}
 	}
 }
+
+// A second decoy rule removed inside the window is held and sent when the window ends, as every window's count is.
+func TestASecondDecoyRuleRemovedIsCounted(t *testing.T) {
+	u := newUnit(t)
+	line := `{"ID":"1796561395.912:546","CONFIG_CHANGE":[{"auid":1000,"ses":"2op=remove_rule","path":"/h/.aws/x","key":"` +
+		auditKey + `","list":4,"res":1}],"SYSCALL":{"syscall":"rename","exe":"/usr/bin/mv","success":"yes"}}`
+	u.record(t, line)
+	u.record(t, line)
+	if got := u.out.take(); !same(got, []string{"decoy rule removed"}) {
+		t.Fatalf("got %q", got)
+	}
+	u.clock.add(wantSpacing)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"decoy rule removed 1 more time"}) {
+		t.Fatalf("window's end: got %q", got)
+	}
+}
