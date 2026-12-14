@@ -16,8 +16,10 @@ that gets no byte at all, which holds on a host that records every exec, and onl
 
 ## Decision
 
-1. Every 15 minutes on the monotonic clock (`BeatEvery`), measured from the last test's or check's start, the service
-   runs the daily test's checks: the same probe, nonce, proofs and causes. A suspend counts no time towards the next
+1. A drawn 10 to 20 minutes (`BeatEvery` 15, `Jitter` from crypto/rand, anew at each start) on the monotonic clock
+   after the last test's or check's start, the service runs the daily test's checks: the same probe, nonce, proofs and
+   causes. The daily test too falls at a draw within 15 minutes of 11:00 UTC, so a process that swaps a tree between
+   checks cannot know when to put it back (defence in depth; the attack is out of T43's model, 2026-12-14). A suspend counts no time towards the next
    check (Go's monotonic clock is CLOCK_MONOTONIC): it comes at most a beat of awake time after resume. The daily test
    keeps its hour and goes first; a check running at 11:00 puts it off until the check ends (at most the 60 s wait).
 2. A check that passes sends nothing and writes one journal line at Info, its result. Its start and proofs are Debug,

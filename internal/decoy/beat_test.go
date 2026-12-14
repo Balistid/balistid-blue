@@ -15,6 +15,7 @@ const beat = 15 * time.Minute
 func TestAnyPositiveBeatRunsACheck(t *testing.T) {
 	u := beatUnit(t)
 	u.s.c.Beat = time.Nanosecond
+	u.s.beatGap = u.s.drawBeat()
 	u.clock.add(time.Second)
 	u.s.tick(t.Context())
 	if u.s.test == nil || !u.s.test.beat {
@@ -373,5 +374,105 @@ func TestAFailedSendFreesOnlyItsOwnMessage(t *testing.T) {
 	fail(1)
 	if n := len(u.s.waiting()); n != before {
 		t.Fatalf("%d messages waiting, %d before: the same failure queued again", n, before)
+	}
+}
+
+// With Jitter the gap to the next check is drawn in [2/3, 4/3) of the beat, 10 to 20 minutes, anew at each start, and
+// the daily test falls within dailySpread of 11:00, never at or before the time it is drawn from, so a process that
+// times its swaps between checks cannot know when one comes (Codex on a3dceda, H1; defence in depth, T43).
+func TestJitterDrawsTheBeatAndTheDailyTime(t *testing.T) {
+	u := beatUnit(t)
+	for _, c := range []struct {
+		draw time.Duration
+		gap  time.Duration
+	}{{0, 10 * time.Minute}, {10*time.Minute - 1, 20*time.Minute - 1}} {
+		u.s.c.Jitter = func(max time.Duration) time.Duration { return min(c.draw, max-1) }
+		if got := u.s.drawBeat(); got != c.gap {
+			t.Errorf("draw %v: gap %v, want %v", c.draw, got, c.gap)
+		}
+	}
+	for label, c := range map[string]struct {
+		from time.Time
+		draw time.Duration
+		want time.Time
+	}{
+		"early in the spread":        {at(1, 9, 0, 0), 0, at(1, 10, 45, 0)},
+		"late in the spread":         {at(1, 9, 0, 0), 30*time.Minute - 1, at(1, 11, 15, 0).Add(-1)},
+		"from an early test, today":  {at(1, 10, 45, 0), 30*time.Minute - 1, at(2, 11, 15, 0).Add(-1)},
+		"from a late test, tomorrow": {at(1, 11, 15, 0), 0, at(2, 10, 45, 0)},
+	} {
+		u.s.c.Jitter = func(time.Duration) time.Duration { return c.draw }
+		if got := u.s.nextDaily(c.from); !got.Equal(c.want) || !got.After(c.from) {
+			t.Errorf("%s: %v, want %v", label, got, c.want)
+		}
+	}
+	u.s.c.Jitter = Jitter
+	gaps := map[time.Duration]bool{}
+	for range 200 {
+		g := u.s.drawBeat()
+		if g < 10*time.Minute || g >= 20*time.Minute {
+			t.Fatalf("a beat of %v", g)
+		}
+		gaps[g] = true
+	}
+	if len(gaps) < 150 || Jitter(0) != 0 || Jitter(-1) != 0 {
+		t.Fatalf("crypto/rand gave %d distinct gaps of 200", len(gaps))
+	}
+}
+
+// A test started anew draws the next gap: the schedule changes at every start.
+func TestEachStartDrawsTheNextGap(t *testing.T) {
+	u := beatUnit(t)
+	draws := []time.Duration{time.Minute, 2 * time.Minute}
+	u.s.c.Jitter = func(time.Duration) time.Duration { d := draws[0]; draws = draws[1:]; return d }
+	u.clock.add(beat)
+	u.tick(t)
+	if u.s.beatGap != 10*time.Minute+time.Minute {
+		t.Fatalf("after the first start: %v", u.s.beatGap)
+	}
+	u.runTest(t)
+	u.clock.add(11 * time.Minute)
+	u.tick(t)
+	if u.s.beatGap != 10*time.Minute+2*time.Minute || u.s.test == nil {
+		t.Fatalf("after the second start: %v, running %v", u.s.beatGap, u.s.test != nil)
+	}
+}
+
+// The daily time is drawn once per test: from a test early in the spread the next one may lie a day and twice the spread
+// ahead, which is no clock set back, so ticks do not draw again; a clock set back farther does (found by a mutant).
+func TestTheDailyTimeIsDrawnOncePerTest(t *testing.T) {
+	u := beatUnit(t)
+	u.s.c.Beat = 0
+	var maxes []time.Duration
+	u.s.c.Jitter = func(max time.Duration) time.Duration { maxes = append(maxes, max); return max - 1 }
+	u.clock.set(at(1, 10, 45, 0))
+	u.s.next = u.s.c.Now() // a test early in the spread is due
+	u.tick(t)
+	u.runTest(t)
+	want := at(2, 11, 15, 0).Add(-1)
+	for range 3 {
+		u.clock.add(time.Minute)
+		u.tick(t)
+	}
+	if !u.s.next.Equal(want) || !slices.Equal(maxes, []time.Duration{2 * dailySpread}) {
+		t.Fatalf("next %v, want %v; draws of %v", u.s.next, want, maxes)
+	}
+	u.clock.set(at(1, 10, 44, 0)) // back just past a day and twice the spread before the next test: a clock set back
+	u.tick(t)
+	if len(maxes) != 2 {
+		t.Fatalf("a clock set back past the farthest draw: %d draws", len(maxes))
+	}
+	maxes = maxes[:1]
+	u.clock.set(at(0, 9, 0, 0)) // set back a day and more
+	u.tick(t)
+	if len(maxes) != 2 || !u.s.next.Equal(at(0, 11, 15, 0).Add(-1)) {
+		t.Fatalf("after the clock went back: next %v, %d draws", u.s.next, len(maxes))
+	}
+}
+
+// The window that counts the SSH tools' key reads keeps its label: the cursor holds what it owes by it.
+func TestTheSSHToolsWindowKeepsItsLabel(t *testing.T) {
+	if u := beatUnit(t); u.s.keyTools.label != persistLabel+"key-read-ssh" {
+		t.Fatalf("label %q", u.s.keyTools.label)
 	}
 }
