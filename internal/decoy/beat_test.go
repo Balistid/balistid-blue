@@ -377,10 +377,11 @@ func TestAFailedSendFreesOnlyItsOwnMessage(t *testing.T) {
 	}
 }
 
-// With Jitter the gap to the next check is drawn in [2/3, 4/3) of the beat, 10 to 20 minutes, anew at each start, and
-// the daily test falls within dailySpread of 11:00, never at or before the time it is drawn from, so a process that
-// times its swaps between checks cannot know when one comes (Codex on a3dceda, H1; defence in depth, T43).
-func TestJitterDrawsTheBeatAndTheDailyTime(t *testing.T) {
+// With Jitter the gap to the next check is drawn in [2/3, 4/3) of the beat, 10 to 20 minutes, anew at each start, so a
+// process that times its swaps between checks cannot know when one comes (Codex on a3dceda, H1; defence in depth, T43).
+// The daily test keeps 11:00 UTC: a drawn daily time skipped a day's report at a start inside its window (Codex on
+// 69fa3c0), and a check between two daily tests already comes at a time no process can know.
+func TestJitterDrawsTheBeatNotTheDailyTime(t *testing.T) {
 	u := beatUnit(t)
 	for _, c := range []struct {
 		draw time.Duration
@@ -391,20 +392,10 @@ func TestJitterDrawsTheBeatAndTheDailyTime(t *testing.T) {
 			t.Errorf("draw %v: gap %v, want %v", c.draw, got, c.gap)
 		}
 	}
-	for label, c := range map[string]struct {
-		from time.Time
-		draw time.Duration
-		want time.Time
-	}{
-		"early in the spread":        {at(1, 9, 0, 0), 0, at(1, 10, 45, 0)},
-		"late in the spread":         {at(1, 9, 0, 0), 30*time.Minute - 1, at(1, 11, 15, 0).Add(-1)},
-		"from an early test, today":  {at(1, 10, 45, 0), 30*time.Minute - 1, at(2, 11, 15, 0).Add(-1)},
-		"from a late test, tomorrow": {at(1, 11, 15, 0), 0, at(2, 10, 45, 0)},
-	} {
-		u.s.c.Jitter = func(time.Duration) time.Duration { return c.draw }
-		if got := u.s.nextDaily(c.from); !got.Equal(c.want) || !got.After(c.from) {
-			t.Errorf("%s: %v, want %v", label, got, c.want)
-		}
+	u.s.c.Jitter = func(max time.Duration) time.Duration { return max - 1 }
+	u.clock.set(at(1, 10, 50, 0)) // a start inside what was the drawn window still gets today's report at 11:00
+	if s := newService(u.s.c); !s.next.Equal(at(1, 11, 0, 0)) {
+		t.Fatalf("next daily test %v", s.next)
 	}
 	u.s.c.Jitter = Jitter
 	gaps := map[time.Duration]bool{}
@@ -438,35 +429,23 @@ func TestEachStartDrawsTheNextGap(t *testing.T) {
 	}
 }
 
-// The daily time is drawn once per test: from a test early in the spread the next one may lie a day and twice the spread
-// ahead, which is no clock set back, so ticks do not draw again; a clock set back farther does (found by a mutant).
-func TestTheDailyTimeIsDrawnOncePerTest(t *testing.T) {
+// With the longest draw a check still comes within 4/3 of the beat after the last, the bound ADR 0102 states.
+func TestTheLongestDrawStillChecksWithinItsBound(t *testing.T) {
 	u := beatUnit(t)
-	u.s.c.Beat = 0
-	var maxes []time.Duration
-	u.s.c.Jitter = func(max time.Duration) time.Duration { maxes = append(maxes, max); return max - 1 }
-	u.clock.set(at(1, 10, 45, 0))
-	u.s.next = u.s.c.Now() // a test early in the spread is due
+	u.s.c.Jitter = func(max time.Duration) time.Duration { return max - 1 }
+	u.clock.add(beat)
 	u.tick(t)
 	u.runTest(t)
-	want := at(2, 11, 15, 0).Add(-1)
-	for range 3 {
-		u.clock.add(time.Minute)
-		u.tick(t)
-	}
-	if !u.s.next.Equal(want) || !slices.Equal(maxes, []time.Duration{2 * dailySpread}) {
-		t.Fatalf("next %v, want %v; draws of %v", u.s.next, want, maxes)
-	}
-	u.clock.set(at(1, 10, 44, 0)) // back just past a day and twice the spread before the next test: a clock set back
+	last := u.s.lastTest
+	u.clock.set(last.Add(beat*4/3 - 2))
 	u.tick(t)
-	if len(maxes) != 2 {
-		t.Fatalf("a clock set back past the farthest draw: %d draws", len(maxes))
+	if u.s.test != nil {
+		t.Fatal("a check before the drawn gap")
 	}
-	maxes = maxes[:1]
-	u.clock.set(at(0, 9, 0, 0)) // set back a day and more
+	u.clock.set(last.Add(beat * 4 / 3))
 	u.tick(t)
-	if len(maxes) != 2 || !u.s.next.Equal(at(0, 11, 15, 0).Add(-1)) {
-		t.Fatalf("after the clock went back: next %v, %d draws", u.s.next, len(maxes))
+	if u.s.test == nil {
+		t.Fatal("no check within 4/3 of the beat")
 	}
 }
 
