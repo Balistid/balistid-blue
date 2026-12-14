@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-11 by claude/opus-5.5 (alerts leave beside the reader, loudest first, in plain Czech; decoys live and persistence in shadow on the host)
+Updated: 2026-12-14 by claude/opus-5.5 (the cage, an optional component for an agent's separate account; its VM proof is next)
 
 ## Where we are
 
@@ -20,17 +20,16 @@ Persistence (ADR 0097) is in shadow from the same boot, its 8 startup-file locks
 | Host judge (0074, 0082, 0089) | the recorder's state and the users' execs from the sealed store | retired (ADR 0089): ran once on 2026-11-28, the probes missed; the installed copy (not enabled) leaves in the root cleanup after the S2 gate |
 | Decoys (0085, 0087, 0094) | a read of a decoy key file to the phone over ntfy, a daily test | live since 2026-12-08 22:42 (c008394); this branch: only an unknown program rings, no alert waits behind another (ADR 0100) |
 | Persistence (0097, 0099) | writes to startup files, user units, autostart, authorized_keys and key reads to the phone, in shadow; startup files locked | shadow since 2026-12-08 22:42; a create that found the file is logged only (#373, 644f90a, reinstall 2026-12-09); another program inside a window is named (#374, 86dffc7) |
+| Cage (0105) | an agent as a separate account the maintainer freezes, kills and cleans; root script, installed only on request | branch `feat/cage-component`: installer, release, CI bundle; VM proof `tools/cage-vm/proof` pending |
 
 ## Done in the last sessions
 - 2026-12-09: #373 merged (644f90a); a persistence window names up to three more programs and a record after an
   unflushed window comes named after the count (#374, with #371's critic LOWs).
-- 2026-12-08: one install of c008394 (#361 persistence, #368 locks, #370, #371 live): two installer passes, RC=0,
-  15 persistence targets, 8 locks; after the boot 16 persistence and 11 decoy rules, "started" without shadow.
-  auditd's state (2026-12-08): plugin queue overflow detected = yes, 10 "queue to plugins is full".
 - 2026-12-11: #378 fixes the locks and the pairs (Codex on #368, #374); #379 takes the send off the reader, gives
   each message its sound and one Czech sentence, and closes Codex's HIGH on #371, #374, #378 (ADR 0100); this one the audit's silent gaps.
 
 ## Next step
+0. The cage: a passing `tools/cage-vm/run proof` of `deploy/cage/cage`, then critic, Codex and its PR.
 1. #378 and this branch: the maintainer approves, then one reinstall without a reboot (the rules stay), as for #374.
 2. The persistence shadow week counts from #373's reinstall (own alarms over 2 a day = redesign).
 3. 2026-12-15: auditd's queue (q_depth) read before any reboot; #366 (where an alarm's process connected) decided.
