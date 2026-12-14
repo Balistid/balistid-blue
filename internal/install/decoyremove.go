@@ -194,7 +194,9 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 	// The made file, before the installer goes, keeps only the installer's directory: a run stopped between them still
 	// knows to take that directory back (Codex MED on 3095a50).
 	installerMade := slices.Contains(deepestFirst(r.made), installerDir)
+	installerGone := false
 	for _, s := range []string{sharedFiles[1], "", "keep", sharedFiles[0], madeFile, installerDir} {
+		err := error(nil)
 		switch {
 		case s == "keep":
 			if installerMade && slices.Contains(r.shared, madeFile) {
@@ -212,15 +214,20 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 			}
 		case s == installerDir:
 			if installerMade {
-				if err := r.rmdir(host, s); err != nil {
-					return r, err
-				}
+				err = r.rmdir(host, s)
 			}
 		case slices.Contains(r.shared, s):
-			if err := removeFixed(ctx, cfg, host, []string{s}, nil); err != nil {
-				return r, err
-			}
+			err = removeFixed(ctx, cfg, host, []string{s}, nil)
 		}
+		// Past the installer, a stop leaves no installer at its path: the download's copy finishes the remove
+		// (TestAStopAfterTheInstallerAnotherRemoveFinishes; Codex reply round on 4c0fa0b, new MED 2).
+		if err != nil && installerGone {
+			return r, fmt.Errorf("%w; the installer is gone: run the downloaded balistid-install remove decoy %s --yes "+
+				"again to finish", err, user)
+		} else if err != nil {
+			return r, err
+		}
+		installerGone = installerGone || s == sharedFiles[0] && slices.Contains(r.shared, s)
 	}
 	if r.away > 0 {
 		return r, fmt.Errorf("%w: %d of them, moved or deleted, stay", ErrDecoysAway, r.away)
