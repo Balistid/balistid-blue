@@ -24,8 +24,8 @@ only the recorder configured. The sensor is only auditd's and Laurel's configura
    nothing in the home but the decoys it draws, and writes no persistence rules and no lock; over the recorder it
    does what it did. Only root-owned files the installer wrote decide; a host with both, or neither, is refused.
 3. **A `sensor` component beside the frozen recorder** (ADR 0076 holds): auditd's control rules, Laurel's plugin and
-   config, `allowed_signers` and the installer; no daemon, user, CLI or `auditd.conf` of Blue's. It refuses a host
-   with the recorder and one with audit rules other than the decoys' (its `-D` would delete them). The bootstrap
+   config, `allowed_signers` and the installer; no daemon, user, CLI or `auditd.conf` of Blue's. It refuses the
+   recorder, a Laurel config it did not write and rules in `rules.d` but the decoys' (`-D` drops others). The bootstrap
    installs `sensor` first, then `balistid-install decoy`, then one reboot. io_uring stays on, with no `-e 2` and no
    `audit=1` (3 of 3 VM boots without it recorded a decoy read within 60 s); the rules set the backlog themselves.
 4. **Silence.** Over `sensor`, which records no exec, `SilenceLimit` is off and the state carries the mode; ADR 0102's
@@ -33,8 +33,8 @@ only the recorder configured. The sensor is only auditd's and Laurel's configura
 5. **io_uring is measured before any release** (the Lab, n >= 3): decoy rules only; plus an io_uring openat rule per
    decoy; io_uring off. If the second records the read, the installer writes that rule; else the limit is said first.
 6. **Removal:** `balistid-install remove decoy` (ADR 0103) also takes the sensor's files, `balistid-read` and what
-   `/usr/local/lib/balistid/made` lists (empty dirs, auditd enabled); a decoy moved away fails it with a count only.
-7. **The bar**, on a clean Arch image from the published files and text only: every step in the text; at most 8 steps
+   `/usr/local/lib/balistid/made` lists (empty dirs, auditd enabled, augenrules' `audit.rules`); a moved decoy fails it.
+7. **The bar**, on a clean Arch image from the published files and text only: every step in the text; at most 7 steps
    and 1 reboot; `cat` of a decoy logs "decoy: touched" with the program within 60 s; 60 idle minutes give 0 "record
    silent" and 0 "check failed"; no persistence rules, lock or immutable file; remove and reboot leave no difference
    beyond the image's noise; at most 1 causeless ring a day over 7 days. No stranger release is signed before a
