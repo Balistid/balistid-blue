@@ -30,12 +30,20 @@ const (
 // removePrograms are the host's programs the remove runs, checked as root's before the first change.
 var removePrograms = []string{"usr/bin/systemctl", "usr/bin/systemd-tmpfiles", "usr/bin/userdel", "usr/bin/groupdel"}
 
-// removeFiles are the decoy component's own files by fixed name, removed after the decoys; the lock list goes first.
-var removeFiles = []string{decoyRules, persistRules, decoyUnit, "etc/sysusers.d/balistid-decoy.conf",
-	"etc/tmpfiles.d/balistid-decoy.conf", "usr/local/lib/balistid/balistid-decoy"}
-
-// sharedFiles are the installer and the signers, which another component's install writes too.
+// sharedFiles are the installer and the signers, which another component's install writes too; they go last.
 var sharedFiles = []string{"usr/local/lib/balistid/balistid-install", path.Join(signersDir, signersName)}
+
+// removeFiles are the decoy component's own files by fixed name: the generated rules and the install's table but the
+// shared files, so a file the install adds is removed too. The lock list goes earlier, with the locks.
+var removeFiles = func() []string {
+	files := []string{decoyRules, persistRules}
+	for _, t := range decoyTable {
+		if !slices.Contains(sharedFiles, t.dest) {
+			files = append(files, t.dest)
+		}
+	}
+	return files
+}()
 
 // drawnName is a name decoyName draws: the remove deletes no other file in the home, whatever the state says.
 var drawnName = regexp.MustCompile(`^\.?(` + strings.Join(decoyStems, "|") + `)-([0-9]{8}|v[1-4]\.[0-9]{1,2})(` +
@@ -60,8 +68,10 @@ type Removal struct {
 	conf    bool          // the lock list is installed
 	locks   []string      // absolute: the state's locks that are the user's plain file now
 	gone    []decoy.Decoy // the state's decoys present as recorded, to delete
-	files   []string      // present, in removeFiles then sharedFiles order
-	alone   bool          // no recorder file is installed: the shared files go too
+	files   []string      // removeFiles present
+	shared  []string      // sharedFiles present, when no recorder is installed
+	alone   bool          // no recorder is installed: the shared files go too
+	missing []string      // the state's locks no longer in the home: tmpfiles cannot reach them
 	group   bool          // the service's own group is left without its user, as a stopped userdel leaves it
 	dirs    []string      // decoyDir and followDir, present
 }
@@ -81,6 +91,8 @@ func RemoveDecoy(ctx context.Context, cfg Config, user string, yes bool) (Remova
 		d.Outcome, d.Reason = "remove stopped", err.Error()
 	case err != nil:
 		d.Outcome, d.Reason = "remove refused", err.Error()
+	case r.Nothing:
+		d.Outcome = "nothing to remove"
 	case yes:
 		d.Outcome = "removed"
 	}
@@ -94,12 +106,12 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 		return Removal{}, fmt.Errorf("open the root: %w", err)
 	}
 	defer host.Close() //nolint:errcheck // every change is checked after it
-	r, home, err := planRemove(cfg, host, user)
+	r, home, err := planRemove(ctx, cfg, host, user)
 	if err != nil {
 		return r, err
 	}
 	defer home.Close() //nolint:errcheck // read and unlink only
-	if !yes {
+	if !yes || r.Nothing {
 		return r, nil
 	}
 	*changing = true
@@ -119,14 +131,22 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 			return r, fmt.Errorf("step decoy %d: %w", d.Number, unnamed(err))
 		}
 	}
-	if err := r.removeFixed(ctx, cfg, host); err != nil {
+	if err := removeFixed(ctx, cfg, host, r.files, r.dirs); err != nil {
 		return r, err
 	}
-	return r, dropAccount(ctx, cfg)
+	// Every run that changes something reloads, so a run stopped at the reload reloads when run again.
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"}); err != nil {
+		return r, err
+	}
+	if err := dropAccount(ctx, cfg); err != nil {
+		return r, err
+	}
+	// The installer goes last: a run stopped before has it to run again.
+	return r, removeFixed(ctx, cfg, host, r.shared, nil)
 }
 
 // planRemove runs every check of the remove and makes its plan; it changes nothing.
-func planRemove(cfg Config, host *os.Root, user string) (Removal, *os.Root, error) {
+func planRemove(ctx context.Context, cfg Config, host *os.Root, user string) (Removal, *os.Root, error) {
 	acct, err := decoyAccount(cfg, user)
 	if err != nil {
 		return Removal{}, nil, err
@@ -144,7 +164,7 @@ func planRemove(cfg Config, host *os.Root, user string) (Removal, *os.Root, erro
 	if err != nil {
 		return r, nil, err
 	}
-	if err := errors.Join(r.planState(cfg, host, home), r.planFixed(cfg, host)); err != nil {
+	if err := errors.Join(r.planFixed(ctx, cfg, host), r.planState(cfg, host, home)); err != nil {
 		_ = home.Close() // read-only so far
 		return r, nil, err
 	}
@@ -182,6 +202,9 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 		return fmt.Errorf("the installed state: %w", err)
 	}
 	for _, d := range st.Decoys {
+		if path.Dir(d.Path) != r.acct.Home { // as the install: the remove of another user's would forget these
+			return fmt.Errorf("installed decoy %d is not in the home of %s", d.Number, path.Base(r.acct.Home))
+		}
 		switch err := removable(home, d, r.acct.UID); {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
@@ -198,7 +221,9 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 		switch fi, err := home.Lstat(name); {
 		case err == nil && fi.Mode().IsRegular(): // tmpfiles locked no link nor other type
 			r.locks = append(r.locks, l)
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist):
+			r.missing = append(r.missing, name)
+		case err != nil:
 			return fmt.Errorf("lock ~/%s: %w", name, unnamed(err))
 		}
 	}
@@ -213,8 +238,8 @@ func removable(home *os.Root, d decoy.Decoy, uid int) error {
 	}
 	switch kept, _, err := recorded(home, d, uid); {
 	case errors.Is(err, errMoveAway):
-		return fmt.Errorf("installed decoy %d is not the file the state records, so it stays: move it away if it is "+
-			"not yours, then run remove again", d.Number)
+		return fmt.Errorf("installed decoy %d is not the file the state records (a chmod or chown of it is enough), so "+
+			"it stays: move it away, then run remove again", d.Number)
 	case err != nil:
 		return err
 	case !kept:
@@ -224,25 +249,42 @@ func removable(home *os.Root, d decoy.Decoy, uid int) error {
 }
 
 // planFixed finds the component's files and directories present, each root's regular file or a plain directory.
-func (r *Removal) planFixed(cfg Config, host *os.Root) error {
+func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) error {
 	var err error
 	if r.unit, err = rootPresent(cfg, host, decoyUnit); err != nil {
 		return err
 	}
-	names := removeFiles
+	if r.unit { // the checks open each decoy, which its rule records: a running service would alert on them
+		blocks, err := cfg.Show(ctx, decoyComponent.units, unitProps)
+		if err != nil {
+			return fmt.Errorf("cannot query the unit: %w", err)
+		}
+		for _, b := range blocks {
+			if s := b["ActiveState"]; s != "inactive" && s != "failed" {
+				return errors.New("balistid-decoy.service is " + s + ": stop it first, as the remove's checks open each " +
+					"decoy and the service would alert on that: systemctl stop balistid-decoy.service")
+			}
+		}
+	}
 	if r.alone, err = lastComponent(host); err != nil {
 		return err
 	}
-	if r.alone {
-		names = append(slices.Clone(removeFiles), sharedFiles...)
-	}
-	for _, n := range names {
+	for _, n := range removeFiles {
 		found, err := rootPresent(cfg, host, n)
 		if err != nil {
 			return err
 		}
 		if found {
 			r.files = append(r.files, n)
+		}
+	}
+	for _, n := range sharedFiles {
+		found, err := rootPresent(cfg, host, n)
+		if err != nil {
+			return err
+		}
+		if found && r.alone {
+			r.shared = append(r.shared, n)
 		}
 	}
 	for _, n := range []string{decoyDir, followDir} {
@@ -262,10 +304,11 @@ func (r *Removal) planFixed(cfg Config, host *os.Root) error {
 	return nil
 }
 
-// lastComponent is whether no file of the recorder's own is installed, so the installer and the signers go too.
+// lastComponent is whether none of the recorder's own programs and units is installed, so the installer and the
+// signers go too. Its configs do not count: the audit package ships /etc/audit/auditd.conf (critic on 4fdafed).
 func lastComponent(host *os.Root) (bool, error) {
 	for _, t := range recorderTable {
-		if slices.Contains(sharedFiles, t.dest) {
+		if slices.Contains(sharedFiles, t.dest) || !strings.HasPrefix(t.dest, "usr/local/") && !strings.HasPrefix(t.dest, "etc/systemd/") {
 			continue
 		}
 		if found, err := present(host, t.dest); err != nil || found {
@@ -322,30 +365,27 @@ func (r *Removal) unlock(ctx context.Context, cfg Config, host *os.Root) error {
 var errNotGone = errors.New("not gone")
 
 // removeFixed removes the component's files and directories through tmpfiles, checks each is gone, then reloads.
-func (r *Removal) removeFixed(ctx context.Context, cfg Config, host *os.Root) error {
-	if len(r.files)+len(r.dirs) == 0 {
+func removeFixed(ctx context.Context, cfg Config, host *os.Root, files, dirs []string) error {
+	if len(files)+len(dirs) == 0 {
 		return nil
 	}
 	var b strings.Builder
 	b.WriteString("# Balistid Blue: balistid-install remove decoy (ADR 0103).\n")
-	for _, f := range r.files {
+	for _, f := range files {
 		b.WriteString("r /" + f + "\n")
 	}
-	for _, d := range r.dirs {
+	for _, d := range dirs {
 		b.WriteString("R /" + d + "\n")
 	}
 	if err := runConf(ctx, cfg, host, removeConf, b.String(), "--remove"); err != nil {
 		return err
 	}
-	for _, n := range append(slices.Clone(r.files), r.dirs...) {
+	for _, n := range append(slices.Clone(files), dirs...) {
 		if found, err := present(host, n); err != nil || found {
 			return fmt.Errorf("step remove: /%s is still there after tmpfiles: %w", n, errors.Join(err, errNotGone))
 		}
 	}
-	if !r.unit {
-		return nil
-	}
-	return runAll(ctx, cfg, []string{"/usr/bin/systemctl", "daemon-reload"})
+	return nil
 }
 
 // dropAccount deletes the service's user, then its own group should userdel leave it; balistid-read stays.
@@ -405,8 +445,14 @@ func (r *Removal) say() []string {
 	if r.group {
 		lines = append(lines, "delete group "+decoyGroup)
 	}
+	for _, f := range r.shared {
+		lines = append(lines, "remove /"+f+", last: no other component uses it")
+	}
 	if r.Nothing = len(lines) == 0; r.Nothing {
 		return []string{"nothing of the decoy component is installed"}
+	}
+	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
+		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")
 	}
 	if !r.alone {
 		lines = append(lines, "keep /"+sharedFiles[0]+" and /"+sharedFiles[1]+": the recorder uses them")
