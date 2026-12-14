@@ -61,7 +61,13 @@ type State struct {
 	Persist       []PersistTarget `json:"persist,omitempty"`
 	// Locks are the files the installer had systemd-tmpfiles set immutable (ADR 0099); the daily test checks each.
 	Locks []string `json:"locks,omitempty"`
+	// Mode is the component under the decoys (ADR 0104): ModeSensor, which records no exec, so no silence is a gap
+	// and nothing is locked or watched for persistence; empty over the recorder.
+	Mode string `json:"mode,omitempty"`
 }
+
+// ModeSensor is the state's mode over the sensor component (ADR 0104).
+const ModeSensor = "sensor"
 
 // PersistTarget is one persistence rule's path: Kind "path" (a file, write or attribute change), "dir" (a tree) or
 // "open" (a private key's open), under the rule's technique key.
@@ -158,6 +164,12 @@ func decodeState(b []byte) (State, error) {
 	}
 	if len(s.Persist) > maxPersistTargets {
 		return State{}, fmt.Errorf("decoy: state: %d persistence targets, at most %d", len(s.Persist), maxPersistTargets)
+	}
+	switch {
+	case s.Mode != "" && s.Mode != ModeSensor:
+		return State{}, fmt.Errorf("decoy: state: mode %q, want %q or none", s.Mode, ModeSensor)
+	case s.Mode == ModeSensor && (len(s.Persist) > 0 || len(s.Locks) > 0):
+		return State{}, errors.New("decoy: state: persistence targets or locks over the sensor, which has neither")
 	}
 	for i, t := range s.Persist {
 		switch {

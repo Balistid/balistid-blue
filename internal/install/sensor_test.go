@@ -1,0 +1,136 @@
+package install
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// newSensorHost is a clean Arch host with auditd, Laurel and the distribution's auditd.conf, and a sensor release.
+func newSensorHost(t *testing.T) (*fakeHost, *fakeSystem, map[string][]byte) {
+	t.Helper()
+	h, s := newComponentHost(t)
+	h.bundle = sensorComponent.bundle()
+	for _, dir := range append(slices.Clone(sensorComponent.trusted), "usr/bin") {
+		h.mkdir(t, dir, 0o755)
+	}
+	for _, p := range append(slices.Clone(hostPrograms), "usr/bin/systemctl", "usr/bin/gawk", "usr/bin/bash") {
+		h.put(t, p, []byte("#!/bin/sh\n"), 0o755)
+	}
+	for _, name := range pathPrograms {
+		if name != "awk" && name != "sh" {
+			h.put(t, "usr/bin/"+name, []byte("#!/bin/sh\n"), 0o755)
+		}
+	}
+	h.symlink(t, "gawk", "usr/bin/awk")
+	h.symlink(t, "bash", "usr/bin/sh")
+	h.put(t, auditdConf, []byte(distroAuditd), 0o640)
+	files := map[string][]byte{signersName: h.key.signers}
+	for _, f := range sensorTable {
+		if f.name != signersName {
+			files[f.name] = []byte(f.name + " of the release\n")
+		}
+	}
+	m := manifestFor("sensor", files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	return h, s, files
+}
+
+func (h *fakeHost) installSensor(t *testing.T, s *fakeSystem) error {
+	t.Helper()
+	s.cmds, s.logs, s.reloaded, s.untouched = nil, nil, false, snapshot(t, h.cfg.Root)
+	return Sensor(t.Context(), h.cfg, h.dir, "")
+}
+
+// The success case: exactly the table and its created directories, auditd.conf untouched, no kernel command line read,
+// auditd enabled and one decision logged, every check before the first write (ADR 0104).
+func TestSensorInstallsExactlyTheSensor(t *testing.T) {
+	h, s, files := newSensorHost(t)
+	before := snapshot(t, h.cfg.Root)
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.cmds, []string{"/usr/bin/systemctl enable -- auditd.service"}) {
+		t.Fatalf("commands %q", s.cmds)
+	}
+	if s.checkedLate {
+		t.Fatal("a check ran after the first write")
+	}
+	want := maps.Clone(before)
+	for _, dir := range sensorComponent.created {
+		want[filepath.Join(h.cfg.Root, dir)] = entryOf(0o755|os.ModeDir, s.uid, s.gid, nil)
+	}
+	for _, f := range sensorTable {
+		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
+	}
+	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
+		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
+	}
+	if len(s.logs) != 1 || !strings.HasPrefix(s.logs[0], "balistid-install schema_version=1 outcome=installed component=sensor") {
+		t.Fatalf("logged %q", s.logs)
+	}
+	if err := h.installSensor(t, s); err != nil { // a second run rewrites the same files
+		t.Fatalf("again: %v", err)
+	}
+}
+
+// Each refusal changes nothing, runs no command and logs one refusal.
+func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
+	for label, c := range map[string]struct {
+		change func(t *testing.T, h *fakeHost, s *fakeSystem)
+		want   string
+	}{
+		"the recorder's rules": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, rulesDir+"/balistid.rules", []byte("-D\n"), 0o640)
+		}, "the recorder is installed (/etc/audit/rules.d/balistid.rules)"},
+		"the recorder's collector": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, "usr/local/lib/balistid", 0o755)
+			h.put(t, "usr/local/lib/balistid/balistid-collector", []byte("x"), 0o755)
+		}, "the recorder is installed"},
+		"the recorder's saved auditd.conf": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, signersDir, 0o755)
+			h.put(t, auditdOrig, []byte(distroAuditd), 0o640)
+		}, "the recorder is installed"},
+		"rules of the host's own": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, rulesDir+"/audit.rules", []byte("-w /etc/shadow\n"), 0o640)
+			h.put(t, rulesDir+"/"+persistRulesName, []byte("-w /x\n"), 0o640)
+		}, "does not own, which its -D would delete; move them out first: 01-balistid-persist.rules audit.rules"},
+		"no _laurel": {func(_ *testing.T, _ *fakeHost, s *fakeSystem) {
+			s.noLaurel = true
+		}, "no user _laurel"},
+		"no systemctl": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			must(t, os.Remove(filepath.Join(h.cfg.Root, "usr/bin/systemctl")))
+		}, "/usr/bin/systemctl"},
+		"laurel others may write": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.chmod(t, "usr/bin/laurel", 0o757)
+		}, "/usr/bin/laurel is not an executable regular file"},
+		"awk shadowed on the boot PATH": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, "usr/local/bin", 0o755)
+			h.put(t, "usr/local/bin/awk", []byte("#!/bin/sh\n"), 0o755)
+		}, "/usr/local/bin/awk comes before /usr/bin/awk"},
+	} {
+		h, s, _ := newSensorHost(t)
+		c.change(t, h, s)
+		before := snapshot(t, h.cfg.Root)
+		err := h.installSensor(t, s)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, not a refusal for %q", label, err, c.want)
+		}
+		unchanged(t, label, h.cfg.Root, before)
+		if len(s.cmds) != 0 || len(s.logs) != 1 || !strings.Contains(s.logs[0], "outcome=refused component=sensor") {
+			t.Errorf("%s: ran %q, logged %q", label, s.cmds, s.logs)
+		}
+	}
+}
+
+// The decoys' own rules beside the sensor's are no host rules.
+func TestSensorAcceptsTheDecoysRules(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	h.put(t, decoyRules, []byte("-w /x\n"), 0o640)
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+}

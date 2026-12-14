@@ -64,7 +64,8 @@ type Config struct {
 	UID   int    // the service's own uid, which the probe's records carry
 	Now   func() time.Time
 	Poll  time.Duration
-	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
+	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit, or
+	// 0 for none over the sensor, which records no exec, so a quiet host is no gap (ADR 0104).
 	Silence time.Duration
 	// Beat is how often, on the monotonic clock, the daily test's checks run quietly between the daily tests: BeatEvery;
 	// zero runs none (ADR 0102).
@@ -877,7 +878,7 @@ func (s *service) gapDue() bool {
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
-	if now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
+	if s.c.Silence > 0 && now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
 	}
