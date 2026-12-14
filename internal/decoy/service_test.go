@@ -1679,3 +1679,26 @@ func TestNoSilenceOverTheSensor(t *testing.T) {
 		t.Fatalf("a day of quiet over the sensor: %q, gaps %q", got, u.s.gaps)
 	}
 }
+
+// The check's identity look at each decoy opens it by O_PATH, which the decoy's rule records under the service's uid:
+// during the check that is the check's own, not a record outside it (Product's gate on c77ace2, 5 such lines a check).
+func TestTheChecksIdentityLookIsNoStray(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.onExec = func(nonce string) error {
+		for _, d := range u.f.st.Decoys {
+			u.record(t, ownOpened(t, d.Path, "balistid-decoy"))
+		}
+		u.record(t, ownOpened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce)
+		return nil
+	}
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+	if got := records(t, logs, "decoy: a record of the service's own uid outside its test"); got != nil {
+		t.Errorf("the check's own look logged as outside it: %v", got)
+	}
+}

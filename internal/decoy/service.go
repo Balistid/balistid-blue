@@ -433,7 +433,11 @@ func (s *service) record(ctx context.Context, line []byte) {
 				s.test.proven[i], proven = true, true
 			}
 		}
-		if !seen && !proven {
+		switch {
+		case seen || proven:
+		case s.test != nil: // the check's own identity look at each decoy (changed, an O_PATH open) hits its rule too
+			slog.DebugContext(ctx, "decoy: a record of the service's own check", "rule_version", ruleVersion)
+		default:
 			slog.InfoContext(ctx, "decoy: a record of the service's own uid outside its test", "rule_version", ruleVersion)
 		}
 		return
