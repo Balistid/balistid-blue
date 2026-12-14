@@ -10,11 +10,10 @@
 
 ## Context
 
-Product's stage A (2026-12-13, two runs on a clean Arch cloud image) found that no stranger reaches the decoys from
-the signed bundles: the bootstrap installs only the frozen recorder (ADR 0076), whose units stay disabled; the one
-path ran through the retired judge (ADR 0089) and two decoy passes, 11 steps and 2 reboots, and `balistid status`
-then says NOT OK about a working decoy install. The decoy service reads Laurel's file, which only the recorder
-configured. The sensor is only auditd's and Laurel's configuration (ADR 0004): no new daemon (R9).
+Product's stage A (2026-12-13, two runs on a clean Arch cloud image): no stranger reaches the decoys from the signed
+bundles. The bootstrap installs only the frozen recorder (ADR 0076); the one path ran through the retired judge (ADR
+0089), 11 steps and 2 reboots, and `balistid status` then says NOT OK. The decoy service reads Laurel's file, which
+only the recorder configured. The sensor is only auditd's and Laurel's configuration (ADR 0004): no new daemon (R9).
 
 ## Decision
 
@@ -33,7 +32,8 @@ configured. The sensor is only auditd's and Laurel's configuration (ADR 0004): n
    check every 15 minutes proves the path.
 5. **io_uring is measured before any release** (the Lab, n >= 3): decoy rules only; plus an io_uring openat rule per
    decoy; io_uring off. If the second records the read, the installer writes that rule; else the limit is said first.
-6. **Removal** is `balistid-install remove decoy` (ADR 0103); removal over the sensor comes after it.
+6. **Removal:** `balistid-install remove decoy` (ADR 0103) also takes the sensor's files, `balistid-read` and what
+   `/usr/local/lib/balistid/made` lists (empty dirs, auditd enabled); a decoy moved away fails it with a count only.
 7. **The bar**, on a clean Arch image from the published files and text only: every step in the text; at most 8 steps
    and 1 reboot; `cat` of a decoy logs "decoy: touched" with the program within 60 s; 60 idle minutes give 0 "record
    silent" and 0 "check failed"; no persistence rules, lock or immutable file; remove and reboot leave no difference
@@ -43,8 +43,8 @@ configured. The sensor is only auditd's and Laurel's configuration (ADR 0004): n
    sensor merged only after at least 1 named yes, a stranger release signed under point 7, installs when the people
    are ready, the check 7 days after the install (2 named people, the service active and not removed, at most 1
    causeless ring a day). Stop: 0 yes of at least 10 asked by 2026-12-27; a failed check, until one decision ADR.
-9. **Status:** no `balistid` CLI (it checks the recorder); the text says `systemctl is-active balistid-decoy`.
-10. **Texts:** README.md and SECURITY.md change with the release to say what a stranger gets and its limits.
+9. **Status and texts:** no `balistid` CLI (it checks the recorder): `systemctl is-active balistid-decoy`. README.md and
+   SECURITY.md change with the release to say what a stranger gets and its limits.
 
 ## Consequences
 
@@ -56,5 +56,5 @@ configured. The sensor is only auditd's and Laurel's configuration (ADR 0004): n
   user; the kernel command line and `auditd.conf` stay. The phone gets a program and its parent, never a path or a
   file's content (ADR 0101). The bootstrap refuses once an installer exists, so the maintainer's host is not
   affected and an update path for strangers is still open.
-- The maintainer's hand work: this approval, about 5 more, 2 FIDO signatures per release, the messages to 2 people and
-  the day-7 check. If nobody says yes by 2026-12-27 the stranger build stops, and that is acceptable.
+- The maintainer's hand work: this approval, about 5 more, 2 FIDO signatures per release, the messages to 2 people,
+  the day-7 check. Nobody saying yes by 2026-12-27 stops the stranger build, and that is acceptable.

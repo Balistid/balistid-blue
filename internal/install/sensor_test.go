@@ -66,6 +66,13 @@ func TestSensorInstallsExactlyTheSensor(t *testing.T) {
 	for _, f := range sensorTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
 	}
+	var made []string // what the remove takes back: every directory it made and auditd's enablement
+	for _, d := range sensorComponent.created {
+		if _, was := before[filepath.Join(h.cfg.Root, d)]; !was {
+			made = append(made, "dir "+d)
+		}
+	}
+	want[filepath.Join(h.cfg.Root, madeFile)] = entryOf(0o644, s.uid, s.gid, []byte(strings.Join(append(made, madeEnabled), "\n")+"\n"))
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
 	}
@@ -84,6 +91,7 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 		want   string
 	}{
 		"the recorder's rules": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, rulesDir, 0o755)
 			h.put(t, rulesDir+"/balistid.rules", []byte("-D\n"), 0o640)
 		}, "the recorder is installed (/etc/audit/rules.d/balistid.rules)"},
 		"the recorder's collector": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
@@ -95,6 +103,7 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 			h.put(t, auditdOrig, []byte(distroAuditd), 0o640)
 		}, "the recorder is installed"},
 		"rules of the host's own": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.mkdir(t, rulesDir, 0o755)
 			h.put(t, rulesDir+"/audit.rules", []byte("-w /etc/shadow\n"), 0o640)
 			h.put(t, rulesDir+"/"+persistRulesName, []byte("-w /x\n"), 0o640)
 		}, "does not own, which its -D would delete; move them out first: 01-balistid-persist.rules audit.rules"},
@@ -129,6 +138,7 @@ func TestSensorRefusesAHostItDoesNotFit(t *testing.T) {
 // The decoys' own rules beside the sensor's are no host rules.
 func TestSensorAcceptsTheDecoysRules(t *testing.T) {
 	h, s, _ := newSensorHost(t)
+	h.mkdir(t, rulesDir, 0o755)
 	h.put(t, decoyRules, []byte("-w /x\n"), 0o640)
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)

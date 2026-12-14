@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/Balistid/balistid-blue/internal/install"
 )
@@ -59,7 +61,12 @@ func removeDone(r install.Removal) string {
 		u := strconv.Itoa(r.UID)
 		acl = "as the home's owner, without root: setfacl -x u:" + u + " " + r.Home + " && { [ ! -d " + r.Home + "/.ssh ] || setfacl -x u:" + u + " " + r.Home + "/.ssh; }"
 	}
-	return "removed. Nothing sends to the phone's topic any more: unsubscribe it there.\n" + acl +
+	return "removed. " + removeAfter(acl)
+}
+
+// removeAfter is what root does after a remove that took everything it could.
+func removeAfter(acl string) string {
+	return "Nothing sends to the phone's topic any more: unsubscribe it there.\n" + acl +
 		"\nreboot now: until then the kernel keeps the decoys' audit rules"
 }
 
@@ -181,6 +188,10 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			fmt.Println(l)
 		}
 		switch {
+		case errors.Is(err, install.ErrDecoysAway): // the rest went: no success, the count, what to do next
+			fmt.Fprintln(os.Stderr, "balistid-install: not all removed: "+err.Error())
+			fmt.Println(strings.TrimPrefix(removeDone(r), "removed. "))
+			return 1
 		case err != nil:
 			return 1 // RemoveDecoy logged the reason
 		case r.Nothing:

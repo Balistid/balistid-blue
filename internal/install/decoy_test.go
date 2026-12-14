@@ -79,7 +79,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 		return s.lookupUser(name)
 	}
 	h.cfg.LookupGroup = func(name string) (int, error) {
-		if name == decoyGroup && s.groupMade {
+		if (name == decoyGroup || name == readGroup) && s.groupMade { // the decoys' sysusers.conf makes both
 			return s.gid, nil
 		}
 		return s.lookupGroup(name)

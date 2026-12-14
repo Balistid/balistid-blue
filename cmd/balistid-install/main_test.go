@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -441,5 +442,18 @@ func TestRunCage(t *testing.T) {
 	}
 	if len(gotYes) != 2 || gotYes[0] || !gotYes[1] {
 		t.Errorf("yes passed as %v", gotYes)
+	}
+}
+
+// Decoys moved away: the rest went, so the next steps print, but no success, the count on stderr and exit 1 (M1).
+func TestRunSaysDecoysAwayWithoutSuccess(t *testing.T) {
+	plan := install.Removal{Lines: []string{"delete user balistid-decoy"}, Home: "/home/m", UID: 961}
+	in := installers{remove: func(context.Context, install.Config, string, bool) (install.Removal, error) {
+		return plan, fmt.Errorf("%w: 1 of them, moved or deleted, stay", install.ErrDecoysAway)
+	}}
+	code, out, errs := outputWith(t, install.Config{Root: testRoot}, in, []string{"remove", "decoy", "maint", "--yes"}, 0)
+	if code != 1 || strings.Contains(out, "removed") || !strings.Contains(out, "\nreboot now: ") ||
+		!strings.Contains(errs, "not all removed: decoys are not where the install put them: 1 of them") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }

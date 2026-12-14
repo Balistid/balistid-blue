@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/user"
@@ -184,7 +185,7 @@ func TestRemoveWithoutYesOnlySaysWhatItWouldDo(t *testing.T) {
 	}
 	for _, want := range []string{"stop and disable balistid-decoy.service", "unlock ~/.bashrc, its content kept",
 		"remove /" + decoyRules, "remove /" + followDir + " with what is in it", "delete user balistid-decoy",
-		"keep group balistid-read"} {
+		"delete group balistid-read"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the plan lacks %q:\n%s", want, text)
 		}
@@ -440,8 +441,8 @@ func TestTheRemoveRunsExactlyItsSteps(t *testing.T) {
 	}
 	want := []string{"/usr/bin/systemctl disable --now -- balistid-decoy.service",
 		"/usr/bin/systemd-tmpfiles --create --remove /" + unlockConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
-		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
-		"/usr/bin/systemd-tmpfiles --remove /" + removeConf}
+		"/usr/bin/systemctl daemon-reload", "/usr/bin/userdel -- balistid-decoy", "/usr/bin/groupdel -- balistid-read",
+		"/usr/bin/systemd-tmpfiles --remove /" + removeConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf}
 	if !slices.Equal(r.s.cmds, want) {
 		t.Errorf("commands %q\nwant %q", r.s.cmds, want)
 	}
@@ -452,7 +453,7 @@ func TestTheRemoveRunsExactlyItsSteps(t *testing.T) {
 	}
 	lines = append(lines, "remove /"+decoyDir+" with what is in it", "remove /"+followDir+" with what is in it",
 		"delete user balistid-decoy", "remove /"+sharedFiles[0]+", last: no other component uses it",
-		"remove /"+sharedFiles[1]+", last: no other component uses it", "keep group balistid-read: Laurel and the recorder read with it")
+		"remove /"+sharedFiles[1]+", last: no other component uses it", "delete group balistid-read")
 	if !slices.Equal(got.Lines, lines) || got.Home != fakeHome {
 		t.Errorf("plan %q\nwant %q; home %q", got.Lines, lines, got.Home)
 	}
@@ -599,12 +600,13 @@ func TestAGroupLeftWithoutItsUserIsNamedAndGoes(t *testing.T) {
 	plan, err := r.remove(t, false)
 	if err != nil || plan.Nothing || !slices.Equal(plan.Lines, []string{"delete group balistid-decoy",
 		"remove /" + sharedFiles[0] + ", last: no other component uses it", "remove /" + sharedFiles[1] + ", last: no other component uses it",
-		"no installed state: decoys a stopped first install drew, if any, are not known and stay in the home",
-		"keep group balistid-read: Laurel and the recorder read with it"}) {
+		"delete group balistid-read",
+		"no installed state: decoys a stopped first install drew, if any, are not known and stay in the home"}) {
 		t.Fatalf("plan %q, %v", plan.Lines, err)
 	}
 	if _, err := r.remove(t, true); err != nil || !slices.Equal(r.s.cmds, []string{"/usr/bin/systemctl daemon-reload",
-		"/usr/bin/groupdel -- balistid-decoy", "/usr/bin/systemd-tmpfiles --remove /" + removeConf, "/usr/bin/systemd-tmpfiles --remove /" + removeConf}) {
+		"/usr/bin/groupdel -- balistid-decoy", "/usr/bin/groupdel -- balistid-read", "/usr/bin/systemd-tmpfiles --remove /" + removeConf,
+		"/usr/bin/systemd-tmpfiles --remove /" + removeConf}) {
 		t.Fatalf("%v, commands %q", err, r.s.cmds)
 	}
 }
@@ -896,5 +898,92 @@ func TestADirectoryAtALockIsUnlockedAndALinkIsNamed(t *testing.T) {
 		!slices.ContainsFunc(got.Lines, func(l string) bool { return strings.HasPrefix(l, "~/.bashrc holds no lock now") }) ||
 		strings.Contains(r.confs[0], ".bashrc") {
 		t.Fatalf("%v, plan %q, unlock conf %q", err, got.Lines, r.confs[0])
+	}
+}
+
+// overSensor makes the remove host one over the sensor: the sensor's files in place of the recorder's rules, auditd
+// enabled and the dirs the installs made recorded, plugins.d holding a file of the host's own.
+func overSensor(t *testing.T, r *removeHost) {
+	t.Helper()
+	must(t, os.Remove(filepath.Join(r.cfg.Root, rulesDir, "balistid.rules")))
+	r.mkdir(t, "etc/audit/plugins.d", 0o755)
+	r.mkdir(t, "etc/laurel", 0o755)
+	for _, f := range sensorTable[:3] {
+		r.put(t, f.dest, []byte(f.name+"\n"), f.mode)
+	}
+	r.put(t, "etc/audit/plugins.d/af_unix.conf", []byte("active = no\n"), 0o640)
+	r.put(t, madeFile, []byte("dir usr/local/lib/balistid\ndir etc/laurel\ndir etc/audit/rules.d\ndir etc/audit/plugins.d\n"+
+		madeEnabled+"\n"), 0o644)
+}
+
+// Over the sensor the remove takes the sensor's files, disables auditd the sensor enabled, deletes the group Laurel
+// read with and each empty directory an install made; a directory holding the host's own file stays (ADR 0104).
+func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	got, err := r.remove(t, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"remove /" + sensorTable[0].dest, "disable auditd.service, which the sensor's install enabled: it stops at the reboot",
+		"delete group balistid-read", "remove /etc/audit/plugins.d if it is empty: an install made it",
+		"kept /etc/audit/plugins.d: it holds what no install of this component made"} {
+		if !slices.Contains(got.Lines, want) {
+			t.Errorf("no line %q in %q", want, got.Lines)
+		}
+	}
+	for _, c := range []string{"/usr/bin/systemctl disable -- auditd.service", "/usr/bin/groupdel -- balistid-read"} {
+		if !slices.Contains(r.s.cmds, c) {
+			t.Errorf("did not run %q: %q", c, r.s.cmds)
+		}
+	}
+	for _, gone := range []string{sensorTable[0].dest, sensorTable[1].dest, sensorTable[2].dest, madeFile, "etc/laurel",
+		rulesDir, "usr/local/lib/balistid"} {
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, gone)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("/%s is still there: %v", gone, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, "etc/audit/plugins.d/af_unix.conf")); err != nil {
+		t.Errorf("the host's own plugin went: %v", err)
+	}
+}
+
+// A made file with a line no install writes refuses before any change: the remove takes back only what it knows.
+func TestAForeignMadeLineRefuses(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	r.put(t, madeFile, []byte("dir etc\n"), 0o644)
+	before := snapshot(t, r.cfg.Root)
+	if _, err := r.remove(t, true); err == nil || !strings.Contains(err.Error(), "no line an install writes") ||
+		len(r.s.cmds) != 0 || !maps.Equal(snapshot(t, r.cfg.Root), before) {
+		t.Fatalf("%v, commands %q", err, r.s.cmds)
+	}
+}
+
+// A decoy the user moved away stays where it went; the remove takes the rest, then fails with the count, never a name
+// or path (Product's bar M1, ADR 0085).
+func TestADecoyMovedAwayEndsTheRemoveWithACount(t *testing.T) {
+	r := newRemoveHost(t)
+	st := r.state(t)
+	moved := filepath.Join(r.cfg.Root, fakeHome, "old-stuff")
+	must(t, os.Rename(filepath.Join(r.cfg.Root, st.Decoys[0].Path), moved))
+	got, err := r.remove(t, true)
+	if !errors.Is(err, ErrDecoysAway) || !strings.Contains(err.Error(), "1 of them") {
+		t.Fatalf("err %v", err)
+	}
+	text := strings.Join(got.Lines, "\n") + err.Error()
+	if !strings.Contains(text, "1 decoys are not where the install put them") {
+		t.Errorf("no count in %q", got.Lines)
+	}
+	for _, d := range st.Decoys {
+		if strings.Contains(text, path.Base(d.Path)) {
+			t.Errorf("names decoy %d: %s", d.Number, text)
+		}
+	}
+	if _, err := os.Lstat(moved); err != nil {
+		t.Errorf("the moved decoy went: %v", err)
+	}
+	if !slices.Contains(r.s.cmds, "/usr/bin/userdel -- balistid-decoy") {
+		t.Errorf("the rest was not removed: %q", r.s.cmds)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Balistid/balistid-blue/internal/buildinfo"
+	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
 // sensorRulesName is the sensor's audit settings in rulesDir (ADR 0104); the decoys' rules lie beside it.
@@ -26,9 +27,71 @@ var sensorTable = []target{
 	{"balistid-install", "usr/local/lib/balistid/balistid-install", 0o755},
 }
 
+// The audit package makes neither rules.d nor plugins.d: on a clean Arch the sensor creates them.
 var sensorComponent = component{name: "sensor", table: sensorTable,
-	trusted: []string{"usr/local/lib", "etc/audit", rulesDir, "etc/audit/plugins.d"},
-	created: []string{"usr/local/lib/balistid", signersDir, "etc/laurel"},
+	trusted: []string{"usr/local/lib", "etc/audit"},
+	created: []string{"usr/local/lib/balistid", signersDir, "etc/laurel", rulesDir, "etc/audit/plugins.d"},
+}
+
+// madeFile lists what the sensor's and the decoys' installs over the sensor made that the host had not: each directory
+// they created and auditd's enablement. The remove takes back exactly these (ADR 0104); a line is added once.
+const (
+	madeFile    = "usr/local/lib/balistid/made"
+	madeEnabled = "enabled auditd.service"
+	auditdWants = "etc/systemd/system/multi-user.target.wants/auditd.service"
+)
+
+// madeDirs are the directories a made line may name: those the sensor and the decoy component create.
+var madeDirs = slices.Compact(slices.Sorted(slices.Values(slices.Concat(sensorComponent.created, decoyComponent.created))))
+
+// readMade reads madeFile, root's 0644, every line one the installs write; none when it is absent.
+func readMade(cfg Config, host *os.Root) ([]string, error) {
+	if ok, err := present(host, madeFile); err != nil || !ok {
+		return nil, err
+	}
+	b, err := rootFile(cfg, host, madeFile, 0o644, 4<<10)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	for _, l := range lines {
+		if d, ok := strings.CutPrefix(l, "dir "); !(ok && slices.Contains(madeDirs, d)) && l != madeEnabled {
+			return nil, fmt.Errorf("/%s: %+q is no line an install writes", madeFile, l)
+		}
+	}
+	return lines, nil
+}
+
+// recordMade adds lines to madeFile that it does not hold yet.
+func recordMade(cfg Config, host *os.Root, add []string) error {
+	lines, err := readMade(cfg, host)
+	if err != nil {
+		return err
+	}
+	n := len(lines)
+	for _, l := range add {
+		if !slices.Contains(lines, l) {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == n {
+		return nil
+	}
+	if err := wholefile.WriteIn(host, madeFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		return fmt.Errorf("step write /%s: %w", madeFile, err)
+	}
+	return nil
+}
+
+// madeDirsOf is a made line for each of dirs that preflight found absent.
+func madeDirsOf(dirs []string, absent map[string]bool) []string {
+	var lines []string
+	for _, d := range dirs {
+		if absent[d] {
+			lines = append(lines, "dir "+d)
+		}
+	}
+	return lines
 }
 
 // recorderMarks are files only the recorder installs: one present is a recorder host, which the sensor refuses.
@@ -70,8 +133,21 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 	if err != nil {
 		return err
 	}
+	if _, err := readMade(cfg, host); err != nil {
+		return err
+	}
+	made := madeDirsOf(c.created, absent)
+	switch enabled, err := present(host, auditdWants); {
+	case err != nil:
+		return err
+	case !enabled:
+		made = append(made, madeEnabled)
+	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
+		return err
+	}
+	if err := recordMade(cfg, host, made); err != nil {
 		return err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
@@ -114,6 +190,9 @@ func sensorHostReady(cfg Config, host *os.Root) error {
 		case !errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("cannot stat /%s: %w", m, err)
 		}
+	}
+	if ok, err := present(host, rulesDir); err != nil || !ok { // a clean Arch has no rules.d: no rules to merge
+		return err
 	}
 	names, err := dirNames(cfg, host, rulesDir)
 	if err != nil {
