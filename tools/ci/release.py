@@ -8,7 +8,7 @@ bundle:    one deterministic tar of that directory. CI uploads it with the MANIF
            on a push to main; the maintainer downloads both.
 build:     the manifest directory from a commit of a local repository, built with the flags of CI's
            go-release job and the upstream toolchain go.mod pins, to compare with CI's.
-bootstrap: the root command CI prints for the first install (the recorder), with the key's fingerprint. In an empty environment
+bootstrap: the root command CI prints for the first install (the sensor), with the key's fingerprint. In an empty environment
            it reads the bundle and the signature with the maintainer's rights (root opens nothing they name),
            capped, into a new root-only directory, and runs the bundle's balistid-install only if the signature
            is by the key with that fingerprint and the binary is the one the signed MANIFEST names.
@@ -54,8 +54,13 @@ COMPONENTS = {
     }),
     "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
+    "sensor": ((), {
+        "sensor.rules": "deploy/audit/sensor.rules",
+        "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
+        "laurel-config.toml": "deploy/laurel/host.toml",
+    }),
 }
-FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
+FIRST = "sensor"  # the component the bootstrap installs (ADR 0068 point 1, ADR 0104)
 
 
 def bundle_name(component: str) -> str:
@@ -99,7 +104,7 @@ BOOTSTRAP = (
     'h=$(cksum -a sha256 --untagged < "$ro/i") && mv -- "$ro/i" "$ro/${h%% *}" && '
     f'x=$(sed -n "s/^\\([0-9a-f]\\{{64\\}}\\)  {INSTALLER}\\$/\\1/p" "$ro/m") && '
     f'v=$(timeout 20 ssh-keygen -Y verify -f "$ro/k" -I maintainer@balistid.dev -n install@balistid.dev -s "$ro/{SIG}" < "$ro/m") && '
-    'case $v in *" key $1") chmod 700 -- "$ro/$x" && "$ro/$x" recorder "$ro" "$1" ;; '
+    f'case $v in *" key $1") chmod 700 -- "$ro/$x" && "$ro/$x" {FIRST} "$ro" "$1" ;; '
     '*) logger -s -t balistid-install "the manifest is not signed by the typed key"; false ;; esac; '
     'r=$?; rm -rf -- "$ro" || r=9; [ $r = 0 ] || logger -s -t balistid-install "bootstrap stopped, status $r"; exit $r'
 )
