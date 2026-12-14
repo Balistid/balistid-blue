@@ -2,7 +2,8 @@
 
 tools/cage-vm/proof is the log of a run of tools/cage-vm/run whose gates all passed: it ends with the sha256
 of the script it ran and the line run.sh writes only after its last gate. A change to the script without a new run
-fails here, in CI's selftest.
+fails here, in CI's selftest. This guards against a forgotten run, not a lie: an agent makes the log, and it can be
+forged; the boundary is the maintainer's approval under CODEOWNERS and the FIDO signature (ADR 0105, point 6).
 """
 
 import hashlib

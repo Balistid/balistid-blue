@@ -30,6 +30,7 @@ printf 'log_file = /var/log/audit/audit.log\nlog_format = RAW\nflush = NONE\nnum
 : > "$E/var/lib/systemd/linger/user"
 for prazdny in fstab crypttab; do : > "$E/etc/$prazdny"; done   # prazdne, ne ty z hostu
 install -m755 "$D/guest" "$E/usr/local/zk/test.sh"; install -m755 "$D/osc52" "$E/usr/local/zk/osc52.sh"; install -m755 "${CAGE_SRC:-$D/../../deploy/cage/cage}" "$E/usr/local/bin/cage" # CAGE_SRC: an older cage, for a failing baseline
+CAGE_SHA=$(sha256sum <"$E/usr/local/bin/cage" | cut -d' ' -f1) # the script the image gets, hashed before it is packed
 ln -s /opt/agents/claude/claude "$E/usr/local/bin/claude"; ln -s /opt/agents/codex/bin/codex.js "$E/usr/local/bin/codex"
 printf '[Unit]\nAfter=dbus.service systemd-logind.service auditd.service polkit.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/bash /usr/local/zk/test.sh\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/ttyS0\nTimeoutStartSec=3000\n' > "$E/etc/systemd/system/cage-test.service"
 ln -s /etc/systemd/system/cage-test.service "$E/etc/systemd/system/multi-user.target.wants/cage-test.service"
@@ -80,6 +81,6 @@ grep -Eq '^V\| kill while a fetch is frozen \(HIGH 2\): rc=0 kill=0 ms=([0-9]{1,
 grep -Eq '^V\| output written before run returns \(MED 4\): rc=0 bytes=2000000 ?$' "$D/$1" || { echo "STOP MED 4 row"; exit 1; }
 grep -q '^V| a kill between admission and tmux (HIGH 1): .*a kill came after this run was admitted' "$D/$1" ||
     { echo "STOP the revoked admission row is missing or passed"; exit 1; }
-# Every gate passed: the log carries the sha256 of the copy the VM ran, not of the file now on disk, which an edit
-# during the run may have changed; tools/ci/tests/test_cage_proof.py compares it with deploy/cage/cage (ADR 0105).
-printf 'V| cage sha256 %s\nV| run.sh gates passed\n' "$(sha256sum <"$E/usr/local/bin/cage" | cut -d' ' -f1)" >>"$D/$1"
+# Every gate passed: the log carries the sha256 taken when the script went into the image, not of any file now on
+# disk, which an edit during the run may have changed; tools/ci/tests/test_cage_proof.py compares it with deploy/cage/cage (ADR 0105).
+printf 'V| cage sha256 %s\nV| run.sh gates passed\n' "$CAGE_SHA" >>"$D/$1"
