@@ -51,5 +51,8 @@ took eight groups of root commands. ADR 0040 counts `uninstall_leftovers` but no
 - Residual: the group `balistid-read` and empty directories stay until the sensor's own remove.
 - Residual: a chmod or chown of a decoy changes its ctime, so the remove refuses until the owner moves it away.
 - Residual: userdel fails while a process of the service's uid runs; the remove stops naming that step.
+- Residual (lead, 2026-12-14): a lock goes by its path, as tmpfiles set it; a path that holds no +i is named with how
+  to find the locked file (`lsattr -R ~`), not counted. Also: `R` takes what root added to the two directories,
+  userdel/groupdel and `systemctl disable` act by name, and a run resumed after userdel no longer knows the uid.
 - The measurement in the VM is a clean Arch with the install, the remove, a reboot and a second inventory: no file
   the decoy component writes differs but the noise of dry run 4 and the group kept.
