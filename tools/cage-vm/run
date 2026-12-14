@@ -80,5 +80,6 @@ grep -Eq '^V\| kill while a fetch is frozen \(HIGH 2\): rc=0 kill=0 ms=([0-9]{1,
 grep -Eq '^V\| output written before run returns \(MED 4\): rc=0 bytes=2000000 ?$' "$D/$1" || { echo "STOP MED 4 row"; exit 1; }
 grep -q '^V| a kill between admission and tmux (HIGH 1): .*a kill came after this run was admitted' "$D/$1" ||
     { echo "STOP the revoked admission row is missing or passed"; exit 1; }
-# Every gate passed: the log carries the script's sha256, which tools/ci/tests/test_cage_proof.py checks (ADR 0105).
-printf 'V| cage sha256 %s\nV| run.sh gates passed\n' "$(sha256sum <"${CAGE_SRC:-$D/../../deploy/cage/cage}" | cut -d' ' -f1)" >>"$D/$1"
+# Every gate passed: the log carries the sha256 of the copy the VM ran, not of the file now on disk, which an edit
+# during the run may have changed; tools/ci/tests/test_cage_proof.py compares it with deploy/cage/cage (ADR 0105).
+printf 'V| cage sha256 %s\nV| run.sh gates passed\n' "$(sha256sum <"$E/usr/local/bin/cage" | cut -d' ' -f1)" >>"$D/$1"
