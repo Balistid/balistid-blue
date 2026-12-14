@@ -70,13 +70,14 @@ echo "seriovy log: $W/serial.log"
 tr -d '\r' < "$W/serial.log" | grep -a '^V|' > "$D/$1" || { tail -c 3500 "$W/serial.log"; exit 1; }
 cat "$D/$1"
 grep -q '^V| OSC 52 (B10): .*OSC52 PASS rc=0$' "$D/$1" || { echo "STOP the OSC 52 assertion is missing or failed"; exit 1; }
-grep -q '^V| run and kill at once, 50 times (F2): kills 50, failed 0, processes older than their kill 0$' "$D/$1" ||
-    { echo "STOP the F2 counters are missing or not 50, 0, 0"; exit 1; }
-grep -q '^V| the lock from inside the cage (K6): .*Permission denied' "$D/$1" || { echo "STOP K6 is missing or open"; exit 1; }
+grep -Eq '^V\| run and kill at once, 50 times \(F2\): kills 50, failed 0, processes older than their kill 0, inside at the kill ([5-9]|[1-4][0-9]|50)$' "$D/$1" ||
+    { echo "STOP the F2 counters are missing, not 50, 0, 0, or fewer than 5 runs were inside at their kill"; exit 1; }
+grep -Eq '^V\| the lock from inside the cage \(K6\): rc=0 .*Permission denied.* run=[1-9][0-9]* kill=0 [0-9]+ ms' "$D/$1" ||
+    { echo "STOP K6 is missing, open, or its kill failed"; exit 1; }
 grep -Eq '^V\| a daemon keeps the output pipe \(Product on f40e3b2\): rc=0 rc=0 ms=([0-9]{1,3}|[1-9][0-9]{3}) bytes=4 ?$' "$D/$1" ||
     { echo "STOP run waits on a daemon's pipe, or lost the output"; exit 1; }
 grep -q '^V| the lock after a run that failed to start (MED 3): rc=0 free' "$D/$1" || { echo "STOP MED 3 row"; exit 1; }
-grep -Eq '^V\| kill while a fetch is frozen \(HIGH 2\): rc=0 kill=0 ms=([0-9]{1,3}|[1-9][0-9]{3}) fetch=[1-9]' "$D/$1" ||
+grep -Eq '^V\| kill while a fetch is frozen \(HIGH 2\): rc=0 in=[1-9][0-9]* freeze=0 kill=0 ms=([0-9]{1,3}|[1-9][0-9]{3}) fetch=[1-9]' "$D/$1" ||
     { echo "STOP HIGH 2 row"; exit 1; }
 grep -Eq '^V\| output written before run returns \(MED 4\): rc=0 bytes=2000000 ?$' "$D/$1" || { echo "STOP MED 4 row"; exit 1; }
 grep -q '^V| a kill between admission and tmux (HIGH 1): .*a kill came after this run was admitted' "$D/$1" ||
