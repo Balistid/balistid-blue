@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -48,6 +49,34 @@ var decoyCarried = func() []string {
 	return names
 }()
 
+// stoppedMadeDir is absent, plus the made file's directory where it is there, empty and without the made file: an
+// install stopped between making it and writing the made file left it, and the record takes it back (Codex reply
+// round on 4c0fa0b, F8). Only the record reads it; nothing is made twice.
+func stoppedMadeDir(cfg Config, host *os.Root, absent map[string]bool) (map[string]bool, error) {
+	md := path.Dir(madeFile)
+	if absent[md] {
+		return absent, nil
+	}
+	switch ok, err := present(host, madeFile); {
+	case err != nil || ok:
+		return absent, err
+	}
+	if _, err := trustedPath(cfg, host, md); err != nil {
+		return absent, err
+	}
+	dir, err := host.Open(md)
+	if err != nil {
+		return absent, fmt.Errorf("/%s: %w", md, err)
+	}
+	defer dir.Close() //nolint:errcheck // read-only
+	if names, err := dir.Readdirnames(1); len(names) > 0 || err != nil && !errors.Is(err, io.EOF) {
+		return absent, nil
+	}
+	rec := maps.Clone(absent)
+	rec[md] = true
+	return rec, nil
+}
+
 // createDirsMadeFirst makes the made file's directory, records made, then makes the other directories absent: the made
 // file names each before it exists, so a run stopped between keeps its provenance; only the made file's own directory,
 // made first, can be lost that way (Codex MED on 3095a50).
@@ -62,34 +91,6 @@ func (c component) createDirsMadeFirst(cfg Config, host *os.Root, absent map[str
 	rest := maps.Clone(absent)
 	delete(rest, md)
 	return c.createDirs(host, rest)
-}
-
-// auditdLinked is whether any unit directory of /etc/systemd/system wants or aliases auditd: the remove's systemctl
-// disable takes every such link, so the install records enabling auditd only where none was (Codex HIGH on 3095a50).
-func auditdLinked(host *os.Root) (bool, error) {
-	if ok, err := present(host, path.Dir(path.Dir(auditdWants))+"/auditd.service"); err != nil || ok {
-		return ok, err
-	}
-	dir, err := host.Open(path.Dir(path.Dir(auditdWants)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
-		return false, fmt.Errorf("/%s: %w", path.Dir(path.Dir(auditdWants)), err)
-	}
-	defer dir.Close() //nolint:errcheck // read-only
-	names, err := dir.Readdirnames(-1)
-	if err != nil {
-		return false, fmt.Errorf("/%s: %w", path.Dir(path.Dir(auditdWants)), err)
-	}
-	for _, n := range names {
-		if !strings.HasSuffix(n, ".wants") && !strings.HasSuffix(n, ".requires") {
-			continue
-		}
-		if ok, err := present(host, path.Dir(path.Dir(auditdWants))+"/"+n+"/auditd.service"); err != nil || ok {
-			return ok, err
-		}
-	}
-	return false, nil
 }
 
 // decoyRulesHeld is whether the decoys' rules file is the text of the installed decoy state, both root's.
@@ -141,11 +142,8 @@ func sensorDone(cfg Config, host *os.Root) error {
 			return fmt.Errorf("the sensor install did not finish, /%s is missing: install the sensor again", f)
 		}
 	}
-	switch ok, err := auditdLinked(host); {
-	case err != nil:
-		return err
-	case !ok:
-		return errors.New("the sensor install did not finish, auditd is not enabled: install the sensor again")
+	if !slices.Contains(made, madeFinished) {
+		return errors.New("the sensor install did not finish: install the sensor again")
 	}
 	return nil
 }
@@ -168,7 +166,9 @@ func decoyRelease(ctx context.Context, cfg Config, host *os.Root, dir, fingerpri
 // they created and auditd's enablement. The remove takes back exactly these (ADR 0104); a line is added once.
 const (
 	madeFile    = "usr/local/lib/balistid/made"
-	madeEnabled = "enabled auditd.service"
+	madeEnabled = "enabled auditd.service" // written by installs before 4c0fa0b's reply round; read, never acted on
+	// madeFinished is the line a sensor install records after its last step (Codex reply round on 4c0fa0b, F4).
+	madeFinished = "finished sensor"
 	// madeSensor is the line every sensor install records before its first write, so a reinstall knows the Laurel
 	// files there are its own even when it made nothing else (/code-review on 6c48cdd).
 	madeSensor  = "installed sensor"
@@ -202,7 +202,7 @@ func readMade(cfg Config, host *os.Root) ([]string, error) {
 	for _, l := range lines {
 		d, dir := strings.CutPrefix(l, "dir ")
 		g, gen := strings.CutPrefix(l, "gen ")
-		known := dir && slices.Contains(madeDirs, d) || gen && slices.Contains(augenrulesFiles, g) || l == madeEnabled ||
+		known := dir && slices.Contains(madeDirs, d) || gen && slices.Contains(augenrulesFiles, g) || l == madeEnabled || l == madeFinished ||
 			l == madeSensor
 		if !known {
 			return nil, fmt.Errorf("/%s: %+q is no line an install writes", madeFile, l)
@@ -248,8 +248,8 @@ var recorderMarks = []string{rulesDir + "/balistid.rules", "usr/local/lib/balist
 	"etc/systemd/system/balistid-collector.service", auditdOrig}
 
 // Sensor installs the sensor component from dir (ADR 0104). Every check, the signature first, runs before the first
-// write; a refusal changes nothing and runs no command. A failed step stops with what was written in place. It
-// enables auditd and starts nothing: the reboot loads the rules. Every outcome is logged.
+// write; a refusal changes nothing: before it only ssh-keygen -Y verify and the decision's logger run, every host-changing command after it, through cfg.Run (TestOnlyRunChangesTheHost). A failed step stops with what was written in place. It enables auditd and starts
+// nothing: the reboot loads the rules. Every outcome is logged.
 func Sensor(ctx context.Context, cfg Config, dir, fingerprint string) error {
 	d := Decision{Outcome: "installed", Component: "sensor", Version: buildinfo.Version}
 	writing := false
@@ -307,13 +307,21 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 			if err != nil {
 				return err
 			}
+			if g == augenrulesFiles[1] { // an earlier ruleset augenrules kept, which its next merge overwrites (F5)
+				return fmt.Errorf("/%s is there, an earlier ruleset augenrules would overwrite at the next boot: "+
+					"move it away first", g)
+			}
 			if !strings.HasPrefix(string(b), augenrulesHeader+"\n") {
 				return fmt.Errorf("/%s is there, not augenrules' output, and augenrules would replace it at the next boot: "+
 					"move it away first", g)
 			}
 		}
 	}
-	made := append([]string{madeSensor}, madeDirsOf(c.created, absent)...)
+	rec, err := stoppedMadeDir(cfg, host, absent)
+	if err != nil {
+		return err
+	}
+	made := append([]string{madeSensor}, madeDirsOf(c.created, rec)...)
 	for _, g := range augenrulesFiles {
 		switch ok, err := present(host, g); {
 		case err != nil:
@@ -321,12 +329,6 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 		case !ok && !again:
 			made = append(made, "gen "+g)
 		}
-	}
-	switch enabled, err := auditdLinked(host); {
-	case err != nil:
-		return err
-	case !enabled:
-		made = append(made, madeEnabled)
 	}
 	*writing = true
 	// The made file is written before the directories it names exist, so a run stopped between keeps their provenance;
@@ -337,13 +339,16 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err
 	}
-	// auditd linked already starts at boot: enabling it again would add a link the remove does not take back.
-	if slices.Contains(made, madeEnabled) || slices.Contains(before, madeEnabled) {
-		if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
-			return err
-		}
+	// systemd decides: enable refuses a masked unit and does nothing more for one already enabled. The remove never
+	// disables auditd, since no link tells what the host had before (Codex reply round on 4c0fa0b, F3 and new 1).
+	if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "enable", "--", "auditd.service"}); err != nil {
+		return err
 	}
-	return c.writeInstaller(host, r)
+	if err := c.writeInstaller(host, r); err != nil {
+		return err
+	}
+	// Recorded after the last step succeeded: only a finished install selects the sensor mode (F4).
+	return recordMade(cfg, host, []string{madeFinished})
 }
 
 // sensorHostReady refuses a host the sensor cannot run on as installed: its programs missing or writable by others,

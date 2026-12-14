@@ -181,11 +181,6 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 	if err := dropAccount(ctx, cfg); err != nil {
 		return r, err
 	}
-	if slices.Contains(r.made, madeEnabled) { // auditd refuses a stop by hand: it stops at the reboot (ADR 0104)
-		if err := runAll(ctx, cfg, []string{"/usr/bin/systemctl", "disable", "--", "auditd.service"}); err != nil {
-			return r, err
-		}
-	}
 	if r.read {
 		if err := runAll(ctx, cfg, []string{"/usr/bin/groupdel", "--", readGroup}); err != nil {
 			return r, err
@@ -696,8 +691,9 @@ func (r *Removal) say() []string {
 	for _, s := range r.stale {
 		lines = append(lines, "remove /"+s+", left by a run that stopped")
 	}
-	if slices.Contains(r.made, madeEnabled) {
-		lines = append(lines, "disable auditd.service, which the sensor's install enabled: it stops at the reboot")
+	if r.alone && slices.Contains(r.made, madeSensor) { // no link tells what the host had (Codex reply round on 4c0fa0b)
+		lines = append(lines, "auditd.service stays enabled: if this host did not run it before the sensor, "+
+			"systemctl disable auditd.service")
 	}
 	if r.read {
 		lines = append(lines, "delete group "+readGroup)

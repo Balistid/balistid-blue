@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"maps"
@@ -65,13 +66,13 @@ func TestSensorInstallsExactlyTheSensor(t *testing.T) {
 	for _, f := range sensorTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
 	}
-	made := []string{madeSensor} // what the remove takes back: every directory it made and auditd's enablement
+	made := []string{madeSensor} // what the remove takes back: every directory it made; then that it finished
 	for _, d := range sensorComponent.created {
 		if _, was := before[filepath.Join(h.cfg.Root, d)]; !was {
 			made = append(made, "dir "+d)
 		}
 	}
-	made = append(made, "gen "+augenrulesFiles[0], "gen "+augenrulesFiles[1], madeEnabled)
+	made = append(made, "gen "+augenrulesFiles[0], "gen "+augenrulesFiles[1], madeFinished)
 	want[filepath.Join(h.cfg.Root, madeFile)] = entryOf(0o644, s.uid, s.gid, []byte(strings.Join(made, "\n")+"\n"))
 	if got := snapshot(t, h.cfg.Root); !maps.Equal(got, want) {
 		t.Fatalf("root:\ngot  %v\nwant %v", got, want)
@@ -291,7 +292,9 @@ func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(readFile(t, h, madeFile)); got != madeSensor+"\ngen "+augenrulesFiles[0]+"\ngen "+augenrulesFiles[1]+"\n" {
+	// The empty usr/local/lib/balistid without a made file reads as one a stopped install made (stoppedMadeDir).
+	if got := string(readFile(t, h, madeFile)); got != madeSensor+"\ndir usr/local/lib/balistid\ngen "+augenrulesFiles[0]+
+		"\ngen "+augenrulesFiles[1]+"\n"+madeFinished+"\n" {
 		t.Fatalf("made %q", got)
 	}
 	if err := h.installSensor(t, s); err != nil {
@@ -299,9 +302,9 @@ func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
 	}
 }
 
-// auditd wanted by another target than the one its enable makes: the sensor neither enables it nor records it, so the
-// remove's disable never takes that link (Codex HIGH on 3095a50).
-func TestSensorLeavesAuditdEnabledElsewhere(t *testing.T) {
+// systemd decides auditd's enablement: every install asks it to enable, whatever links are there, and records nothing
+// for the remove to undo (Codex reply round on 4c0fa0b, F3 and new 1).
+func TestSensorAlwaysAsksSystemdToEnableAuditd(t *testing.T) {
 	h, s, _ := newSensorHost(t)
 	other := "etc/systemd/system/sysinit.target.wants"
 	h.mkdir(t, "etc/systemd/system", 0o755)
@@ -310,11 +313,43 @@ func TestSensorLeavesAuditdEnabledElsewhere(t *testing.T) {
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(readFile(t, h, madeFile)), madeEnabled) {
-		t.Errorf("made records the enabling: %q", readFile(t, h, madeFile))
+	if !slices.Contains(s.cmds, "/usr/bin/systemctl enable -- auditd.service") {
+		t.Errorf("auditd not enabled: %q", s.cmds)
 	}
-	if slices.ContainsFunc(s.cmds, func(c string) bool { return strings.Contains(c, " enable ") }) {
-		t.Errorf("auditd enabled again: %q", s.cmds)
+	if made := string(readFile(t, h, madeFile)); strings.Contains(made, madeEnabled) || !strings.HasSuffix(made, madeFinished+"\n") {
+		t.Errorf("made %q", made)
+	}
+}
+
+// A failed enable, as for a masked auditd, or a failed last write leaves no finished line, and the decoys refuse the
+// mode (Codex reply round on 4c0fa0b, F4).
+func TestASensorInstallThatFailsLastIsNotFinished(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	inner := h.cfg.Run
+	h.cfg.Run = func(ctx context.Context, argv []string) error {
+		if slices.Contains(argv, "enable") {
+			return errors.New("exit status 1")
+		}
+		return inner(ctx, argv)
+	}
+	if err := h.installSensor(t, s); err == nil {
+		t.Fatal("a failed enable passed")
+	}
+	if made := string(readFile(t, h, madeFile)); strings.Contains(made, madeFinished) {
+		t.Fatalf("made %q", made)
+	}
+}
+
+// An empty made-file directory without the made file is what an install stopped after making it leaves: the next
+// install records it, so the remove takes it back (Codex reply round on 4c0fa0b, F8).
+func TestSensorRecordsTheMadeDirectoryAStopLeft(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	h.mkdir(t, path.Dir(madeFile), 0o755)
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if made := string(readFile(t, h, madeFile)); !strings.Contains(made, "dir "+path.Dir(madeFile)+"\n") {
+		t.Fatalf("made %q", made)
 	}
 }
 
@@ -341,9 +376,13 @@ func TestSensorRefusesAHostsOwnAuditRules(t *testing.T) {
 	for _, g := range augenrulesFiles {
 		t.Run(path.Base(g), func(t *testing.T) {
 			h, s, _ := newSensorHost(t)
-			h.put(t, g, []byte("-w /etc/shadow -k own\n"), 0o640)
+			b := "-w /etc/shadow -k own\n" // a .prev refuses even in augenrules' own format (Codex reply round, F5)
+			if g == augenrulesFiles[1] {
+				b = augenrulesHeader + "\n" + b
+			}
+			h.put(t, g, []byte(b), 0o640)
 			before := snapshot(t, h.cfg.Root)
-			if err := h.installSensor(t, s); err == nil || !strings.Contains(err.Error(), "augenrules would replace it") || len(s.cmds) != 0 {
+			if err := h.installSensor(t, s); err == nil || !strings.Contains(err.Error(), "augenrules would") || len(s.cmds) != 0 {
 				t.Fatalf("%v, commands %q", err, s.cmds)
 			}
 			unchanged(t, g, h.cfg.Root, before)
@@ -355,13 +394,11 @@ func TestSensorRefusesAHostsOwnAuditRules(t *testing.T) {
 // it and records no generated file, so the remove leaves it for the next merge (Product on f965515).
 func TestSensorTakesAugenrulesOwnOutput(t *testing.T) {
 	h, s, _ := newSensorHost(t)
-	for _, g := range augenrulesFiles {
-		h.put(t, g, []byte(augenrulesHeader+"\n-D\n"), 0o640)
-	}
+	h.put(t, augenrulesFiles[0], []byte(augenrulesHeader+"\n-D\n"), 0o640)
 	if err := h.installSensor(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if made := string(readFile(t, h, madeFile)); strings.Contains(made, "gen ") {
+	if made := string(readFile(t, h, madeFile)); strings.Contains(made, "gen "+augenrulesFiles[0]+"\n") {
 		t.Errorf("made records a generated file: %q", made)
 	}
 }

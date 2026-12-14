@@ -840,7 +840,7 @@ func overTheSensor(t *testing.T, h *fakeHost) {
 		h.put(t, f, []byte("laurel\n"), 0o640)
 	}
 	h.put(t, auditdWants, []byte("x\n"), 0o644)
-	h.put(t, madeFile, []byte(madeSensor+"\n"), 0o644)
+	h.put(t, madeFile, []byte(madeSensor+"\n"+madeFinished+"\n"), 0o644)
 }
 
 // Over the sensor the install adds nothing to the home but the decoys, writes no locks and no persistence rules, runs
@@ -937,7 +937,9 @@ func TestDecoysRefuseOverASensorInstallStoppedEarly(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(h.cfg.Root, madeFile), []byte("dir etc/laurel\n"), 0o644)) //nolint:gosec // the mode readMade checks
 		},
 		"no Laurel": func(t *testing.T, h *fakeHost) { must(t, os.Remove(filepath.Join(h.cfg.Root, laurelFiles[1]))) },
-		"no auditd": func(t *testing.T, h *fakeHost) { must(t, os.Remove(filepath.Join(h.cfg.Root, auditdWants))) },
+		"not finished": func(t *testing.T, h *fakeHost) {
+			must(t, os.WriteFile(filepath.Join(h.cfg.Root, madeFile), []byte(madeSensor+"\n"), 0o644)) //nolint:gosec // the mode readMade checks
+		},
 	} {
 		t.Run(label, func(t *testing.T) {
 			h, s := newDecoyHost(t)

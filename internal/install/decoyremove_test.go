@@ -927,7 +927,8 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"remove /" + sensorTable[0].dest, "disable auditd.service, which the sensor's install enabled: it stops at the reboot",
+	for _, want := range []string{"remove /" + sensorTable[0].dest,
+		"auditd.service stays enabled: if this host did not run it before the sensor, systemctl disable auditd.service",
 		"delete group balistid-read", "remove /etc/balistid if it is empty: an install made it",
 		"kept /etc/balistid: it holds what no install of this component made",
 		"remove /" + augenrulesFiles[0] + ": augenrules wrote it at a boot after the sensor's install"} {
@@ -935,10 +936,12 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 			t.Errorf("no line %q in %q", want, got.Lines)
 		}
 	}
-	for _, c := range []string{"/usr/bin/systemctl disable -- auditd.service", "/usr/bin/groupdel -- balistid-read"} {
-		if !slices.Contains(r.s.cmds, c) {
-			t.Errorf("did not run %q: %q", c, r.s.cmds)
-		}
+	if !slices.Contains(r.s.cmds, "/usr/bin/groupdel -- balistid-read") {
+		t.Errorf("did not run groupdel: %q", r.s.cmds)
+	}
+	// No link tells what the host had before: the remove never disables auditd (Codex reply round on 4c0fa0b).
+	if slices.ContainsFunc(r.s.cmds, func(c string) bool { return strings.Contains(c, "auditd") }) {
+		t.Errorf("a command on auditd: %q", r.s.cmds)
 	}
 	for _, gone := range []string{sensorTable[0].dest, sensorTable[1].dest, sensorTable[2].dest, madeFile, "etc/laurel",
 		"usr/local/lib/balistid", augenrulesFiles[0]} {

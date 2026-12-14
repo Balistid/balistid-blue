@@ -95,7 +95,7 @@ var pathPrograms = []string{"sh", "awk", "cat", "chmod", "cmp", "cp", "mktemp", 
 var bootPathBefore = []string{"usr/local/sbin", "usr/local/bin", "usr/sbin"}
 
 // Recorder installs the recorder component from dir (ADR 0068). Every check, the signature first, runs before the
-// first write; a refusal changes nothing and runs no command. A failed step stops with what was written in place.
+// first write; a refusal changes nothing: before it only ssh-keygen -Y verify and the decision's logger run, every host-changing command after it, through cfg.Run (TestOnlyRunChangesTheHost). A failed step stops with what was written in place.
 // It enables the units and starts nothing: the reboot loads and locks the rules. Every outcome is logged.
 func Recorder(ctx context.Context, cfg Config, dir, fingerprint string) error {
 	d := Decision{Outcome: "installed", Component: "recorder", Version: buildinfo.Version}
