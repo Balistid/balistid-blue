@@ -314,6 +314,9 @@ func TestARemoveStoppedAtAnyStepGoesOn(t *testing.T) {
 			if _, err := r.remove(t, true); err == nil {
 				t.Fatal("a failed step passed")
 			}
+			if last := r.s.cmds[len(r.s.cmds)-1]; !strings.Contains(last, "/"+step+" ") {
+				t.Fatalf("after the failed %s it ran %q", step, last) // nothing runs after a step that failed
+			}
 			r.s.failCmd = ""
 			if _, err := r.remove(t, true); err != nil {
 				t.Fatalf("the re-run: %v", err)
