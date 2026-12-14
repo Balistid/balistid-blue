@@ -25,7 +25,7 @@ only the recorder configured. The sensor is only auditd's and Laurel's configura
    does what it did. Only root-owned files a finished install wrote decide; a host with both, or neither, is refused.
 3. **A `sensor` component beside the frozen recorder** (ADR 0076 holds): auditd's control rules, Laurel's plugin and
    config, `allowed_signers` and the installer; no daemon, user, CLI or `auditd.conf` of Blue's. It refuses the
-   recorder, a Laurel config it did not write, a host's own `audit.rules` and rules in `rules.d` no install wrote.
+   recorder, a Laurel config it did not write, an `audit.rules` augenrules did not write and rules in `rules.d` no install wrote.
    Then `/usr/local/lib/balistid/balistid-install decoy`, one reboot. io_uring stays on, with no `-e 2` and no
    `audit=1` (3 of 3 VM boots without it recorded a decoy read within 60 s); the rules set the backlog themselves.
 4. **Silence.** Over `sensor`, which records no exec, `SilenceLimit` is off and the state carries the mode; ADR 0102's
