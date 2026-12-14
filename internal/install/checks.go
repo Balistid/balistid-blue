@@ -170,6 +170,9 @@ func runAll(ctx context.Context, cfg Config, argvs ...[]string) error {
 }
 
 // runCommand runs argv with nothing of the caller's environment but the C locale; its output goes to stderr.
+// Every command that changes the host runs through cfg.Run, so a refusal, which returns before the first, changes
+// nothing. Outside it only two read-only programs run: ssh-keygen -Y verify (verify.go) and logger for the decision
+// (decision.go); TestOnlyRunChangesTheHost holds that (Codex MED on 3095a50).
 func runCommand(ctx context.Context, argv []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

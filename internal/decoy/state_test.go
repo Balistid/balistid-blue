@@ -380,3 +380,30 @@ func TestBareDropsThePathAndTheURL(t *testing.T) {
 		}
 	}
 }
+
+// The mode is the sensor's or none, and over the sensor the state names no persistence target and no lock (ADR 0104).
+func TestStateModeIsTheSensorsAlone(t *testing.T) {
+	f := newFixture(t)
+	st := f.st
+	st.Persist, st.Locks, st.Mode = nil, nil, ModeSensor
+	if got, err := decodeState(mustJSON(t, st)); err != nil || got.Mode != ModeSensor {
+		t.Fatalf("the sensor's mode: %+v, %v", got, err)
+	}
+	st.Mode = "recorder"
+	if _, err := decodeState(mustJSON(t, st)); err == nil || !strings.Contains(err.Error(), `mode "recorder"`) {
+		t.Errorf("another mode: %v", err)
+	}
+	st.Mode = ModeSensor
+	for name, change := range map[string]func(*State){
+		"a lock": func(s *State) { s.Locks = []string{"/h/.bashrc"} },
+		"a persistence target": func(s *State) {
+			s.Persist = []PersistTarget{{Path: "/h/.bashrc", Technique: PersistTechniques[0], Kind: "path"}}
+		},
+	} {
+		s := st
+		change(&s)
+		if _, err := decodeState(mustJSON(t, s)); err == nil || !strings.Contains(err.Error(), "over the sensor") {
+			t.Errorf("%s over the sensor: %v", name, err)
+		}
+	}
+}

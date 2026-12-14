@@ -87,7 +87,7 @@ RELEASE_JOB = """
             python3 tools/ci/go_gate.py same "$a/$cmd" "$b/$cmd"
             sha256sum "$a/$cmd"
           done
-          for c in recorder decoy; do
+          for c in recorder decoy sensor; do
             python3 tools/ci/release.py manifest --component "$c" --bin "$a" --tree "$a" \\
               --signers "$a/deploy/install/allowed_signers" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/files-$c"
             mkdir "$RUNNER_TEMP/$c"
@@ -96,10 +96,10 @@ RELEASE_JOB = """
           done
       # The maintainer signs a MANIFEST only if it equals the one this step prints on a push to main (ADR 0058,
       # point 1). A pull request runs its own workflow and can print anything, so the main workflow prints nothing there.
-      - name: MANIFESTs of the recorder and the decoys, and the first-install command
+      - name: MANIFESTs of the recorder, the sensor and the decoys, and the first-install command
         if: github.event_name == 'push'
         run: |
-          for c in recorder decoy; do
+          for c in recorder decoy sensor; do
             echo "MANIFEST of the $c at $GITHUB_SHA:"
             cat "$RUNNER_TEMP/$c/MANIFEST"
           done
@@ -123,6 +123,16 @@ RELEASE_JOB = """
           path: |
             ${{ runner.temp }}/decoy/balistid-decoy-bundle.tar
             ${{ runner.temp }}/decoy/MANIFEST
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload the sensor's bundle and its MANIFEST
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: balistid-sensor-bundle
+          path: |
+            ${{ runner.temp }}/sensor/balistid-sensor-bundle.tar
+            ${{ runner.temp }}/sensor/MANIFEST
           if-no-files-found: error
           retention-days: 30
 """
@@ -222,16 +232,25 @@ class ManifestTest(unittest.TestCase):
         image = {src: (dst, mode) for src, dst, mode in re.findall(r'^\t\{"([^"]+)", "([^"]+)", (0o[0-7]+)\},$', session, re.M)}
         programs = dict(re.findall(r'^\t\{"[^"]+", "\.", "\./cmd/([a-z-]+)", "([a-z/._-]+)"\},$', session, re.M))
         self.assertIn("balistid-collector", programs)
-        for component, src in (("recorder", "recorder.go"), ("decoy", "decoy.go")):
+        package = "".join(go_code((REPO / "internal/install" / f).read_text()) for f in ("recorder.go", "sensor.go"))
+        consts = dict(re.findall(r'^(?:\t|const )([a-zA-Z]+) += "([a-z0-9/._-]+)"$', package, re.M))
+        tables = {}
+        for component, src in (("recorder", "recorder.go"), ("decoy", "decoy.go"), ("sensor", "sensor.go")):
             code = go_code((REPO / "internal/install" / src).read_text())
             table = code[code.index(f"var {component}Table = []target{{"):]
             table = table[:table.index("\n}\n")]
             rows = re.findall(r'^\t\{"([a-z0-9._-]+)", "([a-z0-9/._-]+)", (0o[0-7]+)\},$', table, re.M)
-            consts = dict(re.findall(r'^\t([a-zA-Z]+) += "([a-z0-9/._-]+)"$', code, re.M))
             for name, dest, mode in re.findall(r'^\t\{"([a-z0-9._-]+)", ([a-zA-Z]+ \+ "[^"]+"|[a-zA-Z]+), (0o[0-7]+)\},$', table, re.M):
                 head, _, tail = dest.partition(' + "')
                 rows.append((name, consts[head] + tail.rstrip('"'), mode))
+            for name, head, sep, tail, mode in re.findall(
+                    r'^\t\{"([a-z0-9._-]+)", ([a-zA-Z]+) \+ "([^"]+)" \+ ([a-zA-Z]+), (0o[0-7]+)\},$', table, re.M):
+                rows.append((name, consts[head] + sep + consts[tail], mode))
             names = [name for name, _, _ in rows] + (["allowed_signers"] if "{signersName, " in table else [])
+            tables[component] = names
+            if component == "sensor":  # its bundle carries the decoys' files (sensor.go decoyCarried, ADR 0104)
+                self.assertIn("carries: decoyCarried", code)
+                names = sorted(set(names) | set(tables["decoy"]))
             with self.subTest(component=component):
                 self.assertEqual(sorted(names), sorted(release.files(component)))
             checked = 0
@@ -247,10 +266,11 @@ class ManifestTest(unittest.TestCase):
                     with self.subTest(component=component, name=name):
                         self.assertEqual((dest, mode), (programs[name], "0o755"))
                     checked += 1
-            self.assertEqual(checked, {"recorder": 9, "decoy": 0}[component])
+            self.assertEqual(checked, {"recorder": 9, "decoy": 0, "sensor": 2}[component])
         self.assertIn('return "balistid-" + c.name + "-bundle.tar"',
                       go_code((REPO / "internal/install/component.go").read_text()))
-        self.assertEqual(release.BUNDLE, "balistid-recorder-bundle.tar")
+        # A stranger's first install is the sensor, which the decoys go over (ADR 0104).
+        self.assertEqual((release.FIRST, release.BUNDLE), ("sensor", "balistid-sensor-bundle.tar"))
         verify = go_code((REPO / "internal/install/verify.go").read_text())
         self.assertIn(f'sigName     = "{release.SIG}"', verify)
         self.assertIn(f'signersName = "{release.SIGNERS}"', verify)
@@ -400,8 +420,8 @@ class BundleTest(unittest.TestCase):
         self.assertTrue(all(m.isreg() and m.uid == 0 and m.mtime == 0 for m in members))
 
     def test_a_link_in_the_directory_fails(self):
-        (self.tmp / "files" / "auditd.conf").unlink()
-        (self.tmp / "files" / "auditd.conf").symlink_to("/etc/passwd")
+        (self.tmp / "files" / "laurel-plugin.conf").unlink()
+        (self.tmp / "files" / "laurel-plugin.conf").symlink_to("/etc/passwd")
         with self.assertRaises(ValueError):
             release.bundle(self.tmp / "files", self.tmp / "a.tar")
 
@@ -505,7 +525,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         script, verb, copy, fp = self.mark.read_text().split()
         installer = hashlib.sha256((self.tmp / "stage-work" / "files" / "balistid-install").read_bytes()).hexdigest()
-        self.assertEqual((script, verb, fp), (f"{copy}/{installer}", "recorder", self.key.fingerprint))
+        self.assertEqual((script, verb, fp), (f"{copy}/{installer}", release.FIRST, self.key.fingerprint))
         self.assertTrue(copy.startswith("/tmp/balistid-install."))
         listed = sorted(Path(f"{self.mark}.ls").read_text().split())
         self.assertEqual(listed, sorted([release.BUNDLE, release.SIG, "k", "m", installer]))
@@ -578,7 +598,7 @@ class BootstrapTest(unittest.TestCase):
     def test_a_malformed_bundle_runs_nothing(self):
         data = bytearray(self.bundle.read_bytes())
         with tarfile.open(self.bundle) as tar:
-            offset = next(m.offset for m in tar.getmembers() if m.name == "auditd.conf")
+            offset = next(m.offset for m in tar.getmembers() if m.name == "laurel-plugin.conf")
         data[offset + 148] ^= 0x01  # the header checksum of a member root does not extract
         self.bundle.write_bytes(bytes(data))
         r = self.run_bootstrap(str(self.stage))

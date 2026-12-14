@@ -8,7 +8,7 @@ bundle:    one deterministic tar of that directory. CI uploads it with the MANIF
            on a push to main; the maintainer downloads both.
 build:     the manifest directory from a commit of a local repository, built with the flags of CI's
            go-release job and the upstream toolchain go.mod pins, to compare with CI's.
-bootstrap: the root command CI prints for the first install (the recorder), with the key's fingerprint. In an empty environment
+bootstrap: the root command CI prints for the first install (the sensor), with the key's fingerprint. In an empty environment
            it reads the bundle and the signature with the maintainer's rights (root opens nothing they name),
            capped, into a new root-only directory, and runs the bundle's balistid-install only if the signature
            is by the key with that fingerprint and the binary is the one the signed MANIFEST names.
@@ -54,8 +54,14 @@ COMPONENTS = {
     }),
     "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
+    # The sensor's bundle carries the decoys' files too, under the one signature a stranger checks (ADR 0104).
+    "sensor": (("balistid-decoy",), {
+        "sensor.rules": "deploy/audit/sensor.rules",
+        "laurel-plugin.conf": "deploy/auditd/laurel-plugin.conf",
+        "laurel-config.toml": "deploy/laurel/host.toml",
+    } | {name: f"deploy/decoy/{name}" for name in ("balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
 }
-FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
+FIRST = "sensor"  # the component the bootstrap installs (ADR 0068 point 1, ADR 0104)
 
 
 def bundle_name(component: str) -> str:
@@ -99,7 +105,7 @@ BOOTSTRAP = (
     'h=$(cksum -a sha256 --untagged < "$ro/i") && mv -- "$ro/i" "$ro/${h%% *}" && '
     f'x=$(sed -n "s/^\\([0-9a-f]\\{{64\\}}\\)  {INSTALLER}\\$/\\1/p" "$ro/m") && '
     f'v=$(timeout 20 ssh-keygen -Y verify -f "$ro/k" -I maintainer@balistid.dev -n install@balistid.dev -s "$ro/{SIG}" < "$ro/m") && '
-    'case $v in *" key $1") chmod 700 -- "$ro/$x" && "$ro/$x" recorder "$ro" "$1" ;; '
+    f'case $v in *" key $1") chmod 700 -- "$ro/$x" && "$ro/$x" {FIRST} "$ro" "$1" ;; '
     '*) logger -s -t balistid-install "the manifest is not signed by the typed key"; false ;; esac; '
     'r=$?; rm -rf -- "$ro" || r=9; [ $r = 0 ] || logger -s -t balistid-install "bootstrap stopped, status $r"; exit $r'
 )
@@ -187,8 +193,9 @@ def build(repo: Path, commit: str, component: str, out: Path) -> None:
         env = {"PATH": os.environ["PATH"], "HOME": str(t / "home"), "TMPDIR": tmp,
                "GOPATH": str(t / "gopath"), "GOCACHE": str(t / "cache"), "GOTOOLCHAIN": f"go{pinned[0]}",
                "GOFLAGS": "-mod=readonly", "GOWORK": "off", "CGO_ENABLED": "0"}
-        # The proxy chooses the network path to the toolchain, not what is built.
-        env |= {k: os.environ[k] for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY") if k in os.environ}
+        # The proxy and the CA it is trusted by choose the network path to the toolchain, not what is built.
+        env |= {k: os.environ[k] for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
+                if k in os.environ}
         goversion = subprocess.run(["go", "env", "GOVERSION"], cwd=src, env=env, check=True,
                                    capture_output=True, text=True).stdout.strip()
         if problems := go_gate.toolchain_problems(go_mod, goversion, pinned[0]):

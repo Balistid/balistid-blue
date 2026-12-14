@@ -682,6 +682,58 @@ func TestALateProofIsNoAlert(t *testing.T) {
 	}
 }
 
+// During a test the probe's proofs are its own and logged as seen, and another record of the service's uid is the
+// check's own look, below Info: neither is logged as outside its test (mutation on 562acea: service.go:437, 439).
+func TestOwnRecordsDuringATestAreTheChecks(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(prev)
+	u := newUnit(t)
+	var proofs, look string
+	u.onExec = func(nonce string) error {
+		// the child reads the test path as the service's uid, as on the host
+		u.record(t, strings.Replace(opened(t, u.f.st.TestPath, nonce), `"syscall":257,`,
+			fmt.Sprintf(`"syscall":257,"success":"yes","uid":%d,`, serviceUID), 1))
+		u.proofs(t, nonce)
+		proofs = logs.String()
+		u.record(t, opening(u.f.st.Decoys[0], strings.Repeat("cd", 16), serviceUID, "yes"))
+		look = strings.TrimPrefix(logs.String(), proofs)
+		return nil
+	}
+	u.startTest(t)
+	u.clock.add(wantWait)
+	u.tick(t)
+	if strings.Contains(proofs, "a record of the service's own") || !strings.Contains(proofs, `"msg":"decoy: rule seen"`) {
+		t.Errorf("the proofs logged:\n%s", proofs)
+	}
+	if !strings.Contains(look, `"level":"DEBUG","msg":"decoy: a record of the service's own check"`) ||
+		strings.Contains(look, "outside its test") {
+		t.Errorf("the check's own look logged:\n%s", look)
+	}
+	if got := u.out.take(); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "test passed") }) {
+		t.Errorf("the test: %q", got)
+	}
+}
+
+// A silence limit of 0 never reports a silent file; any other limit does once it has passed (mutation on 562acea:
+// service.go:910).
+func TestSilenceZeroIsOff(t *testing.T) {
+	for _, c := range []struct {
+		silence time.Duration
+		want    bool
+	}{{0, false}, {time.Nanosecond, true}} {
+		u := newUnit(t)
+		u.s.c.Silence = c.silence
+		u.clock.add(time.Second)
+		u.tick(t)
+		got := u.out.take()
+		if sent := slices.Contains(got, "gap in laurel's file "+gapSilent); sent != c.want {
+			t.Errorf("silence %v: %q", c.silence, got)
+		}
+	}
+}
+
 func TestDailyTestFails(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -1666,5 +1718,39 @@ func TestANewGapIsDueAtOnceAfterAnEarlierFailure(t *testing.T) {
 	u.s.gap(t.Context(), gapSilent)
 	if !u.s.gapDue() {
 		t.Fatal("a new gap waits for the retry period of an older failure")
+	}
+}
+
+// Over the sensor no exec is recorded, so a quiet Laurel file is no gap: Silence 0 never sounds (ADR 0104).
+func TestNoSilenceOverTheSensor(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Silence = 0
+	u.clock.add(24 * time.Hour)
+	u.tick(t)
+	if got := u.out.take(); got != nil || len(u.s.gaps) != 0 {
+		t.Fatalf("a day of quiet over the sensor: %q, gaps %q", got, u.s.gaps)
+	}
+}
+
+// The check's identity look at each decoy opens it by O_PATH, which the decoy's rule records under the service's uid:
+// during the check that is the check's own, not a record outside it (Product's gate on c77ace2, 5 such lines a check).
+func TestTheChecksIdentityLookIsNoStray(t *testing.T) {
+	logs := captureLogs(t)
+	u := newUnit(t)
+	u.onExec = func(nonce string) error {
+		for _, d := range u.f.st.Decoys {
+			u.record(t, ownOpened(t, d.Path, "balistid-decoy"))
+		}
+		u.record(t, ownOpened(t, u.f.st.TestPath, nonce))
+		u.proofs(t, nonce)
+		return nil
+	}
+	u.startTest(t)
+	u.tick(t)
+	if got := u.out.take(); !same(got, []string{"test passed " + u.execs[0] + " (restarted)"}) {
+		t.Fatalf("got %q", got)
+	}
+	if got := records(t, logs, "decoy: a record of the service's own uid outside its test"); got != nil {
+		t.Errorf("the check's own look logged as outside it: %v", got)
 	}
 }

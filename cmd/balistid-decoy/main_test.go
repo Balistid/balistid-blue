@@ -295,3 +295,16 @@ func TestHostOfTheMachine(t *testing.T) {
 		t.Fatal("a cursor without a StateDirectory")
 	}
 }
+
+// Over the sensor the service gets no silence limit (ADR 0104).
+func TestConfigOverTheSensorHasNoSilence(t *testing.T) {
+	h, _ := testHost(t)
+	st := decoy.State{SchemaVersion: 1, TestPath: "/h/t", TestIno: 14, Mode: decoy.ModeSensor}
+	send, err := decoy.NewNtfy(h.base, testTopic, newClient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := config(h, st, send); c.Silence != 0 {
+		t.Errorf("silence %v over the sensor", c.Silence)
+	}
+}
