@@ -737,3 +737,32 @@ func TestMessagesSoundByWhatTheySay(t *testing.T) {
 		t.Fatalf("the passed test sounds %d: %q", p, u.out.texts)
 	}
 }
+
+// A decoy's parent moved drops its rules even under -e 2 and leaves one CONFIG_CHANGE: it rings at once, high, as a
+// touch would. Before 14.12.2026 the service dropped it, and a parent moved back passed every later check.
+func TestADecoyRuleRemovedRings(t *testing.T) {
+	u := newUnit(t)
+	u.record(t, `{"ID":"1796561395.912:546","CONFIG_CHANGE":[{"auid":1000,"ses":"2op=remove_rule","path":"/h/.aws/x","key":"`+
+		auditKey+`","list":4,"res":1}],"SYSCALL":{"syscall":"rename","exe":"/usr/bin/mv","success":"yes"}}`)
+	got := u.out.take()
+	if !same(got, []string{"decoy rule removed"}) {
+		t.Fatalf("got %q", got)
+	}
+	if title := (said{kind: kindDecoyRemoved}).title(); title != "Stopped watching fake keys" {
+		t.Errorf("title %q", title)
+	}
+	if p := (said{kind: kindDecoyRemoved}).priority(); p != PriorityHigh {
+		t.Errorf("priority %v", p)
+	}
+	for _, items := range []string{
+		`[{"ses":"1op=add_rule","key":"` + auditKey + `"}]`,
+		`[{"ses":"1op=remove_rule","key":"` + PersistPrefix + `rc"}]`,
+		`[{"op":"remove_rule","key":"other"}]`,
+	} {
+		ev := map[string]any{}
+		must(t, json.Unmarshal([]byte(`{"CONFIG_CHANGE":`+items+`}`), &ev))
+		if decoyRuleRemoved(ev) {
+			t.Errorf("%s: a decoy rule removed", items)
+		}
+	}
+}

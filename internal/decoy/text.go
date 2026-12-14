@@ -14,14 +14,15 @@ import (
 type kind int
 
 const (
-	_             kind = iota
-	kindDecoy          // a program at a decoy
-	kindReader         // the desktop's own file dialog or file manager at a decoy
-	kindUnmatched      // a record of the decoy rules that names no decoy
-	kindPersist        // a write to a place programs start from
-	kindKeyRead        // a read of the maintainer's own SSH key
-	kindRemoved        // a persistence rule the kernel removed
-	kindGap            // records the service could not read
+	_                kind = iota
+	kindDecoy             // a program at a decoy
+	kindReader            // the desktop's own file dialog or file manager at a decoy
+	kindUnmatched         // a record of the decoy rules that names no decoy
+	kindPersist           // a write to a place programs start from
+	kindKeyRead           // a read of the maintainer's own SSH key
+	kindRemoved           // a persistence rule the kernel removed
+	kindGap               // records the service could not read
+	kindDecoyRemoved      // a decoy rule the kernel removed; last, so no kind before it changes its number
 )
 
 // said is what one message tells the maintainer. exe, comm, parent and file are the record's, so a process chose
@@ -51,7 +52,7 @@ func (a said) pair() string {
 // (held). Nothing is dropped for its priority.
 func (a said) priority() Priority {
 	switch a.kind {
-	case kindDecoy, kindUnmatched:
+	case kindDecoy, kindUnmatched, kindDecoyRemoved:
 		return PriorityHigh
 	case kindKeyRead:
 		if a.tool {
@@ -235,6 +236,8 @@ func (a said) title() string {
 		return strings.ToUpper(p.noun[:1]) + p.noun[1:] + " changed"
 	case kindRemoved:
 		return "Stopped watching: " + p.noun
+	case kindDecoyRemoved:
+		return "Stopped watching fake keys"
 	case kindGap:
 		return "Watch gap: records unread"
 	}
@@ -273,6 +276,8 @@ func (a said) lines() (string, string) {
 		return at, placeOf(a.technique).advice
 	case kindRemoved:
 		return onTrial + "A watched place was moved or deleted.", "Put it back and reboot to watch it again."
+	case kindDecoyRemoved:
+		return "A fake key's folder was moved or deleted; reads of it go unseen.", "Not you? Stop your agent (Ctrl+C). Put it back, reboot."
 	case kindGap:
 		return reason(a.cause) + "; anything then may be unseen.", "If it repeats, see: journalctl -u balistid-decoy -n 50"
 	}
