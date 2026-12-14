@@ -829,7 +829,7 @@ func (s *service) watchedAll() []*watched {
 	for i := range s.decoys {
 		all = append(all, &s.decoys[i])
 	}
-	all = append(all, &s.unmatched)
+	all = append(all, &s.unmatched, &s.decoysGone) // decoysGone: /code-review on 6c48cdd
 	all = append(all, s.gapWins...)
 	all = append(all, &s.keyTools)
 	for i := range s.persist {

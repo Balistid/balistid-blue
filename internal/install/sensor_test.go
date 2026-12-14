@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func TestSensorInstallsExactlyTheSensor(t *testing.T) {
 	for _, f := range sensorTable {
 		want[filepath.Join(h.cfg.Root, f.dest)] = entryOf(f.mode, s.uid, s.gid, files[f.name])
 	}
-	var made []string // what the remove takes back: every directory it made and auditd's enablement
+	made := []string{madeSensor} // what the remove takes back: every directory it made and auditd's enablement
 	for _, d := range sensorComponent.created {
 		if _, was := before[filepath.Join(h.cfg.Root, d)]; !was {
 			made = append(made, "dir "+d)
@@ -238,5 +239,27 @@ func TestDecoysOverTheSensorRecordWhatTheyMade(t *testing.T) {
 		if !slices.Contains(made, a) {
 			t.Errorf("no %q in %q", a, made)
 		}
+	}
+}
+
+// A host that had every directory, auditd enabled and audit.rules: the first install makes nothing but still records
+// that it ran, so a second install takes the Laurel files it wrote as its own (/code-review on 6c48cdd).
+func TestASensorThatMadeNothingInstallsAgain(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	for _, d := range sensorComponent.created {
+		h.mkdir(t, d, 0o755)
+	}
+	h.mkdir(t, path.Dir(auditdWants), 0o755)
+	h.put(t, auditdWants, []byte("x\n"), 0o644)
+	h.put(t, augenrulesFiles[0], []byte("-D\n"), 0o640)
+	h.put(t, augenrulesFiles[1], []byte("-D\n"), 0o640)
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readFile(t, h, madeFile)); got != madeSensor+"\n" {
+		t.Fatalf("made %q", got)
+	}
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatalf("again: %v", err)
 	}
 }
