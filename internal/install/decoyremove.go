@@ -375,9 +375,15 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 	return nil
 }
 
-// lastComponent is whether none of the recorder's own programs and units is installed, so the installer and the
-// signers go too. Its configs do not count: the audit package ships /etc/audit/auditd.conf (critic on 4fdafed).
+// lastComponent is whether neither the cage nor any of the recorder's own programs and units is installed, so the
+// installer and the signers go too. The recorder's configs do not count: the audit package ships
+// /etc/audit/auditd.conf (critic on 4fdafed). The cage's remove runs on the installer (ADR 0105).
 func lastComponent(host *os.Root) (bool, error) {
+	for _, f := range []string{cageScript, cageRecord} {
+		if found, err := present(host, f); err != nil || found {
+			return false, err
+		}
+	}
 	for _, t := range recorderTable {
 		if slices.Contains(sharedFiles, t.dest) || !strings.HasPrefix(t.dest, "usr/local/") && !strings.HasPrefix(t.dest, "etc/systemd/") {
 			continue

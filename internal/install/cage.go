@@ -75,7 +75,7 @@ func installCage(ctx context.Context, cfg Config, dir, fingerprint string, d *De
 		return err
 	}
 	if !absent[cageScript] {
-		if _, err := cageOwn(cfg, host, written); err != nil {
+		if err := cageOwn(cfg, host, written); err != nil {
 			return err
 		}
 	}
@@ -117,18 +117,18 @@ func cageWritten(cfg Config, host *os.Root) ([]string, error) {
 	return lines, nil
 }
 
-// cageOwn is whether the script at cageScript is one this installer wrote: root's 0755, its sha256 in the record.
-// Anything else there refuses, so a script of the host's own is never replaced or removed.
-func cageOwn(cfg Config, host *os.Root, written []string) (bool, error) {
+// cageOwn refuses unless the script at cageScript is one this installer wrote: root's 0755, its sha256 in the
+// record. So a script of the host's own is never replaced, run or removed.
+func cageOwn(cfg Config, host *os.Root, written []string) error {
 	b, err := rootFile(cfg, host, cageScript, 0o755, 1<<20)
 	if err != nil {
-		return false, fmt.Errorf("/%s: %w: move it away first", cageScript, err)
+		return fmt.Errorf("/%s: %w: move it away first", cageScript, err)
 	}
 	sum := sha256.Sum256(b)
 	if !slices.Contains(written, hex.EncodeToString(sum[:])) {
-		return false, fmt.Errorf("/%s is there and no cage install wrote it: move it away first", cageScript)
+		return fmt.Errorf("/%s is there and no cage install wrote it: move it away first", cageScript)
 	}
-	return true, nil
+	return nil
 }
 
 // CageRemoval is what remove cage did or would do, a line each.
@@ -142,17 +142,18 @@ type CageRemoval struct {
 // record. Without yes it says what it would do and changes nothing. The installer and the signers stay: other
 // components use them. Every outcome is logged.
 func RemoveCage(ctx context.Context, cfg Config, yes bool) (CageRemoval, error) {
-	d := Decision{Outcome: "removed", Component: "cage", Version: buildinfo.Version}
-	if !yes {
-		d.Outcome = "planned"
-	}
+	d := Decision{Outcome: "remove planned", Component: "cage", Version: buildinfo.Version}
 	changing := false
 	r, err := removeCage(ctx, cfg, yes, &changing)
-	switch {
+	switch { // the decoy remove's words (RemoveDecoy)
 	case err != nil && changing:
-		d.Outcome, d.Reason = "stopped", err.Error()
+		d.Outcome, d.Reason = "remove stopped", err.Error()
 	case err != nil:
-		d.Outcome, d.Reason = "refused", err.Error()
+		d.Outcome, d.Reason = "remove refused", err.Error()
+	case r.Nothing:
+		d.Outcome = "nothing to remove"
+	case yes:
+		d.Outcome = "removed"
 	}
 	cfg.Log(ctx, d)
 	return r, err
@@ -174,7 +175,7 @@ func removeCage(ctx context.Context, cfg Config, yes bool, changing *bool) (Cage
 		return r, err
 	}
 	if script {
-		if _, err := cageOwn(cfg, host, written); err != nil {
+		if err := cageOwn(cfg, host, written); err != nil {
 			return r, err
 		}
 	}

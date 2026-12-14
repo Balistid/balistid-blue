@@ -364,21 +364,28 @@ func TestARemoveStoppedAtAnyStepGoesOn(t *testing.T) {
 	}
 }
 
-// With the recorder installed, the installer and the signers it shares stay.
+// With the recorder or the cage installed, the installer and the signers they share stay: the cage's remove needs
+// the installer, its next install the signers (ADR 0105).
 func TestTheRecordersSharedFilesStay(t *testing.T) {
-	r := newRemoveHost(t)
-	r.put(t, recorderTable[0].dest, []byte("collector\n"), 0o755)
-	got, err := r.remove(t, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range sharedFiles {
-		if _, err := os.Lstat(filepath.Join(r.cfg.Root, n)); err != nil {
-			t.Errorf("/%s went: %v", n, err)
-		}
-	}
-	if !slices.ContainsFunc(got.Lines, func(l string) bool { return strings.HasPrefix(l, "keep /"+sharedFiles[0]) }) {
-		t.Errorf("the plan does not say the shared files stay: %q", got.Lines)
+	for label, other := range map[string]string{"recorder": recorderTable[0].dest, "cage script": cageScript,
+		"cage record": cageRecord} {
+		t.Run(label, func(t *testing.T) {
+			r := newRemoveHost(t)
+			r.mkdir(t, "usr/local/bin", 0o755)
+			r.put(t, other, []byte("other component\n"), 0o755)
+			got, err := r.remove(t, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range sharedFiles {
+				if _, err := os.Lstat(filepath.Join(r.cfg.Root, n)); err != nil {
+					t.Errorf("/%s went: %v", n, err)
+				}
+			}
+			if !slices.ContainsFunc(got.Lines, func(l string) bool { return strings.HasPrefix(l, "keep /"+sharedFiles[0]) }) {
+				t.Errorf("the plan does not say the shared files stay: %q", got.Lines)
+			}
+		})
 	}
 }
 
