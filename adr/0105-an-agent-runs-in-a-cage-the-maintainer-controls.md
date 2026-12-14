@@ -31,7 +31,8 @@ The lead decided it becomes an optional component here, so it ships through the 
 5. `balistid-install remove cage --yes` runs `cage remove --yes`, then removes the script only if it is the file the
    install recorded (`/usr/local/lib/balistid/cage-installed`, its sha256).
 6. Proof is local: the VM harness under `tools/cage-vm/` writes its log with the script's sha256 and the line its
-   gates print. A CI gate fails a change to the script without a log of that sha. A VM job in CI comes when the cage
+   gates print. A CI gate fails a change to the script without a log of that sha. The log proves the harness's gates; the rest of
+   `acceptance/cage.toml` is Product's cagetest on the same sha. A VM job in CI comes when the cage
    is offered to anyone but the maintainer. The numbers are `acceptance/cage.toml`.
 
 ## Why not an existing tool alone (R9)
