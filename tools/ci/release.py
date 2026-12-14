@@ -193,8 +193,9 @@ def build(repo: Path, commit: str, component: str, out: Path) -> None:
         env = {"PATH": os.environ["PATH"], "HOME": str(t / "home"), "TMPDIR": tmp,
                "GOPATH": str(t / "gopath"), "GOCACHE": str(t / "cache"), "GOTOOLCHAIN": f"go{pinned[0]}",
                "GOFLAGS": "-mod=readonly", "GOWORK": "off", "CGO_ENABLED": "0"}
-        # The proxy chooses the network path to the toolchain, not what is built.
-        env |= {k: os.environ[k] for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY") if k in os.environ}
+        # The proxy and the CA it is trusted by choose the network path to the toolchain, not what is built.
+        env |= {k: os.environ[k] for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
+                if k in os.environ}
         goversion = subprocess.run(["go", "env", "GOVERSION"], cwd=src, env=env, check=True,
                                    capture_output=True, text=True).stdout.strip()
         if problems := go_gate.toolchain_problems(go_mod, goversion, pinned[0]):
