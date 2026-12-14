@@ -190,7 +190,7 @@ func TestDecoysInstallFromTheSensorsRelease(t *testing.T) {
 func TestDecoysPreferTheirOwnBundle(t *testing.T) {
 	h, s := newDecoyHost(t)
 	overTheSensor(t, h)
-	must(t, os.WriteFile(filepath.Join(h.dir, sensorComponent.bundle()), []byte("not a tar"), 0o644))
+	must(t, os.WriteFile(filepath.Join(h.dir, sensorComponent.bundle()), []byte("not a tar"), 0o600))
 	if err := h.installDecoys(t, s); err != nil {
 		t.Fatal(err)
 	}
