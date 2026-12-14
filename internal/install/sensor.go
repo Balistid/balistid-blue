@@ -28,9 +28,34 @@ var sensorTable = []target{
 }
 
 // The audit package makes neither rules.d nor plugins.d: on a clean Arch the sensor creates them.
-var sensorComponent = component{name: "sensor", table: sensorTable,
+var sensorComponent = component{name: "sensor", table: sensorTable, carries: decoyCarried,
 	trusted: []string{"usr/local/lib", "etc/audit"},
 	created: []string{"usr/local/lib/balistid", signersDir, "etc/laurel", rulesDir, "etc/audit/plugins.d"},
+}
+
+// decoyCarried are the decoys' files the sensor's bundle carries: every name of decoyTable the sensor's has not.
+var decoyCarried = func() []string {
+	var names []string
+	for _, f := range decoyTable {
+		if !slices.ContainsFunc(sensorTable, func(s target) bool { return s.name == f.name }) {
+			names = append(names, f.name)
+		}
+	}
+	return names
+}()
+
+// decoyRelease is the decoys' signed release in dir: their own bundle where it lies there, else the sensor's, which
+// carries their files under the same signature (ADR 0104). Either is checked whole before anything is used.
+func decoyRelease(ctx context.Context, cfg Config, host *os.Root, dir, fingerprint string, d *Decision) (Release, error) {
+	if in, err := os.OpenRoot(dir); err == nil {
+		_, own := in.Lstat(decoyComponent.bundle())
+		_, carried := in.Lstat(sensorComponent.bundle())
+		_ = in.Close() // read-only
+		if errors.Is(own, fs.ErrNotExist) && carried == nil {
+			return sensorComponent.released(ctx, cfg, host, dir, fingerprint, d)
+		}
+	}
+	return decoyComponent.released(ctx, cfg, host, dir, fingerprint, d)
 }
 
 // madeFile lists what the sensor's and the decoys' installs over the sensor made that the host had not: each directory

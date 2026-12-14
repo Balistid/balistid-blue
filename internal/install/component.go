@@ -31,6 +31,9 @@ type component struct {
 	late []string
 	// tmpRoot is the directory its tmpfiles may make and make directories under; empty is stateDir.
 	tmpRoot string
+	// carries are another component's table names its bundle holds too, signed by the same MANIFEST and never
+	// written by this component's install: the sensor's carries the decoys', so a stranger downloads one release.
+	carries []string
 }
 
 // components are the ones balistid-install installs, by the name a MANIFEST gives.
@@ -51,9 +54,9 @@ func (c component) released(ctx context.Context, cfg Config, host *os.Root, dir,
 	if r.Manifest.Component != c.name {
 		return Release{}, fmt.Errorf("the manifest is not of the %s component", c.name)
 	}
-	names := make([]string, len(c.table))
-	for i, f := range c.table {
-		names[i] = f.name
+	names := slices.Clone(c.carries)
+	for _, f := range c.table {
+		names = append(names, f.name)
 	}
 	if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(maps.Keys(r.Files))) {
 		return Release{}, fmt.Errorf("the manifest's files are not the %s's", c.name)

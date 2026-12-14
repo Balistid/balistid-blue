@@ -136,7 +136,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	defer host.Close() //nolint:errcheck // every write is synced
 	c := decoyComponent
-	r, err := c.released(ctx, cfg, host, dir, fingerprint, d)
+	r, err := decoyRelease(ctx, cfg, host, dir, fingerprint, d)
 	if err != nil {
 		return err
 	}
