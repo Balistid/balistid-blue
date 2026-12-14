@@ -136,6 +136,7 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 		switch {
 		case err != nil:
 			return 1 // RemoveDecoy logged the reason
+		case r.Nothing:
 		case !yes:
 			fmt.Println("nothing is removed: run again with --yes to remove it")
 		default:

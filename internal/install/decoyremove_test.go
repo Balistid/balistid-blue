@@ -28,6 +28,7 @@ type removeHost struct {
 	// groupStays: userdel leaves the service's group, as one with another member, so groupdel runs.
 	groupStays bool
 	confs      []string // each conf tmpfiles read, as written
+	userGone   bool     // userdel ran: the service's user is gone, its group as groupStays says
 }
 
 var removeStartup = map[string]string{".bashrc": "alias ll='ls -l'\n", ".zshrc": "setopt nobeep\n"}
@@ -65,13 +66,20 @@ func newRemoveHost(t *testing.T) *removeHost {
 				return r.tmpfiles(t, conf)
 			}
 		case "userdel":
-			s.cmds, s.groupMade = append(s.cmds, strings.Join(argv, " ")), s.groupMade && r.groupStays
+			s.cmds, s.groupMade, r.userGone = append(s.cmds, strings.Join(argv, " ")), s.groupMade && r.groupStays, true
 			return nil
 		case "groupdel":
 			s.cmds, s.groupMade = append(s.cmds, strings.Join(argv, " ")), false
 			return nil
 		}
 		return install(ctx, argv)
+	}
+	lookupUser := h.cfg.LookupUser
+	h.cfg.LookupUser = func(name string) (int, error) {
+		if name == decoyGroup && r.userGone {
+			return 0, errors.New("unknown user")
+		}
+		return lookupUser(name)
 	}
 	keepsCtx(t, h)
 	return r
@@ -193,7 +201,7 @@ func TestRemoveTakesWhatTheInstallMadeAndNothingElse(t *testing.T) {
 		t.Errorf("uid %d, log %q", got.UID, r.s.logs)
 	}
 	again, err := r.remove(t, true) // nothing left: a second run changes nothing and says so
-	if err != nil || len(r.s.cmds) != 0 || !slices.Equal(again.Lines, []string{"nothing of the decoy component is installed"}) {
+	if err != nil || len(r.s.cmds) != 0 || !again.Nothing || !slices.Equal(again.Lines, []string{"nothing of the decoy component is installed"}) {
 		t.Fatalf("again: %v, %q, %q", err, r.s.cmds, again.Lines)
 	}
 }
@@ -519,5 +527,23 @@ func TestTheRemoveRefusesWhatIsNotRoots(t *testing.T) {
 				t.Fatalf("a refusal changed the root or ran %q; log %q", r.s.cmds, r.s.logs)
 			}
 		})
+	}
+}
+
+// A userdel that left the service's group: the plan says the group goes, and --yes takes it (code review on a647fa9).
+func TestAGroupLeftWithoutItsUserIsNamedAndGoes(t *testing.T) {
+	r := newRemoveHost(t)
+	r.groupStays = true
+	r.s.failCmd = "groupdel"
+	if _, err := r.remove(t, true); err == nil {
+		t.Fatal("a failed groupdel passed")
+	}
+	r.s.failCmd = ""
+	plan, err := r.remove(t, false)
+	if err != nil || plan.Nothing || !slices.Equal(plan.Lines, []string{"delete group balistid-decoy", "keep group balistid-read: Laurel and the recorder read with it"}) {
+		t.Fatalf("plan %q, %v", plan.Lines, err)
+	}
+	if _, err := r.remove(t, true); err != nil || !slices.Equal(r.s.cmds, []string{"/usr/bin/groupdel -- balistid-decoy"}) {
+		t.Fatalf("%v, commands %q", err, r.s.cmds)
 	}
 }

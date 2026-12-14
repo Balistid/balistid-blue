@@ -51,5 +51,7 @@ took eight groups of root commands. ADR 0040 counts `uninstall_leftovers` but no
 - Residual: the kernel keeps the rules it loaded until the reboot (`-e 2`). No one reads their records, since the
   service has stopped.
 - Residual: the group `balistid-read` and empty directories stay until the sensor's own remove.
+- Residual: a re-run after a stop that took the unit but not the user stops no process of the service's uid; userdel
+  then fails, and the remove stops naming that step.
 - The measurement in the VM is a clean Arch with the install, the remove, a reboot and a second inventory: no file
   the decoy component writes differs but the noise of dry run 4 and the group kept.

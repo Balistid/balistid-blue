@@ -385,6 +385,13 @@ func TestRunRemovesTheDecoyComponent(t *testing.T) {
 	if !slices.Equal(yeses, []bool{false, true, true}) {
 		t.Errorf("remove called with %v", yeses)
 	}
+	nothing := installers{remove: func(context.Context, install.Config, string, bool) (install.Removal, error) {
+		return install.Removal{Lines: []string{"nothing of the decoy component is installed"}, Nothing: true, UID: -1}, nil
+	}}
+	if code, out, _ := outputWith(t, cfg, nothing, []string{"remove", "decoy", "maint", "--yes"}, 0); code != 0 ||
+		out != "nothing of the decoy component is installed\n" {
+		t.Errorf("nothing installed: exit %d, stdout %q", code, out) // no reboot, no ACL, for a run that changed nothing
+	}
 	if gone := removeDone(install.Removal{Home: "/home/m", UID: -1}); !strings.Contains(gone, "getfacl /home/m /home/m/.ssh") {
 		t.Errorf("without the uid: %q", gone)
 	}
