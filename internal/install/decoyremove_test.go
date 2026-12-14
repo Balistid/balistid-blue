@@ -1072,3 +1072,49 @@ func TestRemoveKeepsAHostsOwnLaurelWhereNoSensorRan(t *testing.T) {
 		}
 	}
 }
+
+// A decoy moved away while the remove runs, after its plan, fails it with its count as one moved before would.
+func TestADecoyMovedDuringTheRemoveIsCounted(t *testing.T) {
+	r := newRemoveHost(t)
+	st := r.state(t)
+	inner := r.cfg.Run
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if slices.Contains(argv, "balistid-decoy.service") {
+			p := filepath.Join(r.cfg.Root, st.Decoys[0].Path)
+			must(t, os.Rename(p, p+".moved"))
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); !errors.Is(err, ErrDecoysAway) || !strings.Contains(err.Error(), "1 of them") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A remove over the sensor stopped as the installer goes keeps the made file's line for the installer's directory, so a
+// run again takes the directory back (Codex MED on 3095a50).
+func TestAStopAtTheInstallerKeepsItsDirectoryKnown(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	inner, failed := r.cfg.Run, false
+	r.cfg.Run = func(ctx context.Context, argv []string) error {
+		if !failed && slices.Contains(argv, "/"+removeConf) {
+			if b, _ := os.ReadFile(filepath.Join(r.cfg.Root, removeConf)); strings.Contains(string(b), "r /"+sharedFiles[0]+"\n") {
+				failed = true
+				return errors.New("exit status 1")
+			}
+		}
+		return inner(ctx, argv)
+	}
+	if _, err := r.remove(t, true); err == nil {
+		t.Fatal("the stopped run passed")
+	}
+	if got := string(readFile(t, r.fakeHost, madeFile)); got != "dir "+path.Dir(sharedFiles[0])+"\n" {
+		t.Fatalf("made after the stop: %q", got)
+	}
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatalf("run again: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.cfg.Root, path.Dir(sharedFiles[0]))); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the installer's directory stayed: %v", err)
+	}
+}

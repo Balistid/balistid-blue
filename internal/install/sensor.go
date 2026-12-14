@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -46,6 +47,22 @@ var decoyCarried = func() []string {
 	}
 	return names
 }()
+
+// createDirsMadeFirst makes the made file's directory, records made, then makes the other directories absent: the made
+// file names each before it exists, so a run stopped between keeps its provenance; only the made file's own directory,
+// made first, can be lost that way (Codex MED on 3095a50).
+func (c component) createDirsMadeFirst(cfg Config, host *os.Root, absent map[string]bool, made []string) error {
+	md := path.Dir(madeFile)
+	if err := c.createDirs(host, map[string]bool{md: absent[md]}); err != nil {
+		return err
+	}
+	if err := recordMade(cfg, host, made); err != nil {
+		return err
+	}
+	rest := maps.Clone(absent)
+	delete(rest, md)
+	return c.createDirs(host, rest)
+}
 
 // auditdLinked is whether any unit directory of /etc/systemd/system wants or aliases auditd: the remove's systemctl
 // disable takes every such link, so the install records enabling auditd only where none was (Codex HIGH on 3095a50).
@@ -264,10 +281,9 @@ func sensor(ctx context.Context, cfg Config, dir, fingerprint string, d *Decisio
 		made = append(made, madeEnabled)
 	}
 	*writing = true
-	if err := c.createDirs(host, absent); err != nil {
-		return err
-	}
-	if err := recordMade(cfg, host, made); err != nil {
+	// The made file is written before the directories it names exist, so a run stopped between keeps their provenance;
+	// only its own directory, made first, can be lost that way (Codex MED on 3095a50).
+	if err := c.createDirsMadeFirst(cfg, host, absent, made); err != nil {
 		return err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {

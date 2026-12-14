@@ -271,13 +271,12 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		}
 	}
 	*writing = true
-	if err := c.createDirs(host, absent); err != nil {
-		return err
-	}
-	if sensor {
-		if err := recordMade(cfg, host, madeDirsOf(c.created, absent)); err != nil {
+	if sensor { // recorded before they exist: a run stopped between keeps their provenance (Codex MED on 3095a50)
+		if err := c.createDirsMadeFirst(cfg, host, absent, madeDirsOf(c.created, absent)); err != nil {
 			return err
 		}
+	} else if err := c.createDirs(host, absent); err != nil {
+		return err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
 		return err

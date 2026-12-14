@@ -17,6 +17,7 @@ import (
 
 	"github.com/Balistid/balistid-blue/internal/buildinfo"
 	"github.com/Balistid/balistid-blue/internal/decoy"
+	"github.com/Balistid/balistid-blue/internal/wholefile"
 )
 
 // The remove's files for systemd-tmpfiles, which carries every change by a fixed path (ADR 0103): unlockConf drops the
@@ -151,10 +152,18 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 		return r, err
 	}
 	for _, d := range r.gone { // checked again just before: another file put there since stops the remove
-		if err := removable(home, d, r.acct.UID); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// A decoy moved away after the plan counts as one moved before it (Codex MED on 3095a50).
+		switch err := removable(home, d, r.acct.UID); {
+		case errors.Is(err, fs.ErrNotExist):
+			r.away++
+			continue
+		case err != nil:
 			return r, err
 		}
-		if err := home.Remove(path.Base(d.Path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		switch err := home.Remove(path.Base(d.Path)); {
+		case errors.Is(err, fs.ErrNotExist):
+			r.away++
+		case err != nil:
 			return r, fmt.Errorf("step decoy %d: %w", d.Number, unnamed(err))
 		}
 	}
@@ -191,8 +200,17 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 	// The signers, checked gone; the directories the installs made but the installer's; then madeFile, which names
 	// them, and the installer alone; its directory last. A run stopped before the installer goes can run again.
 	installerDir := path.Dir(sharedFiles[0])
-	for _, s := range []string{sharedFiles[1], "", madeFile, sharedFiles[0], installerDir} {
+	// The made file, before the installer goes, keeps only the installer's directory: a run stopped between them still
+	// knows to take that directory back (Codex MED on 3095a50).
+	installerMade := slices.Contains(deepestFirst(r.made), installerDir)
+	for _, s := range []string{sharedFiles[1], "", "keep", sharedFiles[0], madeFile, installerDir} {
 		switch {
+		case s == "keep":
+			if installerMade && slices.Contains(r.shared, madeFile) {
+				if err := wholefile.WriteIn(host, madeFile, []byte("dir "+installerDir+"\n"), 0o644); err != nil {
+					return r, fmt.Errorf("step write /%s: %w", madeFile, err)
+				}
+			}
 		case s == "":
 			for _, d := range deepestFirst(r.made) {
 				if d != installerDir {
@@ -202,7 +220,7 @@ func removeDecoy(ctx context.Context, cfg Config, user string, yes bool, changin
 				}
 			}
 		case s == installerDir:
-			if slices.Contains(deepestFirst(r.made), s) {
+			if installerMade {
 				if err := r.rmdir(host, s); err != nil {
 					return r, err
 				}

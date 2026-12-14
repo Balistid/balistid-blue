@@ -318,3 +318,20 @@ func TestSensorLeavesAuditdEnabledElsewhere(t *testing.T) {
 		t.Errorf("auditd enabled again: %q", s.cmds)
 	}
 }
+
+// A sensor install stopped while it creates its directories has recorded them first: the made file names each it was
+// about to create, so a remove can take back the ones a retry finds present (Codex MED on 3095a50).
+func TestSensorRecordsItsDirectoriesBeforeMakingThem(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	h.chmod(t, "etc", 0o555) // the first directory under it cannot be made
+	t.Cleanup(func() { h.chmod(t, "etc", 0o755) })
+	if err := h.installSensor(t, s); err == nil || !strings.Contains(err.Error(), "step create /etc/") {
+		t.Fatalf("%v", err)
+	}
+	made := string(readFile(t, h, madeFile))
+	for _, d := range []string{"etc/laurel"} {
+		if !strings.Contains(made, "dir "+d+"\n") {
+			t.Errorf("made lacks %s: %q", d, made)
+		}
+	}
+}
