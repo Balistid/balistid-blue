@@ -1668,3 +1668,14 @@ func TestANewGapIsDueAtOnceAfterAnEarlierFailure(t *testing.T) {
 		t.Fatal("a new gap waits for the retry period of an older failure")
 	}
 }
+
+// Over the sensor no exec is recorded, so a quiet Laurel file is no gap: Silence 0 never sounds (ADR 0104).
+func TestNoSilenceOverTheSensor(t *testing.T) {
+	u := newUnit(t)
+	u.s.c.Silence = 0
+	u.clock.add(24 * time.Hour)
+	u.tick(t)
+	if got := u.out.take(); got != nil || len(u.s.gaps) != 0 {
+		t.Fatalf("a day of quiet over the sensor: %q, gaps %q", got, u.s.gaps)
+	}
+}
