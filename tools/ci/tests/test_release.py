@@ -87,7 +87,7 @@ RELEASE_JOB = """
             python3 tools/ci/go_gate.py same "$a/$cmd" "$b/$cmd"
             sha256sum "$a/$cmd"
           done
-          for c in recorder decoy cage; do
+          for c in recorder decoy sensor cage; do
             python3 tools/ci/release.py manifest --component "$c" --bin "$a" --tree "$a" \\
               --signers "$a/deploy/install/allowed_signers" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/files-$c"
             mkdir "$RUNNER_TEMP/$c"
@@ -96,10 +96,10 @@ RELEASE_JOB = """
           done
       # The maintainer signs a MANIFEST only if it equals the one this step prints on a push to main (ADR 0058,
       # point 1). A pull request runs its own workflow and can print anything, so the main workflow prints nothing there.
-      - name: MANIFESTs of the recorder, the decoys and the cage, and the first-install command
+      - name: MANIFESTs of the recorder, the sensor, the decoys and the cage, and the first-install command
         if: github.event_name == 'push'
         run: |
-          for c in recorder decoy cage; do
+          for c in recorder decoy sensor cage; do
             echo "MANIFEST of the $c at $GITHUB_SHA:"
             cat "$RUNNER_TEMP/$c/MANIFEST"
           done
@@ -123,6 +123,16 @@ RELEASE_JOB = """
           path: |
             ${{ runner.temp }}/decoy/balistid-decoy-bundle.tar
             ${{ runner.temp }}/decoy/MANIFEST
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload the sensor's bundle and its MANIFEST
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: balistid-sensor-bundle
+          path: |
+            ${{ runner.temp }}/sensor/balistid-sensor-bundle.tar
+            ${{ runner.temp }}/sensor/MANIFEST
           if-no-files-found: error
           retention-days: 30
       - name: Upload the cage's bundle and its MANIFEST
