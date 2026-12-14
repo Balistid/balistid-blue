@@ -1,5 +1,6 @@
 // Command balistid-install installs a Balistid Blue component only from a release whose MANIFEST the maintainer
-// signed (ADR 0053, 0058, 0068). `verify` is the unprivileged dry run; `recorder` and `decoy` install as root.
+// signed (ADR 0053, 0058, 0068, 0104). `verify` is the unprivileged dry run; `recorder`, `sensor` and `decoy` install
+// as root.
 package main
 
 import (
@@ -13,9 +14,9 @@ import (
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
-const usage = "usage: balistid-install verify recorder|decoy <dir> [<fingerprint>] | " +
-	"balistid-install recorder <dir> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>] | " +
-	"balistid-install remove decoy <user> [--yes]"
+const usage = "usage: balistid-install verify recorder|decoy|sensor <dir> [<fingerprint>] | " +
+	"balistid-install recorder <dir> [<fingerprint>] | balistid-install sensor <dir> [<fingerprint>] | " +
+	"balistid-install decoy <dir> <user> [<fingerprint>] | balistid-install remove decoy <user> [--yes]"
 
 // decoyDone names where the topic is, never the topic: root reads it with the phone in hand (ADR 0085 point 5). It
 // asks the same after every install, as a run that stopped may have drawn a topic it never announced. The decoys are
@@ -66,11 +67,13 @@ func removeDone(r install.Removal) string {
 type installers struct {
 	check    func(ctx context.Context, cfg install.Config, name, dir, fingerprint string) (install.Release, error)
 	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
+	sensor   func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
 	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
 	remove   func(ctx context.Context, cfg install.Config, user string, yes bool) (install.Removal, error)
 }
 
-var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy, remove: install.RemoveDecoy}
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder, sensor: install.Sensor,
+	decoy: install.Decoy, remove: install.RemoveDecoy}
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
@@ -105,6 +108,17 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			return 1 // Recorder logged the reason
 		}
 		fmt.Println("installed and enabled, nothing started. Reboot to load and lock the rules, then run balistid status.")
+		return 0
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "sensor":
+		if euid != 0 {
+			fmt.Fprintln(os.Stderr, "balistid-install: sensor installs as root only")
+			return 1
+		}
+		if in.sensor(ctx, cfg, args[1], optional(args, 2)) != nil {
+			return 1 // Sensor logged the reason
+		}
+		// The decoys' rules load with the sensor's at the one reboot after both installs (ADR 0104).
+		fmt.Println("installed; auditd enabled, nothing started. Next: balistid-install decoy <dir> <user>, then reboot.")
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "decoy":
 		if euid != 0 {
