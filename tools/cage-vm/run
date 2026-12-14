@@ -17,9 +17,9 @@ tar -C "$(dirname "$CLAUDE_BIN")" --owner=0 --group=0 --numeric-owner --transfor
 tar -C "$(dirname "$CODEX_DIR")" --owner=0 --group=0 --numeric-owner --transform "s,^$(basename "$CODEX_DIR"),opt/agents/codex," -rf "$W/os.tar" "$(basename "$CODEX_DIR")"
 # 2) vlastni /etc a zkouska
 mkdir -p "$E"/etc/{systemd/system/multi-user.target.wants,polkit-1/rules.d,audit} "$E"/{srv,var/lib/systemd/linger,usr/local/zk,usr/local/bin}
-printf 'root:x:0:0::/root:/usr/bin/bash\nalex:x:1000:1000::/home/user:/usr/bin/bash\n' > "$E/etc/passwd"
-printf 'root:x:0:\nalex:x:1000:\n' > "$E/etc/group"
-printf 'root:!*::0:99999:7:::\nalex:*:20000:0:99999:7:::\n' > "$E/etc/shadow"; printf 'root:::\nalex:!::\n' > "$E/etc/gshadow"
+printf 'root:x:0:0::/root:/usr/bin/bash\nuser:x:1000:1000::/home/user:/usr/bin/bash\n' > "$E/etc/passwd"
+printf 'root:x:0:\nuser:x:1000:\n' > "$E/etc/group"
+printf 'root:!*::0:99999:7:::\nuser:*:20000:0:99999:7:::\n' > "$E/etc/shadow"; printf 'root:::\nuser:!::\n' > "$E/etc/gshadow"
 mkdir -p "$E/etc/sudoers.d"; printf 'root ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$E/etc/sudoers"
 echo 0123456789abcdef0123456789abcdef > "$E/etc/machine-id"; echo zkouska > "$E/etc/hostname"
 printf 'passwd: files systemd\ngroup: files systemd\nshadow: files systemd\nhosts: files\n' > "$E/etc/nsswitch.conf"
