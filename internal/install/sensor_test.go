@@ -351,6 +351,21 @@ func TestSensorRefusesAHostsOwnAuditRules(t *testing.T) {
 	}
 }
 
+// augenrules' own output, from an Arch host that ran auditd before, holds only what rules.d held: the install takes
+// it and records no generated file, so the remove leaves it for the next merge (Product on f965515).
+func TestSensorTakesAugenrulesOwnOutput(t *testing.T) {
+	h, s, _ := newSensorHost(t)
+	for _, g := range augenrulesFiles {
+		h.put(t, g, []byte(augenrulesHeader+"\n-D\n"), 0o640)
+	}
+	if err := h.installSensor(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if made := string(readFile(t, h, madeFile)); strings.Contains(made, "gen ") {
+		t.Errorf("made records a generated file: %q", made)
+	}
+}
+
 // Outside cfg.Run, which every refusal test counts, the package launches only ssh-keygen -Y verify and logger: a new
 // subprocess elsewhere fails here until its place in the refusal contract is decided (Codex MED on 3095a50).
 func TestOnlyRunChangesTheHost(t *testing.T) {
