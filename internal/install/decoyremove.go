@@ -51,17 +51,19 @@ func quoted(ss []string) []string {
 
 // Removal is what the remove found before its first change; Lines says it to root, never with a decoy's name.
 type Removal struct {
-	Lines []string
-	Home  string
-	UID   int // the service's uid, for the home's ACL: -1 when its user is already gone
-	acct  Account
-	unit  bool
-	conf  bool          // the lock list is installed
-	locks []string      // absolute: the state's locks that are the user's plain file now
-	gone  []decoy.Decoy // the state's decoys present as recorded, to delete
-	files []string      // present, in removeFiles then sharedFiles order
-	alone bool          // no recorder file is installed: the shared files go too
-	dirs  []string      // decoyDir and followDir, present
+	Lines   []string
+	Nothing bool // nothing of the component is installed: the run changes nothing
+	Home    string
+	UID     int // the service's uid, for the home's ACL: -1 when its user is already gone
+	acct    Account
+	unit    bool
+	conf    bool          // the lock list is installed
+	locks   []string      // absolute: the state's locks that are the user's plain file now
+	gone    []decoy.Decoy // the state's decoys present as recorded, to delete
+	files   []string      // present, in removeFiles then sharedFiles order
+	alone   bool          // no recorder file is installed: the shared files go too
+	group   bool          // the service's own group is left without its user, as a stopped userdel leaves it
+	dirs    []string      // decoyDir and followDir, present
 }
 
 // RemoveDecoy removes the decoy component that Decoy installed for user. Every check runs before the first change and
@@ -148,6 +150,8 @@ func planRemove(cfg Config, host *os.Root, user string) (Removal, *os.Root, erro
 	}
 	if uid, err := cfg.LookupUser(decoyGroup); err == nil {
 		r.UID = uid
+	} else if _, err := cfg.LookupGroup(decoyGroup); err == nil {
+		r.group = true
 	}
 	r.Lines = r.say()
 	return r, home, nil
@@ -398,7 +402,10 @@ func (r *Removal) say() []string {
 	if r.UID >= 0 {
 		lines = append(lines, "delete user "+decoyGroup)
 	}
-	if len(lines) == 0 {
+	if r.group {
+		lines = append(lines, "delete group "+decoyGroup)
+	}
+	if r.Nothing = len(lines) == 0; r.Nothing {
 		return []string{"nothing of the decoy component is installed"}
 	}
 	if !r.alone {
