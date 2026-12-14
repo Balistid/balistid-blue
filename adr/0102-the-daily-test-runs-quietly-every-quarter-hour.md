@@ -18,8 +18,8 @@ that gets no byte at all, which holds on a host that records every exec, and onl
 
 1. A drawn 10 to 20 minutes (`BeatEvery` 15, `Jitter` from crypto/rand, anew at each start) on the monotonic clock
    after the last test's or check's start, the service runs the daily test's checks: the same probe, nonce, proofs and
-   causes. The daily test too falls at a draw within 15 minutes of 11:00 UTC, so a process that swaps a tree between
-   checks cannot know when to put it back (defence in depth; the attack is out of T43's model, 2026-12-14). A suspend counts no time towards the next
+   causes, so a process that swaps a tree between checks cannot know when to put it back (defence in depth; the attack
+   is out of T43's model, 2026-12-14). The daily test keeps 11:00 UTC: a drawn time skipped a day's report. A suspend counts no time towards the next
    check (Go's monotonic clock is CLOCK_MONOTONIC): it comes at most a beat of awake time after resume. The daily test
    keeps its hour and goes first; a check running at 11:00 puts it off until the check ends (at most the 60 s wait).
 2. A check that passes sends nothing and writes one journal line at Info, its result. Its start and proofs are Debug,
@@ -43,7 +43,7 @@ that gets no byte at all, which holds on a host that records every exec, and onl
 
 ## Consequences
 
-- A blind service is found within 15 minutes and 60 s instead of up to a day; an outage shorter than the beat that
+- A blind service is found within 20 minutes and 60 s instead of up to a day; an outage shorter than the beat that
   ends before the next check, and a blindness the probe's own reads do not share, still pass.
 - Per check about 25 audit events (one probe exec, the test decoy, each decoy, each persistence target present; an
   estimate, not measured), about 2 400 a day, and one probe process. To measure in Lab.

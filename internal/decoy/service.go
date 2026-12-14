@@ -161,7 +161,8 @@ type service struct {
 // SilenceLimit is how long a host that records every exec may leave Laurel's file without a byte.
 const SilenceLimit = 60 * time.Second
 
-// BeatEvery is the heartbeat: a blind service is found within it and the daily test's wait, not within a day (ADR 0102).
+// BeatEvery is the heartbeat: with Jitter a check comes 2/3 to 4/3 of it after the last, so a blind service is found
+// within 4/3 of it and the daily test's wait, not within a day (ADR 0102).
 const BeatEvery = 15 * time.Minute
 
 // ruleVersion names these rules in every decision's log line (ENGINEERING.md 3).
@@ -268,7 +269,7 @@ func newService(c Config) *service {
 		keyTools:  watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
 		restarted: true, lastByte: c.Now(), lastTest: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
-	s.next, s.beatGap = s.nextDaily(c.Now()), s.drawBeat()
+	s.next, s.beatGap = nextTest(c.Now()), s.drawBeat()
 	for _, d := range c.State.Decoys {
 		s.decoys = append(s.decoys, watched{number: d.Number, label: fmt.Sprintf("decoy %d touched", d.Number),
 			rule: decoyRule(d.Ino), about: said{kind: kindDecoy, decoys: []int{d.Number}}})
@@ -887,31 +888,15 @@ func (s *service) tick(ctx context.Context) {
 		}
 		return
 	}
-	ahead := day // the farthest the next daily test is drawn: a day, and with Jitter up to 2*dailySpread more
-	if s.c.Jitter != nil {
-		ahead += 2 * dailySpread
-	}
 	switch wall := now.UTC(); { // UTC drops the monotonic reading: the schedule is on the wall clock
-	case s.next.Sub(wall) > ahead: // the wall clock went back: follow it, not wait for the old date
-		s.next = s.nextDaily(now)
+	case s.next.Sub(wall) > day: // the wall clock went back: follow it, not wait for the old date
+		s.next = nextTest(now)
 	case !wall.Before(s.next):
-		s.next = s.nextDaily(now)
+		s.next = nextTest(now)
 		s.start(ctx, now, false)
 	case s.c.Beat > 0 && now.Sub(s.lastTest) >= s.beatGap: // one check after a long stretch, not the ones it skipped
 		s.start(ctx, now, true)
 	}
-}
-
-// dailySpread is how far the daily test may fall either side of testHour:00 when the schedule is drawn.
-const dailySpread = 15 * time.Minute
-
-// nextDaily is the next daily test after t: testHour:00 UTC, or with Jitter a draw within dailySpread of it, never at or
-// before t, so a test early in the spread does not start again the same day.
-func (s *service) nextDaily(t time.Time) time.Time {
-	if s.c.Jitter == nil {
-		return nextTest(t)
-	}
-	return nextTest(t.Add(dailySpread)).Add(s.c.Jitter(2*dailySpread) - dailySpread)
 }
 
 // drawBeat is the distance to the next check: the beat, or with Jitter a draw in [2/3, 4/3) of it, 10 to 20 minutes for
