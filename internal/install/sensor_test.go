@@ -163,6 +163,9 @@ func TestDecoysInstallFromTheSensorsRelease(t *testing.T) {
 	files := sensorFiles(h.key.signers)
 	m := manifestFor("sensor", files)
 	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	if r, err := Check(t.Context(), h.cfg, "decoy", h.dir, ""); err != nil || r.Manifest.Component != "sensor" {
+		t.Fatalf("verify decoy over the sensor's release: %v", err)
+	}
 	if err := h.installDecoys(t, s); err != nil {
 		t.Fatal(err)
 	}
