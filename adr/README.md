@@ -60,7 +60,7 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0053 | in force | Install manifests are signed with a FIDO2 ed25519-sk key; first install is trust on first use |
 | 0054 | in force | rss_mib is decided by three range trials; the canary runs every 29 s |
 | 0055 | amended 0064, 0067, 0076 | A floor closes after a security audit and a deletion pass on one commit |
-| 0056 | amended 0076 | Only the maintainer's host installs the recorder |
+| 0056 | amended 0076, 0104 | Only the maintainer's host installs the recorder |
 | 0057 | in force | Guest steal is judged per 1-2 s span; over 1 % voids the run |
 | 0058 | amended 0068, 0093 | balistid-install verifies the signature and installs only manifest files to a fixed table |
 | 0059 | amended 0061, 0070, 0095 | auditstat digests the loaded rules and the collector reports rules-differ |
@@ -72,7 +72,7 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0065 | amended 0076 | A product PR is a merged feat/fix/perf/refactor/test/security PR; the K1 gate is stopped |
 | 0066 | in force | CI mutates changed lines of security packages and fails on escaped mutants |
 | 0067 | dormant | A red-team pass before floor 0 closes, waiting with the store and witness |
-| 0068 | amended 0083 | The recorder installs first from its signed bundle; only auditd is enabled |
+| 0068, 0104 | amended 0083, 0104; 0104 proposed | The recorder installs first from its signed bundle; only auditd is enabled; 0104: a stranger's bootstrap installs the `sensor` (auditd's and Laurel's configuration) first and gets decoys only over it |
 | 0069 | frozen | Anchor-gap and truncation trials stay defined, unmeasured |
 | 0070 | in force | The collector is "UNKNOWN starting" for 15 s before audit-stale |
 | 0071 | in force | The range trusts the guest image it builds |
@@ -80,7 +80,7 @@ One line per ADR: what still holds. "amended": later ADRs changed part of it; "f
 | 0073 | amended 0076 | The collector records per-unit CPU; the 7-day computation was never built |
 | 0074 | amended 0082, 0089 | The started record carries kernel; the judge component is retired (0089) |
 | 0075 | amended 0076 | 9.5 is stopped; passing it never closes floor 0 |
-| 0076 | amended 0083 | Floor 1 first: the floor-0 recorder stays frozen with 43 metrics unmet |
+| 0076 | amended 0083, 0104 | Floor 1 first: the floor-0 recorder stays frozen with 43 metrics unmet |
 | 0077 | amended 0078, 0079, 0086 | The judge's job, import, table and verify commands and window rules |
 | 0078 | amended 0079, 0086 | The judge anchors on the runner's newest result |
 | 0079 | amended 0080, 0086 | The judge re-implements the runner's window contract with strict decoding |
