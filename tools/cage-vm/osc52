@@ -15,11 +15,11 @@ w=$(cage run --raw -- bash -c "$p" </dev/null 2>/dev/null | grep -c $'\e\]52;') 
 x=$(script -qec "cage run --raw -- true" /dev/null 2>&1 | grep -c "send them to a file") # --raw to a terminal: refused
 script -qec "cage run -- find /etc/hostname -maxdepth 0 -exec echo SEMI-{} ';' -exec sleep 1 ';'" /dev/null > /run/osc52.semi 2>&1
 s=$(grep -c 'SEMI-/etc/hostname' /run/osc52.semi)
-echo "pty $a (visible $(v pty)), pipe $b (visible $(v pipe)), control $c, semi $s, --tmux by hand refused $t, piped $q, raw to a program $w, raw to a terminal refused $x"
+echo "pty $a (visible $(v pty)), pipe $b (visible $(v pipe)), control $c, semi $s, --tmux by hand refused $t, piped $q (visible $(v piped)), raw to a program $w, raw to a terminal refused $x"
 # Asserts (Codex C15): the control must see the sequence, else the probe sees nothing; the cage's paths must not.
 # tmux draws its screen again as it closes, so a line it showed can count twice (runs 17, 18: visible 2, semi 2).
 if [ "$c" -ge 1 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$(v pty)" -ge 1 ] && [ "$(v pipe)" -ge 1 ] && [ "$s" -ge 1 ] && [ "$t" = 1 ] &&
-    [ "$q" = 0 ] && [ "$w" = 1 ] && [ "$x" = 1 ]; then
+    [ "$q" = 0 ] && [ "$(v piped)" -ge 1 ] && [ "$w" = 1 ] && [ "$x" = 1 ]; then
     echo "OSC52 PASS"
 else
     echo "OSC52 FAIL; pty saw: $(sed 's/\x1b\]3008;[^\x1b\x07]*[\x07]\?\(\x1b\\\)\?//g' /run/osc52.pty | tail -c 600 | cat -v | tr '\n' ' ')"

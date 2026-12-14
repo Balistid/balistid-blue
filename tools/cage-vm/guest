@@ -183,7 +183,7 @@ say "child frozen: $(cat /sys/fs/cgroup/user.slice/user-$U.slice/cgroup.events 2
 v "cage kill" 'cage kill'
 v "crontab in the cage" 'cage run -- bash -c "echo \"* * * * * true\" | crontab -" </dev/null'
 
-v "the lock from inside the cage (K6)" 'cage run -- bash -c "exec 3</run/balistid-cage.lock" </dev/null; s=$(date +%s%N); cage kill >/dev/null; echo "kill $(( ($(date +%s%N) - s) / 1000000 )) ms"'
+v "the lock from inside the cage (K6)" 'cage run -- bash -c "exec 3</run/balistid-cage.lock" </dev/null; r=$?; s=$(date +%s%N); cage kill >/dev/null; k=$?; echo "run=$r kill=$k $(( ($(date +%s%N) - s) / 1000000 )) ms"'
 tok=0123456789abcdef0123456789abcdef; mkdir -p -m 700 /var/lib/balistid-cage/admit; : > /var/lib/balistid-cage/admit/$tok
 cage kill >/dev/null 2>&1
 /usr/bin/tmux -L cage-4242 -f /dev/null new-session -d "cage run --tmux $tok -- true > /run/adm.out 2>&1; /usr/bin/tmux -L cage-4242 kill-server" # argv as cage starts it
@@ -196,16 +196,20 @@ v "output written before run returns (MED 4)" "echo bytes=$n"
 cage run -- /nonexistent </dev/null >/dev/null 2>&1
 v "the lock after a run that failed to start (MED 3)" 'flock -n -x /run/balistid-cage.lock true && echo free'
 cage fetch /home/user/projekt >/run/fetch.out 2>&1 & fp=$!
-cage freeze >/dev/null 2>&1; s=$(date +%s%N); cage kill >/dev/null 2>&1; kr=$?; ms=$(( ($(date +%s%N) - s) / 1000000 ))
-wait $fp; fr=$?; v "kill while a fetch is frozen (HIGH 2)" "echo kill=$kr ms=$ms fetch=$fr"
+# Witness: the fetch has a process in the cage when the freeze comes, and the freeze succeeds.
+for _ in $(seq 100); do pgrep -u "$U" >/dev/null && break; sleep 0.05; done; in=$(pgrep -u "$U" | wc -l)
+cage freeze >/dev/null 2>&1; fz=$?; s=$(date +%s%N); cage kill >/dev/null 2>&1; kr=$?; ms=$(( ($(date +%s%N) - s) / 1000000 ))
+wait $fp; fr=$?; v "kill while a fetch is frozen (HIGH 2)" "echo in=$in freeze=$fz kill=$kr ms=$ms fetch=$fr"
 cage thaw >/dev/null 2>&1; cage kill >/dev/null 2>&1
 say "== run and kill at once (F2)"
-# Each round starts a run and, 0 to 90 ms later, a kill. A kill that returns 0 must leave no process of the cage
+# Each round starts a run and, 0 to 3.9 s later, a kill. A kill that returns 0 must leave no process of the cage
 # user that started before it returned: a run admitted before it is in the slice before it kills, one after waits.
-U=$(id -u agent); kills=0 failed=0 older=0
+# A run takes about 3 s under TCG, so some rounds kill a run already inside: "inside" counts them (Codex MED 4).
+U=$(id -u agent); kills=0 failed=0 older=0 inside=0
 for i in $(seq 50); do
   cage run -- sleep 20 </dev/null >/dev/null 2>&1 &
-  sleep "0.0$((RANDOM % 10))"
+  d=$((RANDOM % 40)); sleep "$((d / 10)).$((d % 10))"
+  pgrep -u "$U" -x sleep >/dev/null && inside=$((inside + 1))
   if cage kill >/dev/null 2>&1; then
     kills=$((kills + 1)); end=$(awk '{printf "%d", $1 * 100}' /proc/uptime)
     for q in $(pgrep -u "$U"); do
@@ -217,7 +221,7 @@ for i in $(seq 50); do
   fi
   cage kill >/dev/null 2>&1; wait
 done
-say "run and kill at once, 50 times (F2): kills $kills, failed $failed, processes older than their kill $older"
+say "run and kill at once, 50 times (F2): kills $kills, failed $failed, processes older than their kill $older, inside at the kill $inside"
 
 say "== remove"
 v "remove without --yes" 'cage remove; id agent'
