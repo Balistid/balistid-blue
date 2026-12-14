@@ -176,7 +176,7 @@ func TestTheDecoysRulesPassAsTheStatesOnly(t *testing.T) {
 	p := filepath.Join(h.cfg.Root, decoyRules)
 	b, err := os.ReadFile(p) //nolint:gosec // test root
 	must(t, err)
-	must(t, os.WriteFile(p, append(b, "-w /x\n"...), 0o640))
+	must(t, os.WriteFile(p, append(b, "-w /x\n"...), 0o640)) //nolint:gosec // the mode rootFile checks
 	if err := decoyRulesHeld(h.cfg, host); err == nil || !strings.Contains(err.Error(), "not the installed decoy state's") {
 		t.Fatalf("changed rules: %v", err)
 	}
