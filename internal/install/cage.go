@@ -24,6 +24,8 @@ const (
 	cageRecord = "usr/local/lib/balistid/cage-installed"
 	// cageState is the script's own state, made by cage setup: a remove runs cage remove only where it exists.
 	cageState = "var/lib/balistid-cage"
+	// cageMax is the largest script the install writes and the ownership check reads.
+	cageMax = 1 << 20
 )
 
 // cageTable is the cage component (ADR 0105): its root script, the signers and the installer. The account, its
@@ -70,30 +72,52 @@ func installCage(ctx context.Context, cfg Config, dir, fingerprint string, d *De
 	if err != nil {
 		return err
 	}
+	if len(r.Files["cage"]) > cageMax {
+		return fmt.Errorf("the release's cage is %d bytes, over %d", len(r.Files["cage"]), cageMax)
+	}
+	// cage setup runs only from a /usr/local/bin that is root's 0755 (deploy/cage/cage, setup).
+	switch fi, err := host.Lstat("usr/local/bin"); {
+	case err != nil:
+		return fmt.Errorf("/usr/local/bin: %w", err)
+	case fi.Mode() != fs.ModeDir|0o755:
+		return fmt.Errorf("/usr/local/bin is %v, not the 0755 directory cage setup needs", fi.Mode())
+	}
 	written, err := cageWritten(cfg, host)
 	if err != nil {
 		return err
 	}
+	// The record keeps the script that is there and the one coming: a stop between the two writes leaves either
+	// known, and the record never grows past two lines.
+	var keep []string
 	if !absent[cageScript] {
-		if err := cageOwn(cfg, host, written); err != nil {
+		own, err := cageOwn(cfg, host, written)
+		if err != nil {
 			return err
 		}
+		keep = append(keep, own)
 	}
 	sum := sha256.Sum256(r.Files["cage"])
+	if line := hex.EncodeToString(sum[:]); !slices.Contains(keep, line) {
+		keep = append(keep, line)
+	}
 	*writing = true
 	if err := c.createDirs(host, absent); err != nil {
 		return err
 	}
-	if line := hex.EncodeToString(sum[:]); !slices.Contains(written, line) {
-		lines := append(slices.Clone(written), line)
-		if err := wholefile.WriteIn(host, cageRecord, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	if !slices.Equal(keep, written) {
+		if err := wholefile.WriteIn(host, cageRecord, []byte(strings.Join(keep, "\n")+"\n"), 0o644); err != nil {
 			return fmt.Errorf("step write /%s: %w", cageRecord, err)
 		}
 	}
-	if err := c.writeFiles(host, r, absent, false); err != nil {
+	if err := cageWriteFiles(c, host, r, absent); err != nil {
 		return err
 	}
 	return c.writeInstaller(host, r)
+}
+
+// cageWriteFiles writes the script and the signers; a test stops it there to see the record already names the script.
+var cageWriteFiles = func(c component, host *os.Root, r Release, absent map[string]bool) error {
+	return c.writeFiles(host, r, absent, false)
 }
 
 // cageWritten reads cageRecord, root's 0644, each line a sha256 in hex; none when it is absent.
@@ -117,18 +141,19 @@ func cageWritten(cfg Config, host *os.Root) ([]string, error) {
 	return lines, nil
 }
 
-// cageOwn refuses unless the script at cageScript is one this installer wrote: root's 0755, its sha256 in the
-// record. So a script of the host's own is never replaced, run or removed.
-func cageOwn(cfg Config, host *os.Root, written []string) error {
-	b, err := rootFile(cfg, host, cageScript, 0o755, 1<<20)
+// cageOwn is the sha256 of the script at cageScript and refuses unless it is one this installer wrote: root's 0755,
+// its sha256 in the record. So a script of the host's own is never replaced, run or removed.
+func cageOwn(cfg Config, host *os.Root, written []string) (string, error) {
+	b, err := rootFile(cfg, host, cageScript, 0o755, cageMax)
 	if err != nil {
-		return fmt.Errorf("/%s: %w: move it away first", cageScript, err)
+		return "", fmt.Errorf("/%s: %w: move it away first", cageScript, err)
 	}
 	sum := sha256.Sum256(b)
-	if !slices.Contains(written, hex.EncodeToString(sum[:])) {
-		return fmt.Errorf("/%s is there and no cage install wrote it: move it away first", cageScript)
+	own := hex.EncodeToString(sum[:])
+	if !slices.Contains(written, own) {
+		return "", fmt.Errorf("/%s is there and no cage install wrote it: move it away first", cageScript)
 	}
-	return nil
+	return own, nil
 }
 
 // CageRemoval is what remove cage did or would do, a line each.
@@ -175,7 +200,7 @@ func removeCage(ctx context.Context, cfg Config, yes bool, changing *bool) (Cage
 		return r, err
 	}
 	if script {
-		if err := cageOwn(cfg, host, written); err != nil {
+		if _, err := cageOwn(cfg, host, written); err != nil {
 			return r, err
 		}
 	}
@@ -214,6 +239,18 @@ func removeCage(ctx context.Context, cfg Config, yes bool, changing *bool) (Cage
 		if err := host.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return r, fmt.Errorf("step remove /%s: %w", f, err)
 		}
+		if err := syncDir(host, path.Dir(f)); err != nil {
+			return r, fmt.Errorf("step remove /%s: %w", f, err)
+		}
 	}
 	return r, nil
+}
+
+// syncDir makes a removal in dir durable before the remove reports it.
+func syncDir(host *os.Root, dir string) error {
+	d, err := host.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open /%s: %w", dir, err)
+	}
+	return errors.Join(d.Sync(), d.Close())
 }

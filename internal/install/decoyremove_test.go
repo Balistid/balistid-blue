@@ -368,10 +368,14 @@ func TestARemoveStoppedAtAnyStepGoesOn(t *testing.T) {
 // the installer, its next install the signers (ADR 0105).
 func TestTheRecordersSharedFilesStay(t *testing.T) {
 	for label, other := range map[string]string{"recorder": recorderTable[0].dest, "cage script": cageScript,
-		"cage record": cageRecord} {
+		"cage record": cageRecord, "cage state": cageState + "/setup"} {
 		t.Run(label, func(t *testing.T) {
 			r := newRemoveHost(t)
 			r.mkdir(t, "usr/local/bin", 0o755)
+			r.mkdir(t, cageState, 0o700)
+			if label != "cage state" {
+				must(t, os.Remove(filepath.Join(r.cfg.Root, cageState)))
+			}
 			r.put(t, other, []byte("other component\n"), 0o755)
 			got, err := r.remove(t, true)
 			if err != nil {

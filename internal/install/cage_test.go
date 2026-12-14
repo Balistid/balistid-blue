@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -163,15 +164,16 @@ func TestRemoveCageWithoutSetupOrInstall(t *testing.T) {
 // the remove still know as their own.
 func TestCageRecordsTheScriptBeforeWritingIt(t *testing.T) {
 	h, _, files := newCageHost(t)
-	bin := filepath.Join(h.cfg.Root, "usr/local/bin")
-	must(t, os.Chmod(bin, 0o555)) // the script's write fails, as a stop there would
+	write := cageWriteFiles
+	t.Cleanup(func() { cageWriteFiles = write })
+	cageWriteFiles = func(component, *os.Root, Release, map[string]bool) error { return errors.New("stopped here") }
 	if err := Cage(t.Context(), h.cfg, h.dir, ""); err == nil {
 		t.Fatal("the install went on without its script")
 	}
 	if got := string(readFile(t, h, cageRecord)); got != sumOf(files["cage"])+"\n" {
 		t.Errorf("record after the stop %q", got)
 	}
-	must(t, os.Chmod(bin, 0o755))
+	cageWriteFiles = write
 	must(t, Cage(t.Context(), h.cfg, h.dir, ""))
 }
 
@@ -186,5 +188,39 @@ func TestRemoveCageRefusesStateWithoutTheScript(t *testing.T) {
 	unchanged(t, "refused", h.cfg.Root, before)
 	if len(s.cmds) != 0 {
 		t.Errorf("commands %q", s.cmds)
+	}
+}
+
+// A script over the cap, or a /usr/local/bin that cage setup refuses, refuses the install before any write; the
+// record stays at the present and the incoming sha however many installs ran (Codex on 34dc0ef).
+func TestCageInstallLeavesWhatItCanReadBack(t *testing.T) {
+	h, _, files := newCageHost(t)
+	big := cageFiles(h.key.signers)
+	big["cage"] = make([]byte, cageMax+1)
+	m := manifestFor("cage", big)
+	h.publish(t, big, m, h.key.sign(t, m, Namespace))
+	before := snapshot(t, h.cfg.Root)
+	if err := Cage(t.Context(), h.cfg, h.dir, ""); err == nil || !strings.Contains(err.Error(), "over") {
+		t.Fatalf("%v", err)
+	}
+	unchanged(t, "over the cap", h.cfg.Root, before)
+	must(t, os.Chmod(filepath.Join(h.cfg.Root, "usr/local/bin"), 0o750)) //nolint:gosec // the mode cage setup refuses
+	m = manifestFor("cage", files)
+	h.publish(t, files, m, h.key.sign(t, m, Namespace))
+	before = snapshot(t, h.cfg.Root)
+	if err := Cage(t.Context(), h.cfg, h.dir, ""); err == nil || !strings.Contains(err.Error(), "cage setup needs") {
+		t.Fatalf("0750: %v", err)
+	}
+	unchanged(t, "0750", h.cfg.Root, before)
+	must(t, os.Chmod(filepath.Join(h.cfg.Root, "usr/local/bin"), 0o755)) //nolint:gosec // the mode cage setup needs
+	for i := range 3 {
+		files["cage"] = []byte(fmt.Sprintf("#!/usr/bin/bash\necho release %d\n", i))
+		m = manifestFor("cage", files)
+		h.publish(t, files, m, h.key.sign(t, m, Namespace))
+		must(t, Cage(t.Context(), h.cfg, h.dir, ""))
+	}
+	if got := strings.Split(strings.TrimSuffix(string(readFile(t, h, cageRecord)), "\n"), "\n"); len(got) != 2 ||
+		got[1] != sumOf(files["cage"]) {
+		t.Errorf("record %q", got)
 	}
 }
