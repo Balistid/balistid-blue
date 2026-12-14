@@ -267,12 +267,15 @@ func (r *Removal) planState(cfg Config, host, home *os.Root) error {
 		if !ok || !slices.Contains(lockNames, name) || !lockablePath.MatchString(l) {
 			return fmt.Errorf("the installed state names a lock that is no startup file of the user's: %+q", l)
 		}
-		switch _, err := home.Lstat(name); {
+		switch fi, err := home.Lstat(name); {
 		case errors.Is(err, fs.ErrNotExist):
 			r.missing = append(r.missing, name)
 			continue
 		case err != nil:
 			return fmt.Errorf("lock ~/%s: %w", name, unnamed(err))
+		case fi.Mode()&fs.ModeSymlink != 0: // tmpfiles sets no bit through a link: nothing here to take off
+			r.unheld = append(r.unheld, name)
+			continue
 		}
 		// Only a file that holds the bit now is unlocked: a file put at the path after the locked one moved holds
 		// none, and taking nothing off it would read as done (Codex on 79522ea). The bit alone, as tmpfiles sets it on
