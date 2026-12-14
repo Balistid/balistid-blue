@@ -13,7 +13,8 @@ import (
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Geteuid())) }
 
-const usage = "usage: balistid-install verify recorder|decoy <dir> [<fingerprint>] | " +
+const usage = "usage: balistid-install verify recorder|decoy|cage <dir> [<fingerprint>] | " +
+	"balistid-install cage <dir> [<fingerprint>] | balistid-install remove cage [--yes] | " +
 	"balistid-install recorder <dir> [<fingerprint>] | balistid-install decoy <dir> <user> [<fingerprint>] | " +
 	"balistid-install remove decoy <user> [--yes]"
 
@@ -68,9 +69,12 @@ type installers struct {
 	recorder func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
 	decoy    func(ctx context.Context, cfg install.Config, dir, user, fingerprint string) (bool, error)
 	remove   func(ctx context.Context, cfg install.Config, user string, yes bool) (install.Removal, error)
+	cage     func(ctx context.Context, cfg install.Config, dir, fingerprint string) error
+	unCage   func(ctx context.Context, cfg install.Config, yes bool) (install.CageRemoval, error)
 }
 
-var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy, remove: install.RemoveDecoy}
+var hostInstallers = installers{check: install.Check, recorder: install.Recorder, decoy: install.Decoy,
+	remove: install.RemoveDecoy, cage: install.Cage, unCage: install.RemoveCage}
 
 // run is the exit status: 0 verified or installed, 1 refused or stopped, 2 a usage error.
 func run(ctx context.Context, args []string, euid int) int {
@@ -122,6 +126,36 @@ func runWith(ctx context.Context, cfg install.Config, in installers, args []stri
 			home = a.Home
 		}
 		fmt.Println(decoyTraverse(home))
+		return 0
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "cage":
+		if euid != 0 {
+			fmt.Fprintln(os.Stderr, "balistid-install: cage installs as root only")
+			return 1
+		}
+		if in.cage(ctx, cfg, args[1], optional(args, 2)) != nil {
+			return 1 // Cage logged the reason
+		}
+		fmt.Println("installed /usr/local/bin/cage, nothing run. Next: sudo cage setup <project> (ADR 0105).")
+		return 0
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "remove" && args[1] == "cage" && (len(args) == 2 || args[2] == "--yes"):
+		if euid != 0 {
+			fmt.Fprintln(os.Stderr, "balistid-install: remove runs as root only")
+			return 1
+		}
+		yes := len(args) == 3
+		r, err := in.unCage(ctx, cfg, yes)
+		for _, l := range r.Lines {
+			fmt.Println(l)
+		}
+		switch {
+		case err != nil:
+			return 1 // RemoveCage logged the reason
+		case r.Nothing:
+		case !yes:
+			fmt.Println("nothing is removed: run again with --yes to remove it")
+		default:
+			fmt.Println("removed")
+		}
 		return 0
 	case len(args) >= 3 && len(args) <= 4 && args[0] == "remove" && args[1] == "decoy" && (len(args) == 3 || args[3] == "--yes"):
 		if euid != 0 {

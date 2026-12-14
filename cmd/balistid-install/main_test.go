@@ -190,7 +190,8 @@ func TestRunUsesTheInstallPackage(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
 	for name, pair := range map[string][2]any{
 		"check": {hostInstallers.check, install.Check}, "recorder": {hostInstallers.recorder, install.Recorder},
-		"decoy": {hostInstallers.decoy, install.Decoy},
+		"decoy": {hostInstallers.decoy, install.Decoy}, "cage": {hostInstallers.cage, install.Cage},
+		"unCage": {hostInstallers.unCage, install.RemoveCage},
 	} {
 		if pair[0] == nil || ptr(pair[0]) != ptr(pair[1]) {
 			t.Errorf("%s is not install's", name)
@@ -403,5 +404,33 @@ func TestRunRemovesTheDecoyComponent(t *testing.T) {
 	if code, _, errs := outputWith(t, cfg, in, []string{"remove", "decoy", "maint", "--yes"}, 1000); code != 1 ||
 		!strings.Contains(errs, "root only") || len(yeses) != 3 {
 		t.Errorf("not root: exit %d, stderr %q", code, errs)
+	}
+}
+
+// cage and remove cage are root's, print their outcome, and remove without --yes changes nothing (ADR 0105).
+func TestRunCage(t *testing.T) {
+	var gotYes []bool
+	in := installers{
+		cage: func(context.Context, install.Config, string, string) error { return nil },
+		unCage: func(_ context.Context, _ install.Config, yes bool) (install.CageRemoval, error) {
+			gotYes = append(gotYes, yes)
+			return install.CageRemoval{Lines: []string{"remove /usr/local/bin/cage"}}, nil
+		},
+	}
+	for _, c := range []struct {
+		args []string
+		euid int
+		want int
+	}{
+		{[]string{"cage", "/d"}, 0, 0}, {[]string{"cage", "/d"}, 1000, 1}, {[]string{"remove", "cage"}, 0, 0},
+		{[]string{"remove", "cage", "--yes"}, 0, 0}, {[]string{"remove", "cage", "--no"}, 0, 2},
+		{[]string{"remove", "cage"}, 1000, 1},
+	} {
+		if got := runWith(t.Context(), install.Config{}, in, c.args, c.euid); got != c.want {
+			t.Errorf("%q as %d: %d, want %d", c.args, c.euid, got, c.want)
+		}
+	}
+	if len(gotYes) != 2 || gotYes[0] || !gotYes[1] {
+		t.Errorf("yes passed as %v", gotYes)
 	}
 }

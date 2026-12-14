@@ -35,7 +35,7 @@ type component struct {
 
 // components are the ones balistid-install installs, by the name a MANIFEST gives.
 var components = map[string]component{recorderComponent.name: recorderComponent,
-	decoyComponent.name: decoyComponent}
+	decoyComponent.name: decoyComponent, cageComponent.name: cageComponent}
 
 // bundle is the file name of the component's signed bundle.
 func (c component) bundle() string { return "balistid-" + c.name + "-bundle.tar" }

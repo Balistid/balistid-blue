@@ -54,6 +54,8 @@ COMPONENTS = {
     }),
     "decoy": (("balistid-decoy",), {name: f"deploy/decoy/{name}" for name in (
         "balistid-decoy.service", "sysusers.conf", "tmpfiles.conf")}),
+    # The cage's root script, installed only on request, never by the bootstrap (ADR 0105).
+    "cage": ((), {"cage": "deploy/cage/cage"}),
 }
 FIRST = "recorder"  # the component the bootstrap installs (ADR 0068, point 1)
 
