@@ -275,9 +275,9 @@ func (a said) lines() (string, string) {
 		}
 		return at, placeOf(a.technique).advice
 	case kindRemoved:
-		return onTrial + "A watched place was moved or deleted.", "Put it back and reboot to watch it again."
+		return onTrial + "A watched place is no longer watched.", "Moved or deleted? Put it back and reboot to watch it again."
 	case kindDecoyRemoved:
-		return "A fake key's folder was moved or deleted; reads of it go unseen.", "Not you? Stop your agent (Ctrl+C). Put it back, reboot."
+		return "A fake key is no longer watched; reads of it go unseen.", "Not you? Stop your agent (Ctrl+C). Folder moved? Put it back, reboot."
 	case kindGap:
 		return reason(a.cause) + "; anything then may be unseen.", "If it repeats, see: journalctl -u balistid-decoy -n 50"
 	}

@@ -336,6 +336,11 @@ func decoyMode(cfg Config, host *os.Root) (string, error) {
 	case 2:
 		return "", errors.New("both the sensor and the recorder are installed: the decoys go over one of them")
 	}
+	if found[0] == decoy.ModeSensor {
+		if err := sensorDone(cfg, host); err != nil {
+			return "", err
+		}
+	}
 	return found[0], nil
 }
 

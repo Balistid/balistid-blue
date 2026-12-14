@@ -22,11 +22,11 @@ only the recorder configured. The sensor is only auditd's and Laurel's configura
 2. **Decoys only.** Arch Linux, amd64. No startup-file locks (ADR 0099), no persistence watch (ADR 0097), no recorder,
    no switch: the decoy component reads the rules file under it. Over `sensor` it opens, stats, lists and locks
    nothing in the home but the decoys it draws, and writes no persistence rules and no lock; over the recorder it
-   does what it did. Only root-owned files the installer wrote decide; a host with both, or neither, is refused.
+   does what it did. Only root-owned files a finished install wrote decide; a host with both, or neither, is refused.
 3. **A `sensor` component beside the frozen recorder** (ADR 0076 holds): auditd's control rules, Laurel's plugin and
    config, `allowed_signers` and the installer; no daemon, user, CLI or `auditd.conf` of Blue's. It refuses the
-   recorder, a Laurel config it did not write and rules in `rules.d` but the decoys' (`-D` drops others). The bootstrap
-   installs `sensor` first, then `balistid-install decoy`, then one reboot. io_uring stays on, with no `-e 2` and no
+   recorder, a Laurel config it did not write, a host's own `audit.rules` and rules in `rules.d` no install wrote.
+   Then `/usr/local/lib/balistid/balistid-install decoy`, one reboot. io_uring stays on, with no `-e 2` and no
    `audit=1` (3 of 3 VM boots without it recorded a decoy read within 60 s); the rules set the backlog themselves.
 4. **Silence.** Over `sensor`, which records no exec, `SilenceLimit` is off and the state carries the mode; ADR 0102's
    check every 15 minutes proves the path.
