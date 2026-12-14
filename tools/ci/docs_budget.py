@@ -78,6 +78,7 @@ LAYOUT: tuple[str, ...] = (
     "tools/ci/tests/*.py",
     "tools/ci/mutation-blacklist",  # equivalent mutants the mutation gate skips (ADR 0066)
     "acceptance/[0-9].toml",
+    "acceptance/cage.toml",  # the cage's numbers (ADR 0105)
     # The judge's test windows, bytes from the runner kept as they are (ADR 0077), match WINDOW_FILE, not this list.
     # Go and deployment layout (ADR 0003).
     "go.mod",
@@ -89,6 +90,10 @@ LAYOUT: tuple[str, ...] = (
     *(f"{package}/*/testdata/*.{ext}" for package in GO_PACKAGES if package.startswith("internal/") for ext in ("json", "jsonl")),
     "packaging/*/PKGBUILD",
     "deploy/audit/*.rules",
+    # The cage's root script and its VM harness with the log of its last passing run (ADR 0105).
+    "deploy/cage/cage",
+    "deploy/cage/vm/*.sh",
+    "deploy/cage/vm/proof.log",
     "deploy/auditd/auditd.conf",
     "deploy/laurel/config.toml",
     "deploy/laurel/host.toml",
