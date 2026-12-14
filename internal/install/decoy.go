@@ -1,7 +1,6 @@
 package install
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -241,8 +240,11 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	persistLoaded := sensor
 	if sensor {
 		for _, f := range []string{persistRules, lockConf} { // the recorder's mode left them: remove decoy first
-			if ok, err := present(host, f); err != nil || ok {
-				return cmp.Or(err, fmt.Errorf("/%s is there, which no decoys over the sensor have: remove decoy first", f))
+			switch ok, err := present(host, f); {
+			case err != nil:
+				return err
+			case ok:
+				return fmt.Errorf("/%s is there, which no decoys over the sensor have: remove decoy first", f)
 			}
 		}
 	} else if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
