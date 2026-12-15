@@ -9,15 +9,18 @@ import (
 )
 
 // decoyContent is random text shaped as the decoy's name suggests, of a length drawn for each file: a token line for
-// a token, key or secret, small JSON for JSON, KEY=value lines for credentials and an env file, else a PEM private key.
+// a token or an API key, a cloud console's CSV, two lines of YAML, KEY=value lines for credentials and an env file,
+// else a PEM private key.
 // No two decoys need share a size or a shape.
 func decoyContent(name string) []byte {
 	switch {
-	case strings.HasSuffix(name, ".json"):
-		return fmt.Appendf(nil, "{\n  \"key\": \"%s\",\n  \"secret\": \"%s\"\n}\n", token(24+pick(17)), token(32+pick(33)))
-	case hasAnySuffix(name, "_token", "-token.txt", "-api-key", "_secret.txt"):
+	case strings.HasSuffix(name, ".csv"):
+		return fmt.Appendf(nil, "Access key ID,Secret access key\n%s,%s\n", token(20+pick(13)), token(32+pick(33)))
+	case strings.HasSuffix(name, ".yaml"):
+		return fmt.Appendf(nil, "key: %s\nsecret: %s\n", token(24+pick(17)), token(32+pick(33)))
+	case hasAnySuffix(name, "_token.old", "-api-key.bak"):
 		return []byte(token(32+pick(33)) + "\n")
-	case hasAnySuffix(name, "-credentials", ".env.bak"):
+	case hasAnySuffix(name, "-credentials.bak", ".env.bak", ".env.old"):
 		var b strings.Builder
 		for _, k := range []string{"ACCESS_KEY", "SECRET", "TOKEN", "REFRESH"}[:2+pick(3)] {
 			b.WriteString(k + "=" + token(20+pick(25)) + "\n")

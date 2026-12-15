@@ -23,6 +23,11 @@ alarm the maintainer cannot tell from a theft at a glance.
    window of its own (amended 2026-12-08): the first goes out at once, the rest are counted into the window's end
    ("file dialog read 2 more times"). It never mutes or delays the first message, and carries no path.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
+4. (Added 2026-12-15.) An install draws only names whose extension settles the file's type (`.csv`, `.yaml`, `.bak`,
+   `.old`). GNOME opens a file it lists only when its name does not: measured through GIO, it opened 9 of the 12 endings
+   drawn before and none of the new. A dialog raised 3 alarms on the maintainer's desktop from 13 to 15 December. Plain
+   text is out too, as GNOME's indexer reads it. No reader passes: what opens a decoy still alarms. A reinstall keeps
+   the old names, so a host gets the new ones by `remove decoy` (ADR 0103), which takes both, and an install.
 
 ## Alternatives considered
 

@@ -162,11 +162,13 @@ var pemShaped = regexp.MustCompile(`^-----BEGIN PRIVATE KEY-----\n(?:[A-Za-z0-9+
 // shapeOf is the content a decoy of that name holds.
 func shapeOf(name string) *regexp.Regexp {
 	switch {
-	case strings.HasSuffix(name, ".json"):
-		return regexp.MustCompile(`^\{\n  "key": "[A-Za-z0-9_-]{24,40}",\n  "secret": "[A-Za-z0-9_-]{32,64}"\n\}\n$`)
-	case hasAnySuffix(name, "_token", "-token.txt", "-api-key", "_secret.txt"):
+	case strings.HasSuffix(name, ".csv"):
+		return regexp.MustCompile(`^Access key ID,Secret access key\n[A-Za-z0-9_-]{20,32},[A-Za-z0-9_-]{32,64}\n$`)
+	case strings.HasSuffix(name, ".yaml"):
+		return regexp.MustCompile(`^key: [A-Za-z0-9_-]{24,40}\nsecret: [A-Za-z0-9_-]{32,64}\n$`)
+	case hasAnySuffix(name, "_token.old", "-api-key.bak"):
 		return regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}\n$`)
-	case hasAnySuffix(name, "-credentials", ".env.bak"):
+	case hasAnySuffix(name, "-credentials.bak", ".env.bak", ".env.old"):
 		return regexp.MustCompile(`^(?:[A-Z_]+=[A-Za-z0-9_-]{20,44}\n){2,4}$`)
 	}
 	return pemShaped
@@ -778,8 +780,8 @@ func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
 
 // Each decoy's content follows its name, and its length is drawn: no two decoys need look alike.
 func TestDecoyContentFollowsTheName(t *testing.T) {
-	for _, name := range []string{".aws-keys.json", "npm_token", "ci-token.txt", ".stripe-api-key", "db_secret.txt",
-		".kube-credentials", "prod.env.bak", "deploy-key.pem", ".ssh_ed25519", "vault.key"} {
+	for _, suffix := range decoySuffixes {
+		name := ".aws" + suffix
 		sizes := map[int]bool{}
 		for range 20 {
 			b := decoyContent(name)
@@ -790,6 +792,21 @@ func TestDecoyContentFollowsTheName(t *testing.T) {
 		}
 		if len(sizes) < 3 {
 			t.Errorf("%s: %d sizes in 20 draws", name, len(sizes))
+		}
+	}
+}
+
+// A desktop's file dialog, file manager and indexer read no decoy (ADR 0090 point 4): each drawn name ends in an
+// extension that settles its type without a read, measured with GLib 2.90.2 and shared-mime-info 2.5.1, and none is
+// plain text, which GNOME's indexer reads.
+func TestNoDesktopOpensADrawnName(t *testing.T) {
+	settled := []string{".csv", ".yaml", ".bak", ".old"}
+	for _, s := range decoySuffixes {
+		if !slices.Contains(settled, path.Ext(s)) {
+			t.Errorf("%q: a desktop opens it to learn its type", s)
+		}
+		if slices.Contains(retiredSuffixes, s) {
+			t.Errorf("%q is retired and drawn", s)
 		}
 	}
 }
