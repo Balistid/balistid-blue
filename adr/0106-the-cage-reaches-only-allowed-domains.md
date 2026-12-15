@@ -29,7 +29,9 @@ and send it anywhere. An agent still needs its API, package registries and GitHu
    inaccessible to it, and a D-Bus policy refuses its account systemd-resolved, and avahi and cups where they run.
 5. The account holds no subordinate ids: a process under one would carry another uid.
 6. `cage setup` turns it on. `sudo cage net` shows the list, the counters and the names refused; `cage net allow
-   <domain>` and `deny` ask for the password, as they change what the cage may do. `cage remove` takes all of it back.
+   <domain>` and `deny` ask for the password, as they change what the cage may do. `cage net allow '*'` opens every domain
+   through the proxy, for work that reads the open web, until `cage net deny '*'`; `cage net` and `cage status` say so.
+   `cage remove` takes all of it back.
 7. The default list is short: the hosts Claude Code and Codex document or were measured to need, npm's and PyPI's
    registries, and GitHub. Object stores where anyone may own a bucket (`storage.googleapis.com`) and telemetry are out.
 8. An agent's ordinary work counts as much as the blocking (npm, pip, git, its own servers). Where the two collide, the
@@ -48,6 +50,8 @@ systemd's socket units, nftables and tinyproxy, and adds no filter or daemon of 
   host: a gist or a push to GitHub with a stranger's token, a publish to npm. The proxy sees the host's name, not the
   content, and no TLS is opened to look. Keys that matter do not belong in the cage's clone.
 - A CDN that serves other sites behind an allowed name (domain fronting) is inside that name.
+- With `'*'` the list narrows nothing, and the local network's web servers (ports 80 and 443) are reached too. The
+  maintainer's localhost, other ports and any way around the proxy stay closed. The numbers are the default's, the list.
 - A local service this ADR does not name, reached over a Unix or D-Bus socket and willing to send for anyone, is a way
   out.
 - A tool that ignores the proxy variables, SSH and QUIC do not work in the cage. git over HTTPS does.
