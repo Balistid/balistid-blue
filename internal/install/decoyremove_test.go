@@ -400,8 +400,14 @@ func TestTheRemoveTakesExactlyTheDrawnNames(t *testing.T) {
 			t.Fatalf("drawn %q is not taken", n)
 		}
 	}
-	if n := "." + decoyStems[0] + decoySuffixes[0]; !drawnName.MatchString(n) { // drawn before 55eb8ca
-		t.Errorf("legacy %q is not taken", n)
+	// What earlier installs drew, as the parts stood then: their decoys are on hosts today.
+	for _, s := range []string{"-key.pem", "_token", ".key", "-credentials", "_secret.txt", "-api-key", "_rsa", "_ed25519",
+		"-keys.json", ".env.bak", "-token.txt", "_private.pem"} {
+		for _, n := range []string{"." + decoyStems[0] + s, decoyStems[0] + "-20261201" + s} { // no tag before 55eb8ca
+			if !drawnName.MatchString(n) {
+				t.Errorf("legacy %q is not taken", n)
+			}
+		}
 	}
 	for _, n := range append(slices.Clone(lockNames), ".ssh", ".git", decoyStems[0]+"-20261214"+decoySuffixes[0]+".bak") {
 		if drawnName.MatchString(n) {
@@ -804,7 +810,7 @@ func TestAStoppedRunsFileInRunIsCleanedAndADirectoryRefuses(t *testing.T) {
 func TestALegacyDecoyNameIsRemoved(t *testing.T) {
 	r := newRemoveHost(t)
 	st := r.state(t)
-	old := path.Join(fakeHome, "."+decoyStems[0]+decoySuffixes[0])
+	old := path.Join(fakeHome, "."+decoyStems[0]+retiredSuffixes[0])
 	must(t, os.Rename(filepath.Join(r.cfg.Root, st.Decoys[0].Path), filepath.Join(r.cfg.Root, old)))
 	fi, err := os.Lstat(filepath.Join(r.cfg.Root, old))
 	must(t, err)
