@@ -73,13 +73,13 @@ var decoyPrograms = []string{"usr/bin/systemd-sysusers", "usr/bin/systemd-tmpfil
 var (
 	decoyStems = []string{"aws", "gcp", "azure", "github", "gitlab", "deploy", "prod", "backup", "vault", "stripe",
 		"openai", "npm", "docker", "kube", "db", "admin", "server", "api", "s3", "ci", "ssh", "signing", "release", "staging"}
-	// A desktop that lists a folder opens each file whose type its name does not settle, and GNOME's indexer reads text
-	// (ADR 0090 point 4). Every suffix ends in an extension that settles a type nothing on the desktop reads.
-	decoySuffixes = []string{"-credentials.csv", "_accessKeys.csv", "-keys.yaml", "-secrets.yaml", ".env.bak", ".env.old",
-		"-key.pem.bak", "_rsa.bak", "_ed25519.old", "-credentials.bak", "_token.old", "-api-key.bak"}
-	// retiredSuffixes are those earlier installs drew: no install draws one, the remove still takes them.
-	retiredSuffixes = []string{"-key.pem", "_token", ".key", "-credentials", "_secret.txt", "-api-key", "_rsa", "_ed25519",
-		"-keys.json", "-token.txt", "_private.pem"}
+	// GNOME opens a file it lists when the name does not settle its type, and its indexer reads text (ADR 0090 point 4).
+	// With the stock MIME database .bak and .old settle a type that is no text.
+	decoySuffixes = []string{"-key.pem.bak", "_token.old", ".key.bak", "-credentials.bak", "_secret.txt.old", "-api-key.bak",
+		"_rsa.old", "_ed25519.bak", "-keys.json.bak", ".env.bak", "-token.txt.old", "_private.pem.old"}
+	// legacySuffixes are what installs before 2026-12-15 drew: the remove takes them, a reinstall keeps their names.
+	legacySuffixes = []string{"-key.pem", "_token", ".key", "-credentials", "_secret.txt", "-api-key", "_rsa", "_ed25519",
+		"-keys.json", ".env.bak", "-token.txt", "_private.pem"}
 )
 
 // Account is a user as passwd gives it.

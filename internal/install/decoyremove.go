@@ -48,10 +48,13 @@ var removeFiles = func() []string {
 
 // drawnName is a name decoyName draws or once drew: the remove deletes no other file in the home, whatever the state
 // says.
-// The tag is optional: installs before 55eb8ca drew stem and suffix alone, and a reinstall keeps those names (Codex on
-// 79522ea); the recorded identity still has to match.
-var drawnName = regexp.MustCompile(`^\.?(` + strings.Join(decoyStems, "|") + `)(-([0-9]{8}|v[1-4]\.[0-9]{1,2}))?(` +
-	strings.Join(quoted(slices.Concat(decoySuffixes, retiredSuffixes)), "|") + `)$`)
+// The tag is optional for the legacy suffixes alone: installs before 55eb8ca drew stem and suffix, and a reinstall keeps
+// those names (Codex on 79522ea); the recorded identity still has to match.
+var drawnName = func() *regexp.Regexp {
+	const tag = `-([0-9]{8}|v[1-4]\.[0-9]{1,2})`
+	return regexp.MustCompile(`^\.?(` + strings.Join(decoyStems, "|") + `)((` + tag + `)?(` +
+		strings.Join(quoted(legacySuffixes), "|") + `)|` + tag + `(` + strings.Join(quoted(decoySuffixes), "|") + `))$`)
+}()
 
 func quoted(ss []string) []string {
 	q := make([]string, len(ss))
