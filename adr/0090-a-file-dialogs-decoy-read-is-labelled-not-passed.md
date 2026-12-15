@@ -25,9 +25,11 @@ alarm the maintainer cannot tell from a theft at a glance.
 3. Searches (rg, grep, find, an indexer) get no label: a search of the home is what a thief does first.
 4. (Added 2026-12-15.) An install draws only names that end in `.bak` or `.old`. GNOME opens a file it lists when the
    name does not settle its type: measured through GIO with the stock MIME database, it opened 9 of the 12 endings
-   drawn before and none of these, and its indexer, which reads plain text, opened none either. A dialog raised 3
+   drawn before and none of these, and its indexer's extractor, which reads plain text, opened none either. A MIME
+   package that claims `*.bak` as another type too brings the opens back: alarms, not silence. A dialog raised 3
    alarms on the maintainer's desktop from 13 to 15 December. No reader passes: what opens a decoy still alarms. A
-   reinstall keeps the old names; `remove decoy` (ADR 0103) takes both, and an install then draws the new.
+   reinstall keeps the old names. `remove decoy` takes both, from a state that records each decoy's identity (ADR
+   0103); an install then draws the new, with a new topic for the phone, the service's traverse to give and a reboot.
 
 ## Alternatives considered
 
