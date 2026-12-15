@@ -2,7 +2,9 @@
 # Runs as root INSIDE the VM (unit cage-test.service). Prediction: PREDICTION.md, written before the first run.
 # Every line for the host starts with "V| ".
 export PATH=/usr/local/bin:/usr/bin LC_ALL=C
-say() { echo "V| $*"; }
+# The log goes into the repository: the cage's home shows as ~agent and cat -v's curly quotes as ', so no line names a
+# home path the host-home-path rule of .gitleaks.toml reads as a host's (it allows only user, example, runner).
+say() { echo "V| $*" | sed -e 's|/home/\(agent\)|~\1|g' -e "s/M-bM-^@M-^[XY]/'/g"; }
 end() { say "END"; sync; sleep 1; systemctl --force --force poweroff; sleep 30; }
 grep -qi qemu /sys/class/dmi/id/sys_vendor || { say "STOP not a VM"; exit 2; }
 say "kernel $(uname -r) | $(systemctl --version | head -1) | git $(git --version | cut -d' ' -f3) | node $(node --version)"
