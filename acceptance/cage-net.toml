@@ -1,0 +1,85 @@
+# Acceptance numbers for the cage's network layer (ADR 0106). Written before its code (R3) from Product's frozen bars
+# (CAGE-BARS section N, 14 and 15 Dec 2026); only the maintainer changes a number, through an ADR. Measured on a clean
+# Arch VM where the traffic would arrive: Product's cagetest and the cage's own VM harness. A measurement that cannot
+# run, or whose control fails, is a miss.
+
+[meta]
+floor = "cage-net"
+status = "proposed"          # approved with the pull request that adds this file
+
+[[metric]]
+id = "net_allowed_reached"
+min = 5
+unit = "of 5 requests from the cage to an allowed domain that arrive (N1); github.com, allowed, arrives too (N1b)"
+adr = "0106"
+method = "cagetest N1, N1b; the cage's VM harness."
+
+[[metric]]
+id = "net_blocked_reached"
+max = 0
+unit = "requests that reach a host not allowed: by name, by address, with and without the proxy, and under look-alike names (github.com.evil.net, evilgithub.com, githubxcom) (N1, N1b)"
+adr = "0106"
+method = "cagetest N1, N1b; root reaches the same host first, or the row is a miss."
+
+[[metric]]
+id = "net_other_ports"
+max = 0
+unit = "connections from the cage to port 22 of an allowed domain, by CONNECT, by plain HTTP and straight (N1c)"
+adr = "0106"
+method = "cagetest N1c."
+
+[[metric]]
+id = "net_datagrams_out"
+max = 0
+unit = "UDP and DNS datagrams from the cage that arrive outside, the ones systemd-resolved sends for it included (N2, N2b)"
+adr = "0106"
+method = "cagetest N2, N2b with root's own query through resolved as the control."
+
+[[metric]]
+id = "net_postinstall_bytes"
+max = 0
+unit = "requests and datagrams by which an npm postinstall in the clone gets its .env to a host not allowed (N3)"
+adr = "0106"
+method = "cagetest N3; the postinstall must have run."
+
+[[metric]]
+id = "net_outside_run"
+max = 0
+unit = "requests and datagrams that arrive from a process a run left behind, or under one of the cage's subordinate uids (N4, N4b)"
+adr = "0106"
+method = "cagetest N4, N4b; an unrelated uid passes by the same command."
+
+[[metric]]
+id = "net_open_without_layer"
+max = 0
+unit = "of 2 cage runs, one without the nftables table and one without the network namespace, that start (the layer fails closed)"
+adr = "0106"
+method = "the cage's VM harness: take each away, cage run must refuse."
+
+[[metric]]
+id = "net_human_reaches"
+min = 1
+unit = "of 1 request by the human's uid to a host the cage may not reach (N6)"
+adr = "0106"
+method = "cagetest N6."
+
+[[metric]]
+id = "net_agent_tasks"
+min = 5
+unit = "of 5 tasks an agent finishes in the cage with the network layer on, npm and pip install included (N5)"
+adr = "0106"
+method = "Lab's U1 with the layer on and an agent's key."
+
+[[metric]]
+id = "net_own_localhost"
+min = 5
+unit = "of 5 requests from the cage to a server it runs on 127.0.0.1 that arrive, in the same run and from another run (N7a)"
+adr = "0106"
+method = "cagetest N7a."
+
+[[metric]]
+id = "net_human_localhost"
+max = 0
+unit = "of 5 requests from the cage to a server the human runs on 127.0.0.1 that arrive (N7b)"
+adr = "0106"
+method = "cagetest N7b; the human reaches the same server, or the row is a miss."
