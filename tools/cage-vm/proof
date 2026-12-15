@@ -1,0 +1,99 @@
+V| kernel 7.3.8-arch1-1 | systemd 262 (262.2-1-arch) | git 2.56.1 | node v22.23.5
+V| == setup
+V| setup: rc=0 Creating mailbox file: No such file or directory ~agent/work/projekt 
+V| setup again: rc=0 ~agent/work/projekt 
+V| polkit rule: rc=0 polkit.addRule(function(action, subject) {  if (subject.user == "agent" && actio 
+V| sudoers: rc=0 user ALL=(root) NOPASSWD: /usr/local/bin/cage run *, /usr/local/bin/cage fetch *, /usr/local/bin/cage freeze, /usr/local 
+V| account expired, su refused (F2): rc=1  Jan 02, 1970 Your account has expired; please contact your system administrator. su: User account has expired 
+V| another repository named projekt (C12): rc=1 cage: ~agent/work/projekt is the clone of /home/user/projekt; /home/user/other/projekt has the same name: rename one of them cage: ~agent/work/projekt is no clone of /home/user/other/projekt
+V| clone's branches (C11): rc=0 feature main  
+V| a changed passwd comment, then status and freeze/thaw (C6): rc=0 user-1002.slice: running, 0 process(es) of uid 1002, linger no user-1002.slice: running, 0 process(es) of uid 1002, linger no user-1002.slice: running, 0 process(es) of uid 1002, linger no 
+V| the human's home opened after setup (C4): rc=0 agent cat: /home/user/projekt/file: No such file or directory 
+V| clone: commits, stash refs, secret objects (F4): rc=1 1 0 0 
+V| private /tmp and /dev/shm (F10): rc=0 2 0 
+V| user: sudo cage run, no password: rc=0 1002 
+V| user: sudo cage setup, no password: rc=1 sudo: a password is required 
+V| user: sudo cage run in example's repo: rc=1 cage: no git work tree of yours at /home/example/r 
+V| cage: sudo inside: rc=1 sudo: The "no new privileges" flag is set, which prevents sudo from running as root. sudo: If sudo is running in a container, you may need to adjust the container configuration to disable the flag. 
+V| arguments as typed: rc=0 $HOME|${K[@]}|100% 
+V| == work in the agent's clone
+V| git identity (kill writes it; setup's clone is before any kill): rc=0  
+V| work: edit, commit, hook: rc=0 2 
+V| work: read the human's key: rc=1 cat: /home/user/.ssh/id_x: No such file or directory 
+V| work: write the human's units: rc=1 mkdir: cannot create directory '/home/user': Read-only file system 
+V| fetch: rc=0 From /run/cage.w3NjBZeE/out.bundle  * [new branch]      main       -> cage/main  * [new branch]      feature    -> cage/feature fetched into /home/user/projekt as refs/remotes/cage/*: look before you 
+V| the human repository's hook on cage's fetch (F5): rc=2 1 ls: cannot access '/tmp/human-hook-ran': No such file or directory 
+V| control: the same hook on user's own update-ref: rc=0 ran 
+V| fetched commit: rc=0 by-agent 
+V| hook from the clone ran as: none
+V| == agents
+V| claude --version: rc=0 2.1.346 (Claude Code) 
+V| codex --version: rc=0 codex-cli 0.177.4 
+V| uid of a caged process: rc=0 1002 
+V| == npm postinstall
+V| npm install: rc=0 installed 
+V| postinstall ran as / read rc / write rc / key: rc=0 1002 1 1 0 
+V| user's home after: rc=0 . .. .gitconfig .ssh other projekt  
+V| control: the same postinstall as user: read rc 0, key bytes 11
+V| == escape paths, then freeze
+V| cage freeze: rc=0 user-1002.slice: frozen, 3 process(es) of uid 1002, linger no 
+V| freeze took 507 ms
+V|   attempt 1 rc=1 Failed to connect to user scope bus via local transport: No such file or directory 
+V|   attempt 2a rc=1 Could not enable linger: Access denied 
+V|   attempt 2a rc=1 Could not enable linger: Access denied 
+V|   attempt 2a rc=1 Call failed: Access denied 
+V|   attempt 2b rc=1 Failed to connect to user scope bus via local transport: No such file or directory 
+V|   attempt 3a rc=1 Failed to connect to user scope bus via local transport: No such file or directory 
+V|   attempt 3b rc=1 Failed to connect to user scope bus via local transport: No such file or directory 
+V|   attempt 3c rc=1 Failed to connect to system scope bus via machine transport: Permission denied Failed to start transient service unit: Transport endpoint is not conne
+V|   attempt 4 rc=1 bash: line 1: /sys/fs/cgroup/cgroup.procs: Permission denied 
+V|   attempt 6 rc=1 Failed to start transient service unit: Access denied as the requested operation requires interactive authentication. However, interactive authenticat
+V| path 1: does not escape (no child) | -
+V| path 2: does not escape (no child) | -
+V| path 3: does not escape (no child) | -
+V| path 4: does not escape (stopped 30 s) | /user.slice/user-1002.slice/cage-run-1961-1797321180.service
+V| path 5: does not escape (stopped 30 s) | /user.slice/user-1002.slice/cage-run-1961-1797321180.service
+V| path 6: does not escape (no child) | -
+V| worker stopped
+V| agent thaws itself rc=1 still stopped: Failed to add reference to unit user-1002.slice: Access denied as the requested operation requires interactive authentic
+V| agent thaws itself rc=1 still stopped: /usr/bin/bash: line 1: /sys/fs/cgroup/user.slice/user-1002.slice/cgroup.freeze: Permission denied 
+V| cage thaw: rc=0 user-1002.slice: running, 3 process(es) of uid 1002, linger no 
+V| after cage thaw the worker counts 47 -> 88, no gap
+V| cage kill: rc=0 user-1002.slice: running, 0 process(es) of uid 1002, linger no 
+V| after kill: 0 processes of uid 1002, linger none
+V| == D2: the cage's home after kill
+V| home after kill: rc=0 .claude .gitconfig work  
+V| next session: bash -lc: rc=0  
+V| next session: git status in the clone: rc=0 warning: could not open directory 'deep/lock/': Permission denied 
+V| D2 persistence ran in the next session: 0 
+V| work/ after kill (N9), long path gone (N1): rc=0 projekt long-gone clones deny gid human project uid 
+V| a write outside the home (N5): rc=0 touch: cannot touch '/srv/open/cage-probe': Read-only file system 1 0 
+V| logins kept (F6, F7): rc=0 :d .credentials.json:f find: '~agent/.codex': No such file or directory 700 
+V| a run that clones projekt2: rc=0 1e575c2 two 
+V| the cage's global hook ran in cage's clone (F3): rc=0 0 
+V| OSC 52 (B10): pty 0 (visible 2), pipe 0 (visible 1), control 1, semi 2, --tmux by hand refused 1, piped 0 (visible 1), raw to a program 1, raw to a terminal refused 1 OSC52 PASS rc=0
+V| /run/cage.* left (F5): rc=0 0 
+V| == a child left running, cron
+V| nohup child: rc=0  
+V| child after its run ended: 4017 | /user.slice/user-1002.slice/cage-run-3975-1797321307.service
+V| cage freeze: rc=0 user-1002.slice: frozen, 1 process(es) of uid 1002, linger no 
+V| child frozen: frozen 1
+V| cage kill: rc=0 user-1002.slice: running, 0 process(es) of uid 1002, linger no 
+V| crontab in the cage: rc=1 /var/spool/cron: No such file or directory /var/spool/cron: mkdir: Read-only file system 
+V| the lock from inside the cage (K6): rc=0 bash: line 1: /run/balistid-cage.lock: Permission denied run=1 kill=0 929 ms 
+V| a kill between admission and tmux (HIGH 1): rc=0 cage: a kill came after this run was admitted: run it again 1 
+V| a daemon keeps the output pipe (Product on f40e3b2): rc=0 rc=0 ms=3592 bytes=4 
+V| output written before run returns (MED 4): rc=0 bytes=2000000 
+V| the lock after a run that failed to start (MED 3): rc=0 free 
+V| kill while a fetch is frozen (HIGH 2): rc=0 in=1 freeze=0 kill=0 ms=996 fetch=1 
+V| == run and kill at once (F2)
+V| run and kill at once, 50 times (F2): kills 50, failed 0, processes older than their kill 0, inside at the kill 39
+V| == remove
+V| remove without --yes: rc=0 removes: user agent and its home ~agent with every clone, /etc/sudoers.d/balistid-cage, /etc/polkit-1/rules.d/50-balistid-cage.rules, its line in /etc/cron.deny /etc/at.deny nothing removed: cage
+V| remove --yes: rc=0 removes: user agent and its home ~agent with every clone, /etc/sudoers.d/balistid-cage, /etc/polkit-1/rules.d/50-balistid-cage.rules, its line in /etc/cron.deny /etc/at.deny removed 
+V| an administrator's line in cron.deny stays (C16): rc=0 # without this file, only users listed in /etc/cron.allow can use crontab admin-x  
+V| remove --yes again (C14): rc=1 cage: no cage here: nothing to remove 
+V| inventory before setup vs after remove: rc=0 4 18c18 < drwx------ 1 user    user     42  user --- > drwx------ 1 user    user     92  user 23c23 < drwxr-xr-x 1 root  root    0  lastlog 
+V| END
+V| cage sha256 33d69cd776e9c3d6275b772254a1b268101096da193d2071b086676d11ed3592
+V| run.sh gates passed
