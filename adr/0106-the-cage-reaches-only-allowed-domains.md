@@ -51,4 +51,4 @@ systemd's socket units, nftables and tinyproxy, and adds no filter or daemon of 
 - A local service this ADR does not name, reached over a Unix or D-Bus socket and willing to send for anyone, is a way
   out.
 - A tool that ignores the proxy variables, SSH and QUIC do not work in the cage. git over HTTPS does.
-- The numbers are `acceptance/cage-net.toml`, approved here before the first line of the layer's code (R3).
+- The numbers are `acceptance/cage-net.toml`, approved here before the first commit of the layer's code (R3).
