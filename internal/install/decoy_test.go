@@ -161,14 +161,13 @@ var pemShaped = regexp.MustCompile(`^-----BEGIN PRIVATE KEY-----\n(?:[A-Za-z0-9+
 
 // shapeOf is the content a decoy of that name holds.
 func shapeOf(name string) *regexp.Regexp {
+	name = strings.TrimSuffix(strings.TrimSuffix(name, ".bak"), ".old")
 	switch {
-	case strings.HasSuffix(name, ".csv"):
-		return regexp.MustCompile(`^Access key ID,Secret access key\n[A-Za-z0-9_-]{20,32},[A-Za-z0-9_-]{32,64}\n$`)
-	case strings.HasSuffix(name, ".yaml"):
-		return regexp.MustCompile(`^key: [A-Za-z0-9_-]{24,40}\nsecret: [A-Za-z0-9_-]{32,64}\n$`)
-	case hasAnySuffix(name, "_token.old", "-api-key.bak"):
+	case strings.HasSuffix(name, ".json"):
+		return regexp.MustCompile(`^\{\n  "key": "[A-Za-z0-9_-]{24,40}",\n  "secret": "[A-Za-z0-9_-]{32,64}"\n\}\n$`)
+	case hasAnySuffix(name, "_token", "-token.txt", "-api-key", "_secret.txt"):
 		return regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}\n$`)
-	case hasAnySuffix(name, "-credentials.bak", ".env.bak", ".env.old"):
+	case hasAnySuffix(name, "-credentials", ".env"):
 		return regexp.MustCompile(`^(?:[A-Z_]+=[A-Za-z0-9_-]{20,44}\n){2,4}$`)
 	}
 	return pemShaped
@@ -778,9 +777,10 @@ func TestDecoyRunAfterAStopKeepsTheNames(t *testing.T) {
 	}
 }
 
-// Each decoy's content follows its name, and its length is drawn: no two decoys need look alike.
+// Each decoy's content follows its name, and its length is drawn: no two decoys need look alike. The legacy names too,
+// as a reinstall makes a deleted decoy again under its recorded name.
 func TestDecoyContentFollowsTheName(t *testing.T) {
-	for _, suffix := range decoySuffixes {
+	for _, suffix := range slices.Concat(decoySuffixes, legacySuffixes) {
 		name := ".aws" + suffix
 		sizes := map[int]bool{}
 		for range 20 {
@@ -796,17 +796,12 @@ func TestDecoyContentFollowsTheName(t *testing.T) {
 	}
 }
 
-// A desktop's file dialog, file manager and indexer read no decoy (ADR 0090 point 4): each drawn name ends in an
-// extension that settles its type without a read, measured with GLib 2.90.2 and shared-mime-info 2.5.1, and none is
-// plain text, which GNOME's indexer reads.
-func TestNoDesktopOpensADrawnName(t *testing.T) {
-	settled := []string{".csv", ".yaml", ".bak", ".old"}
+// GNOME's file dialog, file manager and indexer open no drawn name (ADR 0090 point 4). Measured with GLib 2.90.2,
+// shared-mime-info 2.5.1 and localsearch 3.12.0 for .bak and .old; this holds the list to them.
+func TestADrawnNameSettlesItsType(t *testing.T) {
 	for _, s := range decoySuffixes {
-		if !slices.Contains(settled, path.Ext(s)) {
-			t.Errorf("%q: a desktop opens it to learn its type", s)
-		}
-		if slices.Contains(retiredSuffixes, s) {
-			t.Errorf("%q is retired and drawn", s)
+		if e := path.Ext(s); e != ".bak" && e != ".old" {
+			t.Errorf("%q does not settle its type", s)
 		}
 	}
 }

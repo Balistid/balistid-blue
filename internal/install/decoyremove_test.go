@@ -409,7 +409,9 @@ func TestTheRemoveTakesExactlyTheDrawnNames(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range append(slices.Clone(lockNames), ".ssh", ".git", decoyStems[0]+"-20261214"+decoySuffixes[0]+".bak") {
+	// Without a tag only a legacy name was drawn (critic on 82374f2, F2).
+	for _, n := range append(slices.Clone(lockNames), ".ssh", ".git", "aws-20261214-key.pem.bak.bak", "aws-20261214_token.bak",
+		"aws-key.pem.bak", "prod-credentials.bak", ".db_rsa.old", "docker-secrets.yaml", "aws-credentials.csv") {
 		if drawnName.MatchString(n) {
 			t.Errorf("%q is taken", n)
 		}
@@ -810,7 +812,7 @@ func TestAStoppedRunsFileInRunIsCleanedAndADirectoryRefuses(t *testing.T) {
 func TestALegacyDecoyNameIsRemoved(t *testing.T) {
 	r := newRemoveHost(t)
 	st := r.state(t)
-	old := path.Join(fakeHome, "."+decoyStems[0]+retiredSuffixes[0])
+	old := path.Join(fakeHome, "."+decoyStems[0]+legacySuffixes[0])
 	must(t, os.Rename(filepath.Join(r.cfg.Root, st.Decoys[0].Path), filepath.Join(r.cfg.Root, old)))
 	fi, err := os.Lstat(filepath.Join(r.cfg.Root, old))
 	must(t, err)
