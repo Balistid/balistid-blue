@@ -30,7 +30,8 @@ took eight groups of root commands. ADR 0040 counts `uninstall_leftovers` but no
    - last the installer and the signers, so a stopped run still has the installer to run again.
 5. It keeps:
    - the group `balistid-read`, which Laurel and the recorder read with;
-   - the installer and the signers while a recorder program or unit is installed (the audit package owns auditd.conf);
+   - the installer and the signers while a recorder program or unit is installed (the audit package owns auditd.conf), or
+     the cage, by its record or state (ADR 0105);
    - the directories the install made, which the sensor shares.
 6. It prints, for the home's owner, the `setfacl -x` that takes back the service's traverse (ADR 0087 point 1: root
    never changes the home), that the phone may unsubscribe, and `reboot now:`. Each run is a Decision.

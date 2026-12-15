@@ -546,7 +546,8 @@ func otherComponent(host *os.Root) (string, error) {
 			return "recorder", err
 		}
 	}
-	for _, f := range []string{cageScript, cageRecord, cageState} {
+	// Not the script: another program is named cage, and ours has its record before it and after it.
+	for _, f := range []string{cageRecord, cageState} {
 		if found, err := present(host, f); err != nil || found {
 			return "cage", err
 		}
@@ -718,7 +719,7 @@ func (r *Removal) say() []string {
 		if r.noState { // a stopped first install may have left decoys no state names (Codex on 4ee3cd9, F7)
 			lines = append(lines, noStateLine)
 		}
-		return lines
+		return append(lines, r.keeps()...)
 	}
 	for _, u := range r.unheld { // the state records a lock's path only: lsattr finds where the locked file went
 		lines = append(lines, "~/"+u+" holds no lock now, so it is not counted as unlocked: if you moved the locked file, "+
@@ -734,12 +735,17 @@ func (r *Removal) say() []string {
 	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
 		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")
 	}
+	return append(lines, r.keeps()...)
+}
+
+// keeps is what stays for another component, said on every run, also one that finds nothing to remove.
+func (r *Removal) keeps() []string {
 	switch keep := "keep /" + sharedFiles[0] + " and /" + sharedFiles[1] + ": the " + r.keeper + " uses them"; r.keeper {
 	case "recorder":
-		lines = append(lines, keep, "keep group "+readGroup+": Laurel and the recorder read with it")
+		return []string{keep, "keep group " + readGroup + ": Laurel and the recorder read with it"}
 	case "cage": // the sensor, if one is there, goes with the installer, which the cage's remove needs (ADR 0105)
-		lines = append(lines, keep, "keep the sensor, if one is installed, and group "+readGroup+
-			": balistid-install remove cage, then this remove again, takes them")
+		return []string{keep, "keep the sensor, if one is installed, and group " + readGroup + ": first /" + sharedFiles[0] +
+			" remove cage --yes, then this remove again takes them"}
 	}
-	return lines
+	return nil
 }

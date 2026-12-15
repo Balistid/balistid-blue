@@ -32,8 +32,8 @@ only the recorder configured. The sensor is only auditd's and Laurel's configura
    check every 15 minutes proves the path.
 5. **io_uring is measured before any release** (the Lab, n >= 3): decoy rules only; plus an io_uring openat rule per
    decoy; io_uring off. If the second records the read, the installer writes that rule; else the limit is said first.
-6. **Removal:** `balistid-install remove decoy` (ADR 0103) also takes the sensor's files, `balistid-read` and what
-   `made` lists (empty dirs, augenrules' files); auditd stays enabled, said in the plan; a moved decoy fails it.
+6. **Removal:** `balistid-install remove decoy` (ADR 0103), after an installed cage's own remove (ADR 0105), also takes the
+   sensor's files, `balistid-read` and what `made` lists; auditd stays enabled, the plan says; a moved decoy fails it.
 7. **The bar**, on a clean Arch image from the published files and text only: every step in the text; at most 7 steps
    and 1 reboot; `cat` of a decoy logs "decoy: touched" with the program within 60 s; 60 idle minutes give 0 "record
    silent" and 0 "check failed"; no persistence rules, lock or immutable file; remove and reboot leave no difference

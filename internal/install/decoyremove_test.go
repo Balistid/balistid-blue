@@ -368,8 +368,8 @@ func TestARemoveStoppedAtAnyStepGoesOn(t *testing.T) {
 // With the recorder or the cage installed, the installer and the signers they share stay: the cage's remove needs
 // the installer, its next install the signers (ADR 0105).
 func TestTheRecordersSharedFilesStay(t *testing.T) {
-	for label, other := range map[string]string{"recorder": recorderTable[0].dest, "cage script": cageScript,
-		"cage record": cageRecord, "cage state": cageState + "/setup"} {
+	for label, other := range map[string]string{"recorder": recorderTable[0].dest, "cage record": cageRecord,
+		"cage state": cageState + "/setup"} {
 		t.Run(label, func(t *testing.T) {
 			r := newRemoveHost(t)
 			r.mkdir(t, "usr/local/bin", 0o755)
@@ -964,14 +964,18 @@ func TestRemoveOverTheSensorWaitsForTheCage(t *testing.T) {
 	overSensor(t, r)
 	r.mkdir(t, "usr/local/bin", 0o755)
 	r.put(t, cageScript, []byte("the cage\n"), 0o755)
-	got, err := r.remove(t, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.Join(got.Lines, "\n")
-	if !strings.Contains(text, ": the cage uses them\nkeep the sensor, if one is installed, and group balistid-read: "+
-		"balistid-install remove cage, then this remove again, takes them") || strings.Contains(text, "recorder") {
-		t.Errorf("the plan: %q", got.Lines)
+	r.put(t, cageRecord, []byte("the cage's record\n"), 0o644)
+	for range 2 { // the second run finds no decoys and says the same (critic on 68d75e8, F3)
+		got, err := r.remove(t, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(got.Lines, "\n")
+		if !strings.Contains(text, ": the cage uses them\nkeep the sensor, if one is installed, and group balistid-read: first "+
+			"/usr/local/lib/balistid/balistid-install remove cage --yes, then this remove again takes them") ||
+			strings.Contains(text, "recorder") {
+			t.Errorf("the plan: %q", got.Lines)
+		}
 	}
 	sensor := []string{sensorTable[0].dest, sensorTable[1].dest, sensorTable[2].dest, madeFile, sharedFiles[0]}
 	for _, f := range sensor {
@@ -979,7 +983,7 @@ func TestRemoveOverTheSensorWaitsForTheCage(t *testing.T) {
 			t.Errorf("/%s went while the cage is installed: %v", f, err)
 		}
 	}
-	must(t, os.Remove(filepath.Join(r.cfg.Root, cageScript)))
+	must(t, os.Remove(filepath.Join(r.cfg.Root, cageRecord))) // the script left is another program's cage now: it keeps nothing
 	if _, err := r.remove(t, true); err != nil {
 		t.Fatalf("the remove after the cage's: %v", err)
 	}
@@ -987,6 +991,18 @@ func TestRemoveOverTheSensorWaitsForTheCage(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(r.cfg.Root, f)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("/%s is still there: %v", f, err)
 		}
+	}
+}
+
+// With the recorder and the cage both installed the plan names the recorder: the cage's remove would free nothing.
+func TestTheRecorderKeepsBeforeTheCage(t *testing.T) {
+	r := newRemoveHost(t)
+	r.put(t, cageRecord, []byte("the cage's record\n"), 0o644)
+	r.put(t, recorderTable[0].dest, []byte("the recorder\n"), 0o755)
+	got, err := r.remove(t, false)
+	if text := strings.Join(got.Lines, "\n"); err != nil || !strings.Contains(text, ": the recorder uses them") ||
+		strings.Contains(text, "remove cage") {
+		t.Fatalf("%v, %q", err, got.Lines)
 	}
 }
 
