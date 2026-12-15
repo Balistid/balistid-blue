@@ -1,0 +1,10 @@
+## Balistid Blue sensor's audit settings (ADR 0104). Installed only by balistid-install. No rule of its own: the decoy
+## component writes the decoys' rules beside it. No -e 2 and no exec rule: a stranger's host keeps its rules
+## changeable and io_uring on. -D first (augenrules moves the last bare -D to the top) clears rules from before.
+## The kernel's backlog is 64 until this loads, as there is no audit_backlog_limit on the command line; -f 1 logs a
+## failure instead of panicking and -r 0 lets no rate limit drop a record.
+-D
+-b 65536
+--backlog_wait_time 60000
+-f 1
+-r 0

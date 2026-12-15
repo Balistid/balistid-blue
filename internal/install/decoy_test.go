@@ -53,6 +53,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 	h, s := newComponentHost(t)
 	h.bundle = decoyComponent.bundle()
 	h.mkdir(t, rulesDir, 0o755)
+	h.put(t, rulesDir+"/balistid.rules", []byte("-D\n"), 0o640) // the recorder under the decoys, as on the maintainer's host
 	h.mkdir(t, "usr/bin", 0o755)
 	for _, prog := range decoyPrograms {
 		h.put(t, prog, []byte("#!/bin/sh\n"), 0o755)
@@ -78,7 +79,7 @@ func newDecoyHost(t *testing.T) (*fakeHost, *fakeSystem) {
 		return s.lookupUser(name)
 	}
 	h.cfg.LookupGroup = func(name string) (int, error) {
-		if name == decoyGroup && s.groupMade {
+		if (name == decoyGroup || name == readGroup) && s.groupMade { // the decoys' sysusers.conf makes both
 			return s.gid, nil
 		}
 		return s.lookupGroup(name)
@@ -822,5 +823,133 @@ func TestDecoyInstallsDrawDifferentNames(t *testing.T) {
 		if second[n] {
 			t.Fatalf("both installs drew %q: %v, %v", n, first, second)
 		}
+	}
+}
+
+// overTheSensor puts the sensor's rules file where the recorder's was.
+func overTheSensor(t *testing.T, h *fakeHost) {
+	t.Helper()
+	must(t, os.Remove(filepath.Join(h.cfg.Root, rulesDir, "balistid.rules")))
+	h.put(t, rulesDir+"/"+sensorRulesName, []byte("-D\n"), 0o640)
+	for _, d := range []string{"etc/audit/plugins.d", "etc/laurel", "usr/local/lib/balistid", path.Dir(auditdWants)} {
+		if _, err := os.Lstat(filepath.Join(h.cfg.Root, d)); err != nil {
+			h.mkdir(t, d, 0o755)
+		}
+	}
+	for _, f := range laurelFiles {
+		h.put(t, f, []byte("laurel\n"), 0o640)
+	}
+	h.put(t, auditdWants, []byte("x\n"), 0o644)
+	h.put(t, madeFile, []byte(madeSensor+"\n"+madeFinished+"\n"), 0o644)
+}
+
+// Over the sensor the install adds nothing to the home but the decoys, writes no locks and no persistence rules, runs
+// no lock command and marks the state the sensor's (ADR 0104).
+func TestDecoysOverTheSensorAddOnlyTheDecoys(t *testing.T) {
+	h, s := newDecoyHost(t)
+	overTheSensor(t, h)
+	h.mkdir(t, strings.TrimPrefix(fakeHome, "/")+"/.ssh", 0o700)
+	h.put(t, strings.TrimPrefix(fakeHome, "/")+"/.ssh/id_ed25519", []byte("key"), 0o600)
+	home := filepath.Join(h.cfg.Root, fakeHome)
+	before := snapshot(t, home)
+	if err := h.installDecoys(t, s); err != nil {
+		t.Fatal(err)
+	}
+	st := installedState(t, h, s)
+	if st.Mode != decoy.ModeSensor || len(st.Persist) != 0 || len(st.Locks) != 0 {
+		t.Fatalf("state mode %q, %d targets, %d locks", st.Mode, len(st.Persist), len(st.Locks))
+	}
+	after := snapshot(t, home)
+	for p, e := range after {
+		if before[p] == e {
+			continue
+		}
+		if !slices.ContainsFunc(st.Decoys, func(d decoy.Decoy) bool { return filepath.Join(h.cfg.Root, d.Path) == p }) {
+			t.Errorf("the home changed beyond the decoys: %s", p)
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			t.Errorf("gone from the home: %s", p)
+		}
+	}
+	for _, f := range []string{lockConf, persistRules} {
+		if _, err := os.Lstat(filepath.Join(h.cfg.Root, f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("/%s over the sensor: %v", f, err)
+		}
+	}
+	for _, c := range s.cmds {
+		if strings.Contains(c, lockConf) {
+			t.Errorf("ran %q", c)
+		}
+	}
+	if err := h.installDecoys(t, s); err != nil { // a reinstall keeps them
+		t.Fatalf("again: %v", err)
+	}
+}
+
+// The decoys go over exactly one component: neither or both refuse, and so does a recorder's state over the sensor.
+func TestDecoysRefuseWithoutOneComponentUnder(t *testing.T) {
+	for label, c := range map[string]struct {
+		change func(t *testing.T, h *fakeHost, s *fakeSystem)
+		want   string
+	}{
+		"neither": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			must(t, os.Remove(filepath.Join(h.cfg.Root, rulesDir, "balistid.rules")))
+		}, "neither the sensor nor the recorder"},
+		"both": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			h.put(t, rulesDir+"/"+sensorRulesName, []byte("-D\n"), 0o640)
+		}, "both the sensor and the recorder"},
+		"the sensor's rules open to all": {func(t *testing.T, h *fakeHost, _ *fakeSystem) {
+			overTheSensor(t, h)
+			h.chmod(t, rulesDir+"/"+sensorRulesName, 0o644)
+		}, sensorRulesName},
+		"a recorder's state over the sensor": {func(t *testing.T, h *fakeHost, s *fakeSystem) {
+			must(t, h.installDecoys(t, s))
+			overTheSensor(t, h)
+		}, "remove decoy first"},
+		"a recorder's state alone over the sensor": {func(t *testing.T, h *fakeHost, s *fakeSystem) {
+			must(t, h.installDecoys(t, s))
+			overTheSensor(t, h)
+			must(t, os.Remove(filepath.Join(h.cfg.Root, persistRules)))
+			must(t, os.Remove(filepath.Join(h.cfg.Root, lockConf)))
+		}, "the installed state locks or watches the home as over the recorder"},
+	} {
+		h, s := newDecoyHost(t)
+		c.change(t, h, s)
+		before := snapshot(t, h.cfg.Root)
+		err := h.installDecoys(t, s)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, not a refusal for %q", label, err, c.want)
+		}
+		unchanged(t, label, h.cfg.Root, before)
+		if len(s.cmds) != 0 {
+			t.Errorf("%s: ran %q", label, s.cmds)
+		}
+	}
+}
+
+// A sensor install stopped after its rules file, before Laurel's files or auditd's enabling, selects no mode: the decoys
+// refuse before any write (Codex MED on 3095a50).
+func TestDecoysRefuseOverASensorInstallStoppedEarly(t *testing.T) {
+	for label, undo := range map[string]func(t *testing.T, h *fakeHost){
+		"no made line": func(t *testing.T, h *fakeHost) {
+			must(t, os.WriteFile(filepath.Join(h.cfg.Root, madeFile), []byte("dir etc/laurel\n"), 0o644)) //nolint:gosec // the mode readMade checks
+		},
+		"no Laurel": func(t *testing.T, h *fakeHost) { must(t, os.Remove(filepath.Join(h.cfg.Root, laurelFiles[1]))) },
+		"not finished": func(t *testing.T, h *fakeHost) {
+			must(t, os.WriteFile(filepath.Join(h.cfg.Root, madeFile), []byte(madeSensor+"\n"), 0o644)) //nolint:gosec // the mode readMade checks
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			h, s := newDecoyHost(t)
+			overTheSensor(t, h)
+			undo(t, h)
+			before := snapshot(t, h.cfg.Root)
+			if err := h.installDecoys(t, s); err == nil || !strings.Contains(err.Error(), "install the sensor again") {
+				t.Fatalf("%v", err)
+			}
+			unchanged(t, label, h.cfg.Root, before)
+		})
 	}
 }

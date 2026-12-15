@@ -64,7 +64,8 @@ type Config struct {
 	UID   int    // the service's own uid, which the probe's records carry
 	Now   func() time.Time
 	Poll  time.Duration
-	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit.
+	// Silence is how long Laurel's file may get no byte, on the monotonic clock, before it is a gap: SilenceLimit, or
+	// 0 for none over the sensor, which records no exec, so a quiet host is no gap (ADR 0104).
 	Silence time.Duration
 	// Beat is how often, on the monotonic clock, the daily test's checks run quietly between the daily tests: BeatEvery;
 	// zero runs none (ADR 0102).
@@ -134,6 +135,7 @@ type service struct {
 	keyTools   watched    // reads of the SSH key by SSH's own programs: they use up no name of another program's window
 	readerWins []watched  // one per labelled reader and decoy, so no window of one hides another's first read
 	removed    []watched  // one per technique, for a removal of its rule
+	decoysGone watched    // the kernel removed decoy rules: a moved parent, and every later read unseen till the boot
 	home       string     // where the decoys lie, shown as ~
 	keyOnly    detect.Rule
 	own        detect.Rule   // a record of the decoy rules made by the service's uid
@@ -266,8 +268,9 @@ func newService(c Config) *service {
 	s := &service{c: c, keyOnly: detect.Rule{Leaves: []detect.Leaf{keyLeaf()}},
 		own:       detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), uidLeaf(c.UID)}},
 		unmatched: watched{label: "decoy record unmatched", about: said{kind: kindUnmatched}}, sent: make(chan error, 1),
-		keyTools:  watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
-		restarted: true, lastByte: c.Now(), lastTest: c.Now(),
+		decoysGone: watched{label: "decoy rule removed", about: said{kind: kindDecoyRemoved}},
+		keyTools:   watched{label: persistLabel + "key-read-ssh", about: said{kind: kindKeyRead, tool: true}},
+		restarted:  true, lastByte: c.Now(), lastTest: c.Now(),
 		testPath: detect.Rule{All: true, Leaves: []detect.Leaf{keyLeaf(), nameLeaf(c.State.TestPath)}}}
 	s.next, s.beatGap = nextTest(c.Now()), s.drawBeat()
 	for _, d := range c.State.Decoys {
@@ -430,13 +433,22 @@ func (s *service) record(ctx context.Context, line []byte) {
 				s.test.proven[i], proven = true, true
 			}
 		}
-		if !seen && !proven {
+		switch {
+		case seen || proven:
+		case s.test != nil: // the check's own identity look at each decoy (changed, an O_PATH open) hits its rule too
+			slog.DebugContext(ctx, "decoy: a record of the service's own check", "rule_version", ruleVersion)
+		default:
 			slog.InfoContext(ctx, "decoy: a record of the service's own uid outside its test", "rule_version", ruleVersion)
 		}
 		return
 	}
 	if _, ok := persistKey(ev); ok && (detect.Rule{Leaves: []detect.Leaf{uidLeaf(s.c.UID)}}).Holds(ev) {
 		s.persistProof(ctx, ev)
+		return
+	}
+	if decoyRuleRemoved(ev) { // a moved parent drops a decoy's rules even under -e 2; this record is all it leaves
+		slog.WarnContext(ctx, "decoy: decoy rule removed", "rule_version", ruleVersion)
+		s.touched(&s.decoysGone, s.decoysGone.about)
 		return
 	}
 	if removed := removedRules(ev); removed != nil {
@@ -535,6 +547,24 @@ func removedRules(ev map[string]any) []string {
 		}
 	}
 	return techniques
+}
+
+// decoyRuleRemoved is whether one record says the kernel removed a rule of the decoys' own key: a decoy's parent
+// moved or deleted. Moved back before the next check, the decoy passes it with no rule until the boot (14.12.2026).
+func decoyRuleRemoved(ev map[string]any) bool {
+	items, _ := ev["CONFIG_CHANGE"].([]any)
+	for _, it := range items {
+		cc, _ := it.(map[string]any)
+		op, _ := cc["op"].(string)
+		if ses, ok := cc["ses"].(string); ok && op == "" {
+			_, op, _ = strings.Cut(ses, "op=")
+		}
+		key, _ := cc["key"].(string)
+		if op == "remove_rule" && slices.Contains(strings.Split(key, "\x01"), auditKey) {
+			return true
+		}
+	}
+	return false
 }
 
 // techniqueOf is the technique a persistence key names. Laurel joins a second key after the first with \x01.
@@ -799,7 +829,7 @@ func (s *service) watchedAll() []*watched {
 	for i := range s.decoys {
 		all = append(all, &s.decoys[i])
 	}
-	all = append(all, &s.unmatched)
+	all = append(all, &s.unmatched, &s.decoysGone) // decoysGone: /code-review on 6c48cdd
 	all = append(all, s.gapWins...)
 	all = append(all, &s.keyTools)
 	for i := range s.persist {
@@ -877,7 +907,7 @@ func (s *service) gapDue() bool {
 // tick sends what ended windows held back, then ends a running test once its record came or its wait passed, or starts the next one at its time.
 func (s *service) tick(ctx context.Context) {
 	now := s.c.Now()
-	if now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
+	if s.c.Silence > 0 && now.Sub(s.lastByte) >= s.c.Silence { // monotonic in production: a suspend is no silence
 		s.lastByte = now
 		s.gap(ctx, gapSilent)
 	}

@@ -106,10 +106,11 @@ type decoyPlan struct {
 	locks       []string              // the files tmpfiles sets immutable, absolute
 	wasLocked   []string              // the installed state's locks: each must still be one (ADR 0099)
 	wasTrees    []decoy.PersistTarget // the installed state's targets: a tree must still be the one it names
+	mode        string                // the component under the decoys: decoy.ModeSensor, or "" for the recorder
 }
 
 // Decoy installs the decoy component from dir for user, in whose home the decoys lie (ADR 0085, 0087). Every check,
-// the signature first, runs before the first write; a refusal changes nothing and runs no command. A failed step
+// the signature first, runs before the first write; a refusal changes nothing: before it only ssh-keygen -Y verify and the decision's logger run, every host-changing command after it, through cfg.Run (TestOnlyRunChangesTheHost). A failed step
 // stops with what was written in place. A reinstall keeps the decoys' names, the topic and the rules. It enables the
 // unit and starts nothing: the reboot loads rules it wrote. Root never changes the home's permissions: the home's owner
 // gives the service traverse (ADR 0087 point 1). Every outcome is logged, with no decoy's path. rulesLoaded is true
@@ -135,7 +136,7 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	}
 	defer host.Close() //nolint:errcheck // every write is synced
 	c := decoyComponent
-	r, err := c.released(ctx, cfg, host, dir, fingerprint, d)
+	r, err := decoyRelease(ctx, cfg, host, dir, fingerprint, d)
 	if err != nil {
 		return err
 	}
@@ -147,6 +148,10 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		if err := rootProgram(cfg, host, prog); err != nil {
 			return err
 		}
+	}
+	mode, err := decoyMode(cfg, host)
+	if err != nil {
+		return err
 	}
 	if err := unitsAsWritten(ctx, cfg, c.units, false); err != nil {
 		return err
@@ -164,72 +169,90 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 	if err != nil {
 		return err
 	}
-	keys, links, err := sshKeys(home)
-	if err != nil {
-		return fmt.Errorf("persistence rules: %w", err)
+	p.mode = mode
+	sensor := mode == decoy.ModeSensor
+	if sensor && (len(p.wasLocked) > 0 || len(p.wasTrees) > 0) {
+		return errors.New("the installed state locks or watches the home as over the recorder: remove decoy first, then install it over the sensor")
 	}
-	p.targets = persistTargets(acct.Home, keys)
-	notice := func(string) {}
-	if cfg.Notice != nil {
-		notice = cfg.Notice
-	}
-	for _, l := range links { // a key's name is no decoy's, so it may show, quoted as ASCII
-		notice(fmt.Sprintf("not watched: ~/.ssh/%+q is a link; a rule on a link sees no read through it", l))
-	}
-	// A dotfiles manager links them: said, not refused, and left out of the rules, the state and the locks, so the daily
-	// test fails one that becomes a link later (critic F3 on #387).
-	p.targets = slices.DeleteFunc(p.targets, func(t decoy.PersistTarget) bool {
-		fi, err := home.Lstat(strings.TrimPrefix(t.Path, acct.Home+"/"))
-		linked := t.Kind == "path" && err == nil && fi.Mode()&fs.ModeSymlink != 0
-		if linked {
-			notice("not watched: ~" + strings.TrimPrefix(t.Path, acct.Home) + " is a link; a rule on a link sees no write through it, and it is not locked")
-		}
-		return linked
-	})
 	var boot time.Time
 	if cfg.BootTime != nil {
 		boot, _ = cfg.BootTime() // without it nothing counts as loaded
 	}
-	if err := treesReady(home, acct.Home, p.targets); err != nil {
-		return err
-	}
-	if err := identify(home, acct.Home, p.targets); err != nil {
-		return err
-	}
-	for _, w := range p.wasTrees { // a tree swapped since the install would be blessed: the maintainer looks first
-		i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
-		if w.Ino != 0 && i >= 0 && !w.SameTree(p.targets[i].FS, p.targets[i].Dev, p.targets[i].Ino) {
-			return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, %s; then install again",
-				strings.TrimPrefix(w.Path, acct.Home+"/"), forgetTree(w.Path))
+	newTree := false
+	// Over the sensor the install opens, stats, lists and locks nothing in the home but the decoys it draws (ADR 0104).
+	if !sensor {
+		keys, links, err := sshKeys(home)
+		if err != nil {
+			return fmt.Errorf("persistence rules: %w", err)
 		}
-	}
-	// A tree's rule hangs on what its path named at boot: restarting suffices only for a tree the installed state
-	// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
-	// or by hand, recorded nothing the boot saw.
-	for i := range p.targets { // a state before FS was compared by its device above; the state records FS alone
-		p.targets[i].Dev = 0
-	}
-	// The loop above refused every recorded identity that is not the tree's.
-	newTree := !stateBefore(host, boot) // a first install has no state
-	for _, t := range p.targets {
-		newTree = newTree || t.Kind == "dir" && !slices.ContainsFunc(p.wasTrees, func(w decoy.PersistTarget) bool {
-			return w.Path == t.Path && w.Ino != 0
+		p.targets = persistTargets(acct.Home, keys)
+		notice := func(string) {}
+		if cfg.Notice != nil {
+			notice = cfg.Notice
+		}
+		for _, l := range links { // a key's name is no decoy's, so it may show, quoted as ASCII
+			notice(fmt.Sprintf("not watched: ~/.ssh/%+q is a link; a rule on a link sees no read through it", l))
+		}
+		// A dotfiles manager links them: said, not refused, and left out of the rules, the state and the locks, so the daily
+		// test fails one that becomes a link later (critic F3 on #387).
+		p.targets = slices.DeleteFunc(p.targets, func(t decoy.PersistTarget) bool {
+			fi, err := home.Lstat(strings.TrimPrefix(t.Path, acct.Home+"/"))
+			linked := t.Kind == "path" && err == nil && fi.Mode()&fs.ModeSymlink != 0
+			if linked {
+				notice("not watched: ~" + strings.TrimPrefix(t.Path, acct.Home) + " is a link; a rule on a link sees no write through it, and it is not locked")
+			}
+			return linked
 		})
-	}
-	p.persist = persistRulesText(p.targets)
-	if p.locks, err = lockTargets(home, acct); err != nil {
-		return err
-	}
-	for _, l := range p.wasLocked { // a lock never drops silently: a file moved aside stops the reinstall
-		if !slices.Contains(p.locks, l) {
-			return fmt.Errorf("lock %s: locked by the last install and no longer the user's plain file; restore it, or remove it from the state's locks as root", path.Base(l))
+		if err := treesReady(home, acct.Home, p.targets); err != nil {
+			return err
+		}
+		if err := identify(home, acct.Home, p.targets); err != nil {
+			return err
+		}
+		for _, w := range p.wasTrees { // a tree swapped since the install would be blessed: the maintainer looks first
+			i := slices.IndexFunc(p.targets, func(t decoy.PersistTarget) bool { return t.Path == w.Path && t.Kind == "dir" })
+			if w.Ino != 0 && i >= 0 && !w.SameTree(p.targets[i].FS, p.targets[i].Dev, p.targets[i].Ino) {
+				return fmt.Errorf("watched directory ~/%s is not the one installed: look in it for what you did not put there; if it is yours, as root, %s; then install again",
+					strings.TrimPrefix(w.Path, acct.Home+"/"), forgetTree(w.Path))
+			}
+		}
+		// A tree's rule hangs on what its path named at boot: restarting suffices only for a tree the installed state
+		// recorded, as it is now, in an earlier boot (Codex HIGH 3 on 5b20ceb). A state written since boot, by an install
+		// or by hand, recorded nothing the boot saw.
+		for i := range p.targets { // a state before FS was compared by its device above; the state records FS alone
+			p.targets[i].Dev = 0
+		}
+		// The loop above refused every recorded identity that is not the tree's.
+		newTree = !stateBefore(host, boot) // a first install has no state
+		for _, t := range p.targets {
+			newTree = newTree || t.Kind == "dir" && !slices.ContainsFunc(p.wasTrees, func(w decoy.PersistTarget) bool {
+				return w.Path == t.Path && w.Ino != 0
+			})
+		}
+		p.persist = persistRulesText(p.targets)
+		if p.locks, err = lockTargets(home, acct); err != nil {
+			return err
+		}
+		for _, l := range p.wasLocked { // a lock never drops silently: a file moved aside stops the reinstall
+			if !slices.Contains(p.locks, l) {
+				return fmt.Errorf("lock %s: locked by the last install and no longer the user's plain file; restore it, or remove it from the state's locks as root", path.Base(l))
+			}
 		}
 	}
 	if err := p.fits(); err != nil { // before the first write: every file it writes must be one its reader takes
 		return err
 	}
-	var persistLoaded bool
-	if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
+	persistLoaded := sensor
+	if sensor {
+		for _, f := range []string{persistRules, lockConf} { // the recorder's mode left them: remove decoy first
+			switch ok, err := present(host, f); {
+			case err != nil:
+				return err
+			case ok:
+				return fmt.Errorf("/%s is there, which no decoys over the sensor have: remove decoy first", f)
+			}
+		}
+	} else if p.persistSame, persistLoaded, err = persistInstalled(cfg, host, p.persist); err != nil {
 		return err
 	}
 	// A file locked since boot may still be open for writing in a running process, and a tree new to the state has no
@@ -242,8 +265,17 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		newLock = newLock || err != nil || !held || !slices.Contains(p.wasLocked, l) || !changedBefore(filepath.Join(cfg.Root, l), boot)
 	}
 	*rulesLoaded = p.loaded && persistLoaded && !newLock && !newTree
+	if sensor { // what it creates over the sensor, the remove takes back (ADR 0104)
+		if _, err := readMade(cfg, host); err != nil {
+			return err
+		}
+	}
 	*writing = true
-	if err := c.createDirs(host, absent); err != nil {
+	if sensor { // recorded before they exist: a run stopped between keeps their provenance (Codex MED on 3095a50)
+		if err := c.createDirsMadeFirst(cfg, host, absent, madeDirsOf(c.created, absent)); err != nil {
+			return err
+		}
+	} else if err := c.createDirs(host, absent); err != nil {
 		return err
 	}
 	if err := c.writeFiles(host, r, absent, false); err != nil {
@@ -269,14 +301,47 @@ func installDecoys(ctx context.Context, cfg Config, dir, user, fingerprint strin
 		return err
 	}
 	// The locks come last: one tmpfiles leaves off stops the install with the service enabled, whose daily test then
-	// reports it, never with detection off. A re-run sets them again.
-	if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-tmpfiles", "--create", "/" + lockConf}); err != nil {
-		return err
-	}
-	if err := locksHeld(cfg, p.locks); err != nil {
-		return err
+	// reports it, never with detection off. A re-run sets them again. The sensor has none.
+	if !sensor {
+		if err := runAll(ctx, cfg, []string{"/usr/bin/systemd-tmpfiles", "--create", "/" + lockConf}); err != nil {
+			return err
+		}
+		if err := locksHeld(cfg, p.locks); err != nil {
+			return err
+		}
 	}
 	return c.writeInstaller(host, r)
+}
+
+// decoyMode is the component under the decoys, read from the rules file only its installer writes, root's 0640: the
+// sensor's or the recorder's, never both or neither (ADR 0104).
+func decoyMode(cfg Config, host *os.Root) (string, error) {
+	var found []string
+	for _, f := range []struct{ name, mode string }{{sensorRulesName, decoy.ModeSensor}, {"balistid.rules", ""}} {
+		ok, err := present(host, rulesDir+"/"+f.name)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			continue
+		}
+		if _, err := rootFile(cfg, host, rulesDir+"/"+f.name, 0o640, maxConfBytes); err != nil {
+			return "", err
+		}
+		found = append(found, f.mode)
+	}
+	switch len(found) {
+	case 0:
+		return "", errors.New("neither the sensor nor the recorder is installed: install the sensor first")
+	case 2:
+		return "", errors.New("both the sensor and the recorder are installed: the decoys go over one of them")
+	}
+	if found[0] == decoy.ModeSensor {
+		if err := sensorDone(cfg, host); err != nil {
+			return "", err
+		}
+	}
+	return found[0], nil
 }
 
 // decoyAccount is a regular user by a plain name, never root or a system account, whose home the audit rules can
@@ -553,9 +618,12 @@ func (p *decoyPlan) place(cfg Config, host, home *os.Root) error {
 		}
 		st.Decoys, taken[d.Ino] = append(st.Decoys, d), d.Number
 	}
-	st.Persist, st.Locks = p.targets, p.locks
+	st.Persist, st.Locks, st.Mode = p.targets, p.locks, p.mode
 	if err := p.placeShared(cfg, host, gid, dir, st, func(ino uint64) int { return taken[ino] }); err != nil {
 		return err
+	}
+	if p.mode == decoy.ModeSensor { // no locks and no persistence rules over the sensor (ADR 0104)
+		return nil
 	}
 	if err := wholefile.WriteIn(host, lockConf, lockConfText(p.locks), 0o644); err != nil {
 		return fmt.Errorf("step write /%s: %w", lockConf, err)

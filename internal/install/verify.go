@@ -78,6 +78,10 @@ func Check(ctx context.Context, cfg Config, name, dir, fingerprint string) (Rele
 		return Release{}, fmt.Errorf("open the root: %w", err)
 	}
 	defer host.Close() //nolint:errcheck // read-only here
+	// The dry run reads the release the install would (ADR 0104).
+	if c.name == decoyComponent.name {
+		return decoyRelease(ctx, cfg, host, dir, fingerprint, &Decision{})
+	}
 	return c.released(ctx, cfg, host, dir, fingerprint, &Decision{})
 }
 
