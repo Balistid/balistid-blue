@@ -78,7 +78,8 @@ type Removal struct {
 	gone    []decoy.Decoy // the state's decoys present as recorded, to delete
 	files   []string      // removeFiles present
 	shared  []string      // sharedFiles present, when no recorder is installed
-	alone   bool          // no recorder is installed: the shared files go too
+	alone   bool          // no other component is installed: the shared files and the sensor go too
+	keeper  string        // the component they stay for, when not alone
 	missing []string      // the state's locks no longer in the home: tmpfiles cannot reach them
 	unheld  []string      // the state's locks whose path holds no +i: the locked file may have moved (Codex on 79522ea)
 	stale   []string      // a run's tmpfiles file in /run that a stop left behind
@@ -449,9 +450,10 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 			}
 		}
 	}
-	if r.alone, err = lastComponent(host); err != nil {
+	if r.keeper, err = otherComponent(host); err != nil {
 		return err
 	}
+	r.alone = r.keeper == ""
 	for _, c := range []string{unlockConf, removeConf} { // a directory there refuses here, before any change
 		found, err := rootPresent(cfg, host, c)
 		if err != nil {
@@ -531,25 +533,25 @@ func (r *Removal) planFixed(ctx context.Context, cfg Config, host *os.Root) erro
 	return nil
 }
 
-// lastComponent is whether neither the cage nor any of the recorder's own programs and units is installed, so the
-// installer and the signers go too. The recorder's configs do not count: the audit package ships
+// otherComponent is the component that needs the installer and the signers still: the recorder, by any of its own
+// programs and units, or the cage; "" when the remove takes them too. The recorder's configs do not count: the audit package ships
 // /etc/audit/auditd.conf (critic on 4fdafed). The cage's remove runs on the installer (ADR 0105), its state alone
 // too: setup ran, and only the installer gets the script back to remove it (Codex on 34dc0ef).
-func lastComponent(host *os.Root) (bool, error) {
-	for _, f := range []string{cageScript, cageRecord, cageState} {
-		if found, err := present(host, f); err != nil || found {
-			return false, err
-		}
-	}
+func otherComponent(host *os.Root) (string, error) {
 	for _, t := range recorderTable {
 		if slices.Contains(sharedFiles, t.dest) || !strings.HasPrefix(t.dest, "usr/local/") && !strings.HasPrefix(t.dest, "etc/systemd/") {
 			continue
 		}
 		if found, err := present(host, t.dest); err != nil || found {
-			return false, err
+			return "recorder", err
 		}
 	}
-	return true, nil
+	for _, f := range []string{cageScript, cageRecord, cageState} {
+		if found, err := present(host, f); err != nil || found {
+			return "cage", err
+		}
+	}
+	return "", nil
 }
 
 // rootPresent is whether name exists, as a regular file of root's in a trusted directory; anything else refuses.
@@ -700,7 +702,7 @@ func (r *Removal) say() []string {
 	}
 	if r.alone && slices.Contains(r.made, madeSensor) { // no link tells what the host had (Codex reply round on 4c0fa0b)
 		lines = append(lines, "auditd.service stays enabled: if this host did not run it before the sensor, "+
-			"systemctl disable auditd.service")
+			"systemctl disable auditd.service before the reboot, or auditd writes /etc/audit/audit.rules again")
 	}
 	if r.read {
 		lines = append(lines, "delete group "+readGroup)
@@ -732,9 +734,12 @@ func (r *Removal) say() []string {
 	for _, m := range r.missing { // its +i went where it went: tmpfiles takes it off only here
 		lines = append(lines, "~/"+m+" is not there: if you moved it, as root take its lock off: chattr -i <where it is now>")
 	}
-	if !r.alone {
-		lines = append(lines, "keep /"+sharedFiles[0]+" and /"+sharedFiles[1]+": the recorder uses them",
-			"keep group "+readGroup+": Laurel and the recorder read with it")
+	switch keep := "keep /" + sharedFiles[0] + " and /" + sharedFiles[1] + ": the " + r.keeper + " uses them"; r.keeper {
+	case "recorder":
+		lines = append(lines, keep, "keep group "+readGroup+": Laurel and the recorder read with it")
+	case "cage": // the sensor, if one is there, goes with the installer, which the cage's remove needs (ADR 0105)
+		lines = append(lines, keep, "keep the sensor, if one is installed, and group "+readGroup+
+			": balistid-install remove cage, then this remove again, takes them")
 	}
 	return lines
 }

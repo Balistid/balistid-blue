@@ -928,7 +928,8 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"remove /" + sensorTable[0].dest,
-		"auditd.service stays enabled: if this host did not run it before the sensor, systemctl disable auditd.service",
+		"auditd.service stays enabled: if this host did not run it before the sensor, systemctl disable auditd.service " +
+			"before the reboot, or auditd writes /etc/audit/audit.rules again",
 		"delete group balistid-read", "remove /etc/balistid if it is empty: an install made it",
 		"kept /etc/balistid: it holds what no install of this component made",
 		"remove /" + augenrulesFiles[0] + ": augenrules wrote it at a boot after the sensor's install"} {
@@ -952,6 +953,39 @@ func TestRemoveOverTheSensorTakesBackWhatTheInstallsMade(t *testing.T) {
 	for _, stays := range []string{"etc/balistid/other", rulesDir, "etc/audit/plugins.d"} { // the host's, audit's
 		if _, err := os.Lstat(filepath.Join(r.cfg.Root, stays)); err != nil {
 			t.Errorf("/%s went: %v", stays, err)
+		}
+	}
+}
+
+// With the cage installed the sensor stays with the installer the cage's remove needs, and the plan says so and how to
+// take it: after the cage is gone, the same remove does.
+func TestRemoveOverTheSensorWaitsForTheCage(t *testing.T) {
+	r := newRemoveHost(t)
+	overSensor(t, r)
+	r.mkdir(t, "usr/local/bin", 0o755)
+	r.put(t, cageScript, []byte("the cage\n"), 0o755)
+	got, err := r.remove(t, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(got.Lines, "\n")
+	if !strings.Contains(text, ": the cage uses them\nkeep the sensor, if one is installed, and group balistid-read: "+
+		"balistid-install remove cage, then this remove again, takes them") || strings.Contains(text, "recorder") {
+		t.Errorf("the plan: %q", got.Lines)
+	}
+	sensor := []string{sensorTable[0].dest, sensorTable[1].dest, sensorTable[2].dest, madeFile, sharedFiles[0]}
+	for _, f := range sensor {
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, f)); err != nil {
+			t.Errorf("/%s went while the cage is installed: %v", f, err)
+		}
+	}
+	must(t, os.Remove(filepath.Join(r.cfg.Root, cageScript)))
+	if _, err := r.remove(t, true); err != nil {
+		t.Fatalf("the remove after the cage's: %v", err)
+	}
+	for _, f := range sensor {
+		if _, err := os.Lstat(filepath.Join(r.cfg.Root, f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("/%s is still there: %v", f, err)
 		}
 	}
 }
